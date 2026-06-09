@@ -1,0 +1,12 @@
+# Build artifacts
+tmp/
+release/
+*.o
+*.elf
+*.prx
+EBOOT.PBP
+PARAM.SFO
+
+# IDE / editor
+.vscode/
+*.swp
