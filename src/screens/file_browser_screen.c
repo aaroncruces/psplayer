@@ -4,6 +4,7 @@
 
 #include "lib/graphics/block_font.h"
 #include "lib/graphics/framebuffer.h"
+#include "state/app_state.h"
 
 /*
  * Handles placeholder file-browser input.
@@ -11,12 +12,12 @@
  * CIRCLE goes back to HOME. START exits so there is still a simple way to stop
  * the app while navigation is being developed.
  */
-int file_browser_screen_update(PsplayerAppState *app_state) {
+int file_browser_screen_update(void) {
 	SceCtrlData pad;
 
 	sceCtrlReadBufferPositive(&pad, 1);
 	if (pad.Buttons & PSP_CTRL_CIRCLE) {
-		psplayer_app_state_set_screen(app_state, PSPLAYER_SCREEN_HOME);
+		setActiveScreen(HOME);
 	}
 	if (pad.Buttons & PSP_CTRL_START) {
 		return 0;

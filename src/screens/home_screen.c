@@ -4,6 +4,7 @@
 
 #include "lib/graphics/block_font.h"
 #include "lib/graphics/framebuffer.h"
+#include "state/app_state.h"
 
 /*
  * Reads home-screen input.
@@ -11,12 +12,12 @@
  * CROSS navigates to the placeholder file browser screen. START exits so the
  * app remains easy to stop during early development.
  */
-int home_screen_update(PsplayerAppState *app_state) {
+int home_screen_update(void) {
 	SceCtrlData pad;
 
 	sceCtrlReadBufferPositive(&pad, 1);
 	if (pad.Buttons & PSP_CTRL_CROSS) {
-		psplayer_app_state_set_screen(app_state, PSPLAYER_SCREEN_FILE_BROWSER);
+		setActiveScreen(FILE_BROWSER);
 	}
 	if (pad.Buttons & PSP_CTRL_START) {
 		return 0;

@@ -24,11 +24,9 @@ static void show_hello_screen(void) {
  * Reads one controller sample at a time, checks the button bitmask, then sleeps
  * briefly so the loop does not spin at full CPU speed.
  */
-static void wait_for_cross(PsplayerAppState *app_state) {
+static void wait_for_cross(void) {
 	SceCtrlData pad;
 	int waiting = 1;
-
-	(void)app_state;
 
 	while (waiting) {
 		sceCtrlReadBufferPositive(&pad, 1);
@@ -45,13 +43,13 @@ static void wait_for_cross(PsplayerAppState *app_state) {
  * Picks the init subsystems needed by this screen, displays a short message,
  * waits for CROSS, then asks the PSP runtime to exit back to the shell.
  */
-int hello_world_run(PsplayerAppState *app_state) {
+int hello_world_run(void) {
 	psp_setup_callbacks();
 	init_debug_screen();
 	init_sampling_analog();
 
 	show_hello_screen();
-	wait_for_cross(app_state);
+	wait_for_cross();
 
 	sceKernelExitGame();
 	return 0;

@@ -1,14 +1,12 @@
 #pragma once
 
-#include "state/app_state.h"
-
 /*
  * Handles one input/update step for the placeholder file browser screen.
  *
  * CIRCLE returns to HOME. START returns 0 to request app exit; otherwise the
  * screen returns 1 to keep running.
  */
-int file_browser_screen_update(PsplayerAppState *app_state);
+int file_browser_screen_update(void);
 
 /*
  * Draws one frame of the placeholder file browser screen.

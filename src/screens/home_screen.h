@@ -1,14 +1,12 @@
 #pragma once
 
-#include "state/app_state.h"
-
 /*
  * Handles one input/update step for the home screen.
  *
  * CROSS navigates to the placeholder file browser screen. START returns 0 to
  * request app exit; otherwise the screen returns 1 to keep running.
  */
-int home_screen_update(PsplayerAppState *app_state);
+int home_screen_update(void);
 
 /*
  * Draws one frame of the graphical home screen.

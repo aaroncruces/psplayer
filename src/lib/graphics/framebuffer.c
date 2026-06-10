@@ -98,13 +98,3 @@ void framebuffer_fill_rect(int x, int y, int width, int height, unsigned int col
 		}
 	}
 }
-
-/*
- * Waits until the PSP display reaches vertical blank.
- *
- * This gives the home screen a simple frame pacing point without introducing a
- * full rendering engine yet.
- */
-void framebuffer_wait_vblank(void) {
-	sceDisplayWaitVblankStart();
-}

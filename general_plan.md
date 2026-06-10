@@ -143,7 +143,6 @@ src/lib/
     psp_callbacks.*
     init_debug_screen.*
     init_sampling_analog.*
-    init_framebuffer.*
   psplayer_app.* later, when the real app shell exists
   psplayer_input.*
   psplayer_screen.*

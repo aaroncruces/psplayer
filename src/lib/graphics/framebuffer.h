@@ -35,10 +35,3 @@ void framebuffer_clear(unsigned int color);
  * screens can draw safely without doing their own bounds checks first.
  */
 void framebuffer_fill_rect(int x, int y, int width, int height, unsigned int color);
-
-/*
- * Waits for the next vertical blank before the next visible frame.
- *
- * Use this at the end of a drawing loop to avoid updating mid-scanout.
- */
-void framebuffer_wait_vblank(void);

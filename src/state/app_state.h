@@ -1,48 +1,39 @@
 #pragma once
 
 /*
- * Identifies the high-level screen the app wants to show.
+ * Names the screen currently owned by the app loop.
  *
- * The app starts with HELLO_WORLD while the project structure is being built.
- * Later screens can use these ids for navigation or a screen stack.
+ * These intentionally use short names because this project is small and the
+ * state module is meant to stay simple. If a name collision appears later, this
+ * enum can grow a project prefix then.
  */
-typedef enum PsplayerScreenId {
-	PSPLAYER_SCREEN_HELLO_WORLD = 0,
-	PSPLAYER_SCREEN_HOME,
-	PSPLAYER_SCREEN_FILE_BROWSER,
-	PSPLAYER_SCREEN_AUDIO_PLAYER,
-	PSPLAYER_SCREEN_IMAGE_VIEWER,
-	PSPLAYER_SCREEN_VIDEO_PLAYER,
-	PSPLAYER_SCREEN_SETTINGS
-} PsplayerScreenId;
+typedef enum ActiveScreen {
+	HELLO_WORLD = 0,
+	HOME,
+	FILE_BROWSER,
+	AUDIO_PLAYER,
+	IMAGE_VIEWER,
+	VIDEO_PLAYER,
+	SETTINGS
+} ActiveScreen;
 
 /*
- * Stores the current app screen.
+ * Initializes the active-screen singleton.
  *
- * Keep this state object intentionally boring. It owns the current screen value
- * only; navigation and exit decisions belong to the app loop and screens.
+ * Call this once from main before the app loop starts.
  */
-typedef struct PsplayerAppState {
-	PsplayerScreenId current_screen;
-} PsplayerAppState;
+void initActiveScreen(ActiveScreen initialScreen);
 
 /*
- * Initializes the app state before the first screen runs.
+ * Changes the active screen.
  *
- * Sets only the initial screen value.
+ * Screens use this to request navigation without owning the app loop.
  */
-void psplayer_app_state_init(PsplayerAppState *state, PsplayerScreenId initial_screen);
+void setActiveScreen(ActiveScreen currentScreen);
 
 /*
- * Changes the active screen id.
+ * Returns the active screen.
  *
- * This is the first small step toward navigation and a future screen stack.
+ * The app loop uses this to decide which screen should update and render.
  */
-void psplayer_app_state_set_screen(PsplayerAppState *state, PsplayerScreenId screen_id);
-
-/*
- * Returns the current active screen id.
- *
- * Callers can use this to decide which screen should update or render next.
- */
-PsplayerScreenId psplayer_app_state_get_screen(const PsplayerAppState *state);
+ActiveScreen getActiveScreen(void);
