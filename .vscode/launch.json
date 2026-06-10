@@ -12,7 +12,7 @@
       "name": "PPSSPP: Run psplayer",
       "type": "node-terminal",
       "request": "launch",
-      "command": "${workspaceFolder}/scripts/ppsspp-run.sh",
+      "command": "PSPLAYER_PPSSPP_HOLD=1 ${workspaceFolder}/scripts/ppsspp-run.sh",
       "cwd": "${workspaceFolder}"
     },
     {

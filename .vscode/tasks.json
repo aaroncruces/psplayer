@@ -54,6 +54,18 @@
       "problemMatcher": "$gcc"
     },
     {
+      "label": "PPSSPP: reload psplayer",
+      "type": "shell",
+      "command": "./scripts/ppsspp-reload.sh",
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "PPSSPP: stop",
+      "type": "shell",
+      "command": "./scripts/ppsspp-stop.sh",
+      "problemMatcher": []
+    },
+    {
       "label": "PSPLink: prepare debug",
       "type": "shell",
       "command": "./scripts/psplink-debug-prepare.sh",

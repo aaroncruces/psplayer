@@ -3,6 +3,7 @@ tmp/
 release/
 .pspsdk/
 .psplink/
+.ppsspp/
 *.o
 *.elf
 *.prx

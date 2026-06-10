@@ -51,7 +51,8 @@ The `.pspsdk/` folder is ignored by git. It is only a local header cache for Int
 
 Use the VS Code Run and Debug panel:
 
-- `PPSSPP: Run psplayer` builds the project and launches `release/EBOOT.PBP` in PPSSPP.
+- `PPSSPP: Run psplayer` builds the project, starts the `psplayer-ppsspp` wrapper window if needed, and launches `release/EBOOT.PBP` inside it.
+- `PPSSPP: reload psplayer` rebuilds the project, keeps the wrapper window alive, and restarts PPSSPP inside it.
 - `PSPLink: Run psplayer` starts one managed PSPLink session, builds the project, and launches `tmp/psplayer.prx` on the PSP.
 - `PSPLink: reload psplayer` rebuilds the project and sends `./psplayer.prx` into the existing `pspsh` session when you are ready to test your changes.
 - `PSPLink: Debug psplayer` builds the project, starts PSPLink's GDB stub with `debug ./psplayer.prx`, and connects Dockerized `psp-gdb` to `localhost:10001`.
@@ -69,11 +70,12 @@ End result should look similar to this:
 
 ## PPSSPP on NixOS
 
-Install PPSSPP in your NixOS config:
+Install PPSSPP and Xephyr in your NixOS config:
 
 ```nix
 environment.systemPackages = with pkgs; [
   ppsspp
+  xorg.xephyr
 ];
 ```
 
@@ -89,7 +91,34 @@ Then use the VS Code Run and Debug option `PPSSPP: Run psplayer`, or run:
 ./scripts/ppsspp-run.sh
 ```
 
-The script builds incrementally through `./pspdev.sh make all` and opens `release/EBOOT.PBP` in PPSSPP.
+The script builds incrementally through `./pspdev.sh make all`, starts a stable Xephyr wrapper window, and launches PPSSPP inside it. Xephyr is a nested X server, so Hyprland sees one normal fixed-size XWayland window while PPSSPP can be killed and relaunched inside it. The wrapper id defaults to `psplayer-ppsspp` and is written to `.ppsspp/window-id`.
+
+The VS Code `PPSSPP: Run psplayer` launch uses a hold mode so the Run and Debug Stop button can close both PPSSPP and the wrapper window. Running `./scripts/ppsspp-run.sh` manually starts or reloads PPSSPP and then returns control to your shell.
+
+When the app exits back to PPSSPP's frontend, reload keeps the wrapper window alive and restarts PPSSPP inside it:
+
+```shell
+./scripts/ppsspp-reload.sh
+```
+
+Stop PPSSPP and the wrapper window with:
+
+```shell
+./scripts/ppsspp-stop.sh
+```
+
+Wrapper sizing can be tuned with environment variables:
+
+```shell
+PSPLAYER_PPSSPP_WINDOW_ID=psplayer-ppsspp
+PSPLAYER_PPSSPP_DISPLAY=:99
+PSPLAYER_PPSSPP_WIDTH=960
+PSPLAYER_PPSSPP_HEIGHT=544
+```
+
+You can also pass extra PPSSPP flags with `PPSSPP_FLAGS`.
+
+For Hyprland rules, match the wrapper id/title `psplayer-ppsspp`. That is the stable window to float, resize, move, or pin to a monitor; reload only replaces the PPSSPP process inside it.
 
 ## PSPLink on NixOS
 
