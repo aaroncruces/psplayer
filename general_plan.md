@@ -106,6 +106,8 @@ Start boring and sturdy:
 - [x] Move PSP exit callback setup into `init_subsystems/psp_callbacks.*`.
 - [x] Move the demo flow into `hello_world.*`.
 - [x] Add `init_subsystems/` for pick-and-choose PSP initialization boilerplate.
+- [x] Move screens out of `src/lib/` into `src/screens/`.
+- [x] Add `src/state/` for shared app state owned by the app.
 - [ ] Replace the temporary blocking loop with a real app loop.
 - [ ] Add an input abstraction that tracks pressed, held, and released buttons.
 - [ ] Add a simple screen interface for update/render/enter/exit behavior.
@@ -124,8 +126,11 @@ Start boring and sturdy:
 
 ```text
 src/main.c
-src/lib/
+src/screens/
   hello_world.*
+src/state/
+  app_state.*
+src/lib/
   init_subsystems/
     psp_callbacks.*
     init_debug_screen.*
@@ -141,15 +146,15 @@ src/lib/
 If the project grows, the structure can become:
 
 ```text
+src/screens/
 src/lib/platform/
 src/lib/app/
-src/lib/screens/
 src/lib/media/
 src/lib/ui/
 ```
 
-For now, a flat `src/lib/` is fine. Let the project earn deeper folders as it
-grows.
+For now, keep app screens in `src/screens/` and reusable functions/utilities in
+`src/lib/`. Let deeper folders appear as the project earns them.
 
 ## References
 

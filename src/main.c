@@ -1,6 +1,7 @@
 #include <pspkernel.h>
 
-#include "lib/hello_world.h"
+#include "screens/hello_world.h"
+#include "state/app_state.h"
 
 PSP_MODULE_INFO("psplayer", 0, 1, 0);
 
@@ -12,5 +13,8 @@ PSP_MODULE_INFO("psplayer", 0, 1, 0);
  * its status to the PSP runtime.
  */
 int main() { //In C++ `auto main() -> int` is also valid.
-	return hello_world_run();
+	PsplayerAppState app_state;
+
+	psplayer_app_state_init(&app_state, PSPLAYER_SCREEN_HELLO_WORLD);
+	return hello_world_run(&app_state);
 }

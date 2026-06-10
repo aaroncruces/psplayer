@@ -23,14 +23,15 @@ EXTRA_TARGETS = $(PSP_EBOOT)
 PSP_EBOOT_TITLE = $(APP_NAME)
 #PSP_EBOOT_ICON = ICON0.PNG
 
-# Find all C/C++ files recursively so src/lib/*.c is compiled automatically.
+# Find all C/C++ files recursively so nested src folders are compiled
+# automatically, including src/lib/ and src/screens/.
 C_SRCS := $(shell find $(SRC_DIR) -type f -name '*.c' | sort)
 CPP_SRCS := $(shell find $(SRC_DIR) -type f -name '*.cpp' | sort)
 SRCS := $(C_SRCS) $(CPP_SRCS)
 
 # Mirror the src/ tree inside tmp/ for object files:
 #   src/main.c                  -> tmp/main.o
-#   src/lib/hello_world.c       -> tmp/lib/hello_world.o
+#   src/screens/hello_world.c   -> tmp/screens/hello_world.o
 OBJS := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(C_SRCS))
 OBJS += $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(CPP_SRCS))
 
@@ -39,6 +40,11 @@ OBJS += $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(CPP_SRCS))
 # and being debugged through PPSSPP/PSPLink.
 CFLAGS   =
 CFLAGS  += -g -O0
+
+# Let source files include project headers from the src/ root, for example:
+#   #include "screens/hello_world.h"
+#   #include "lib/init_subsystems/psp_callbacks.h"
+CFLAGS  += -I$(SRC_DIR)
 
 # C++ support is available if .cpp files are added later.
 CXXFLAGS = $(CFLAGS) -std=c++14 -fno-rtti
