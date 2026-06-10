@@ -17,37 +17,21 @@ typedef enum PsplayerScreenId {
 } PsplayerScreenId;
 
 /*
- * Stores application-wide state that should be shared between screens.
+ * Stores the current app screen.
  *
- * Keep this struct small and explicit. It is the central place for state that
- * belongs to the whole app, such as whether the app is running and which screen
- * is active.
+ * Keep this state object intentionally boring. It owns the current screen value
+ * only; navigation and exit decisions belong to the app loop and screens.
  */
 typedef struct PsplayerAppState {
-	int is_running;
 	PsplayerScreenId current_screen;
 } PsplayerAppState;
 
 /*
  * Initializes the app state before the first screen runs.
  *
- * Sets the initial screen and marks the app as running.
+ * Sets only the initial screen value.
  */
 void psplayer_app_state_init(PsplayerAppState *state, PsplayerScreenId initial_screen);
-
-/*
- * Requests that the app stop running.
- *
- * Screens call this instead of directly owning global exit state.
- */
-void psplayer_app_state_request_exit(PsplayerAppState *state);
-
-/*
- * Returns whether the app should continue running.
- *
- * Loops can use this as their main condition.
- */
-int psplayer_app_state_is_running(const PsplayerAppState *state);
 
 /*
  * Changes the active screen id.

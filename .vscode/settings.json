@@ -9,5 +9,6 @@
     "tmp/": false,
     "release/": false
   },
-  "makefile.makefilePath": "${workspaceFolder}/makefile"
+  "makefile.makefilePath": "${workspaceFolder}/makefile",
+  "search.useIgnoreFiles": false
 }

@@ -26,11 +26,14 @@ static void show_hello_screen(void) {
  */
 static void wait_for_cross(PsplayerAppState *app_state) {
 	SceCtrlData pad;
+	int waiting = 1;
 
-	while (psplayer_app_state_is_running(app_state)) {
+	(void)app_state;
+
+	while (waiting) {
 		sceCtrlReadBufferPositive(&pad, 1);
 		if (pad.Buttons & PSP_CTRL_CROSS) {
-			psplayer_app_state_request_exit(app_state);
+			waiting = 0;
 		}
 		sceKernelDelayThread(10000);
 	}

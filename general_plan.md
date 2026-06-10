@@ -108,7 +108,10 @@ Start boring and sturdy:
 - [x] Add `init_subsystems/` for pick-and-choose PSP initialization boilerplate.
 - [x] Move screens out of `src/lib/` into `src/screens/`.
 - [x] Add `src/state/` for shared app state owned by the app.
-- [ ] Replace the temporary blocking loop with a real app loop.
+- [x] Add `src/assets/images/` for future image assets.
+- [x] Add the first graphical home screen.
+- [x] Replace the temporary blocking loop with a real app loop.
+- [x] Add a placeholder graphical file browser screen.
 - [ ] Add an input abstraction that tracks pressed, held, and released buttons.
 - [ ] Add a simple screen interface for update/render/enter/exit behavior.
 - [ ] Add a small screen stack for Home, File Browser, Player, and popups.
@@ -126,15 +129,21 @@ Start boring and sturdy:
 
 ```text
 src/main.c
+src/assets/images/
 src/screens/
   hello_world.*
+  home_screen.*
+  file_browser_screen.*
 src/state/
   app_state.*
 src/lib/
+  graphics/
+    framebuffer.*
   init_subsystems/
     psp_callbacks.*
     init_debug_screen.*
     init_sampling_analog.*
+    init_framebuffer.*
   psplayer_app.* later, when the real app shell exists
   psplayer_input.*
   psplayer_screen.*
