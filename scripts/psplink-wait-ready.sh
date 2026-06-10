@@ -1,4 +1,19 @@
 #!/usr/bin/env bash
+# Purpose:
+#   Probe PSPLink until pspsh can execute a simple command.
+#
+# Usage:
+#   ./scripts/psplink-wait-ready.sh
+#
+# Used by:
+#   scripts/psplink-debug-prepare.sh
+#
+# Environment:
+#   PSPLINK_PROBE_TIMEOUT    Seconds allowed for each pspsh probe; defaults to 2.
+#   PSPLINK_READY_TIMEOUT    Total seconds to wait; defaults to 12.
+#
+# State:
+#   Reads .psplink/usbhostfs_pc.log for diagnostic output on failure.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,9 +28,11 @@ export PATH="$HOME/.local/bin:$PATH"
 command -v pspsh >/dev/null
 command -v timeout >/dev/null
 
+# Store only the most recent probe output so failure messages stay focused.
 probe_output="$(mktemp "${TMPDIR:-/tmp}/psplink-probe.XXXXXX")"
 trap 'rm -f "$probe_output"' EXIT
 
+# Keep trying a cheap pspsh command until PSPLink's shell accepts it.
 deadline=$((SECONDS + timeout_seconds))
 while [ "$SECONDS" -lt "$deadline" ]; do
 	if timeout --foreground "$probe_timeout_seconds" pspsh -e pwd >"$probe_output" 2>&1; then
@@ -25,6 +42,8 @@ while [ "$SECONDS" -lt "$deadline" ]; do
 	sleep 0.25
 done
 
+# Surface both the pspsh probe and usbhostfs_pc log because either side can be
+# the reason debug/run setup is stuck.
 printf 'PSPLink shell did not answer a test command after %ss.\n' "$timeout_seconds" >&2
 printf 'Check that PSPLink is open on the PSP, USB is connected, and the PSP is not in USB storage mode.\n' >&2
 

@@ -93,7 +93,7 @@ Then use the VS Code Run and Debug option `PPSSPP: Run psplayer`, or run:
 
 The script builds incrementally through `./pspdev.sh make all`, starts a stable Xephyr wrapper window, and launches PPSSPP inside it. Xephyr is a nested X server, so Hyprland sees one normal fixed-size XWayland window while PPSSPP can be killed and relaunched inside it. The wrapper id defaults to `psplayer-ppsspp` and is written to `.ppsspp/window-id`.
 
-The VS Code `PPSSPP: Run psplayer` launch uses a hold mode so the Run and Debug Stop button can close both PPSSPP and the wrapper window. Running `./scripts/ppsspp-run.sh` manually starts or reloads PPSSPP and then returns control to your shell.
+The VS Code `PPSSPP: Run psplayer` launch uses a hold mode so VS Code can restart the app without destroying the wrapper window. If VS Code terminates that held runner, it stops the current PPSSPP process but leaves the Xephyr wrapper alive. Use the `PPSSPP: stop` task when you want to close both PPSSPP and the wrapper window. Running `./scripts/ppsspp-run.sh` manually starts or reloads PPSSPP and then returns control to your shell.
 
 When the app exits back to PPSSPP's frontend, reload keeps the wrapper window alive and restarts PPSSPP inside it:
 
