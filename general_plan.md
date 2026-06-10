@@ -108,15 +108,22 @@ Start boring and sturdy:
 - [x] Add `init_subsystems/` for pick-and-choose PSP initialization boilerplate.
 - [x] Move screens out of `src/lib/` into `src/screens/`.
 - [x] Add `src/state/` for shared app state owned by the app.
-- [x] Add `src/assets/images/` for future image assets.
+- [x] Add `src/themes/default/images/` for the first replaceable UI theme.
 - [x] Add the first graphical home screen.
 - [x] Replace the temporary blocking loop with a real app loop.
 - [x] Add a placeholder graphical file browser screen.
+- [x] Add file-based theme loading for the home background.
+- [x] Add `src/store/` for future plain text long-term settings.
+- [x] Add `store/settings.ini` as the first INI settings file.
+- [x] Add startup store initialization for missing runtime settings files.
+- [x] Load the active theme name from settings state.
 - [ ] Add an input abstraction that tracks pressed, held, and released buttons.
+- [ ] Add UI/write-back support for changing the selected theme.
 - [ ] Add a simple screen interface for update/render/enter/exit behavior.
 - [ ] Add a small screen stack for Home, File Browser, Player, and popups.
 - [ ] Build a debug text UI on top of `pspDebugScreenPrintf`.
 - [ ] Add a file browser that can list folders and supported media files.
+- [ ] Investigate intraFont/PGF for polished PSP-style text rendering.
 - [ ] Add basic audio playback for one selected file.
 - [ ] Add play, pause, stop, next, previous, and seek controls.
 - [ ] Add playlist/current-track state independent from the current screen.
@@ -129,14 +136,16 @@ Start boring and sturdy:
 
 ```text
 src/main.c
-src/assets/images/
+src/themes/default/images/
 src/screens/
   hello_world.*
   home_screen.*
   file_browser_screen.*
 src/state/
   app_state.*
+  theme.*
 src/lib/
+  theme.*
   graphics/
     framebuffer.*
   init_subsystems/

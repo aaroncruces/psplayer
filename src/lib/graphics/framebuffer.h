@@ -35,3 +35,18 @@ void framebuffer_clear(unsigned int color);
  * screens can draw safely without doing their own bounds checks first.
  */
 void framebuffer_fill_rect(int x, int y, int width, int height, unsigned int color);
+
+/*
+ * Copies RGBA8888 source pixels into the visible framebuffer.
+ *
+ * source_stride is the source row width in pixels, which can be larger than the
+ * copied width for power-of-two textures such as 512x512 PSP/GU assets.
+ */
+void framebuffer_blit_rgba8888(
+	int x,
+	int y,
+	int width,
+	int height,
+	int source_stride,
+	const unsigned char *source_pixels
+);

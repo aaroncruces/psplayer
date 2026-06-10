@@ -3,10 +3,13 @@
 
 #include "lib/graphics/framebuffer.h"
 #include "lib/init_subsystems/init_sampling_analog.h"
+#include "lib/init_subsystems/init_store.h"
 #include "lib/init_subsystems/psp_callbacks.h"
 #include "screens/file_browser_screen.h"
 #include "screens/home_screen.h"
 #include "state/app_state.h"
+#include "state/settings.h"
+#include "state/theme.h"
 
 PSP_MODULE_INFO("psplayer", 0, 1, 0);
 
@@ -60,6 +63,9 @@ int main() { //In C++ `auto main() -> int` is also valid.
 	psp_setup_callbacks();
 	init_sampling_analog();
 	framebuffer_init();
+	init_store();
+	initSettingsState();
+	initThemeState();
 
 	initActiveScreen(HOME);
 	while (is_running) {
@@ -68,6 +74,8 @@ int main() { //In C++ `auto main() -> int` is also valid.
 		sceDisplayWaitVblankStart();
 	}
 
+	freeThemeState();
+	freeSettingsState();
 	sceKernelExitGame();
 	return 0;
 }

@@ -11,6 +11,7 @@ int home_screen_update(void);
 /*
  * Draws one frame of the graphical home screen.
  *
- * The screen draws a white background and a black HOME title.
+ * The screen draws the active theme background when it is loaded, or a simple
+ * HOME fallback when the theme file is unavailable.
  */
 void home_screen_render(void);
