@@ -30,7 +30,7 @@ SRCS := $(C_SRCS) $(CPP_SRCS)
 
 # Mirror the src/ tree inside tmp/ for object files:
 #   src/main.c                  -> tmp/main.o
-#   src/lib/psplayer_app.c      -> tmp/lib/psplayer_app.o
+#   src/lib/hello_world.c       -> tmp/lib/hello_world.o
 OBJS := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(C_SRCS))
 OBJS += $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(CPP_SRCS))
 
