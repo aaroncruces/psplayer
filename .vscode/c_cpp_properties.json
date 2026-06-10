@@ -1,0 +1,30 @@
+{
+  "version": 4,
+  "configurations": [
+    {
+      "name": "PSP SDK Headers",
+      "compilerPath": "",
+      "includePath": [
+        "${workspaceFolder}/src",
+        "${workspaceFolder}/.pspsdk/lib/gcc/psp/*/include",
+        "${workspaceFolder}/.pspsdk/psp/include",
+        "${workspaceFolder}/.pspsdk/psp/sdk/include"
+      ],
+      "browse": {
+        "path": [
+          "${workspaceFolder}/src",
+          "${workspaceFolder}/.pspsdk/lib/gcc/psp/*/include",
+          "${workspaceFolder}/.pspsdk/psp/include",
+          "${workspaceFolder}/.pspsdk/psp/sdk/include"
+        ],
+        "limitSymbolsToIncludedHeaders": true
+      },
+      "defines": [
+        "_PSP_FW_VERSION=500"
+      ],
+      "cStandard": "c11",
+      "cppStandard": "c++14",
+      "intelliSenseMode": "linux-gcc-x64"
+    }
+  ]
+}

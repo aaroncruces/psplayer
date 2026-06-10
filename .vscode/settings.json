@@ -1,0 +1,13 @@
+{
+  "C_Cpp.default.configurationProvider": "",
+  "C_Cpp.errorSquiggles": "enabled",
+  "files.associations": {
+    "makefile": "makefile",
+    "*.h": "c"
+  },
+  "files.exclude": {
+    "tmp/": false,
+    "release/": false
+  },
+  "makefile.makefilePath": "${workspaceFolder}/makefile"
+}

@@ -1,0 +1,32 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "PSPLink: Run psplayer",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "${workspaceFolder}/scripts/psplink-run.sh",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "PPSSPP: Run psplayer",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "${workspaceFolder}/scripts/ppsspp-run.sh",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "PSPLink: Debug psplayer",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/tmp/psplayer.elf",
+      "cwd": "${workspaceFolder}/tmp",
+      "MIMode": "gdb",
+      "miDebuggerPath": "${workspaceFolder}/scripts/psp-gdb-mi.sh",
+      "miDebuggerServerAddress": "localhost:10001",
+      "preLaunchTask": "PSPLink: prepare debug",
+      "stopAtEntry": true,
+      "externalConsole": false
+    }
+  ]
+}

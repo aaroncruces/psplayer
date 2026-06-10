@@ -1,0 +1,82 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "PSP: sync SDK headers",
+      "type": "shell",
+      "command": "./scripts/sync-pspsdk-headers.sh",
+      "problemMatcher": []
+    },
+    {
+      "label": "PSP: build (Docker)",
+      "type": "shell",
+      "command": "./pspdev.sh",
+      "args": [
+        "make"
+      ],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "PSP: clean (Docker)",
+      "type": "shell",
+      "command": "./pspdev.sh",
+      "args": [
+        "make",
+        "clean"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "PSP: rebuild (Docker)",
+      "type": "shell",
+      "command": "./pspdev.sh",
+      "args": [
+        "make",
+        "clean",
+        "all"
+      ],
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "PSPLink: run psplayer",
+      "type": "shell",
+      "command": "./scripts/psplink-run.sh",
+      "problemMatcher": []
+    },
+    {
+      "label": "PPSSPP: run psplayer",
+      "type": "shell",
+      "command": "./scripts/ppsspp-run.sh",
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "PSPLink: prepare debug",
+      "type": "shell",
+      "command": "./scripts/psplink-debug-prepare.sh",
+      "dependsOn": "PSP: build (Docker)",
+      "problemMatcher": []
+    },
+    {
+      "label": "PSPLink: reset",
+      "type": "shell",
+      "command": "./scripts/psplink-reset.sh",
+      "problemMatcher": []
+    },
+    {
+      "label": "PSPLink: reload psplayer",
+      "type": "shell",
+      "command": "./scripts/psplink-rebuild-reload.sh",
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "PSPLink: stop",
+      "type": "shell",
+      "command": "./scripts/psplink-clean.sh",
+      "problemMatcher": []
+    }
+  ]
+}

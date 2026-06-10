@@ -1,6 +1,8 @@
 # Build artifacts
 tmp/
 release/
+.pspsdk/
+.psplink/
 *.o
 *.elf
 *.prx
@@ -8,5 +10,10 @@ EBOOT.PBP
 PARAM.SFO
 
 # IDE / editor
-.vscode/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/c_cpp_properties.json
 *.swp

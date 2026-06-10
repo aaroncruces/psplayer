@@ -3,7 +3,7 @@ SRC_DIR     := src
 BUILD_DIR   := tmp
 RELEASE_DIR := release
 
-APP_NAME = Tutorial
+APP_NAME = psplayer
 TARGET = $(BUILD_DIR)/$(APP_NAME)
 BUILD_PRX = 1
 PSP_FW_VERSION = 500
@@ -20,6 +20,7 @@ OBJS := $(OBJS:.cpp=.o)
 
 # ====================== Compiler flags ======================
 CFLAGS   =
+CFLAGS  += -g -O0
 CXXFLAGS = $(CFLAGS) -std=c++14 -fno-rtti
 ASFLAGS  = $(CFLAGS)
 
