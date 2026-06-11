@@ -5,8 +5,8 @@
 
 #include "settings.h"
 
-#define HOME_BACKGROUND_PATH "images/backgrounds/home_512x512.rgba8888"
-#define GENERAL_BACKGROUND_PATH "images/backgrounds/background_512x512.rgba8888"
+#define HOME_BACKGROUND_PATH "images/backgrounds/home_512x512.rgb565"
+#define GENERAL_BACKGROUND_PATH "images/backgrounds/background_512x512.rgb565"
 #define BACKGROUND_WIDTH 512
 #define BACKGROUND_HEIGHT 512
 #define BACKGROUND_STRIDE 512
@@ -24,11 +24,13 @@ static int isHomeBackgroundLoaded = 0;
 static int loadBackgroundFromRoot(const char *themeRoot, const char *backgroundPath) {
 	char path[THEME_PATH_MAX];
 
+	/* Build the full file path for this theme root and relative background. */
 	if (!themeBuildPath(themeRoot, backgroundPath, path, sizeof(path))) {
 		return 0;
 	}
 
-	return themeLoadRgba8888Texture(
+	/* Load the raw texture bytes using the format implied by the file extension. */
+	return themeLoadTexture(
 		path,
 		BACKGROUND_WIDTH,
 		BACKGROUND_HEIGHT,
@@ -44,10 +46,12 @@ static int loadBackgroundFromRoot(const char *themeRoot, const char *backgroundP
  * is used as a shared fallback for the screen.
  */
 static int loadHomeBackgroundFromRoot(const char *themeRoot) {
+	/* Prefer the screen-specific home background when the theme provides one. */
 	if (loadBackgroundFromRoot(themeRoot, HOME_BACKGROUND_PATH)) {
 		return 1;
 	}
 
+	/* Fall back to the general theme background shared by multiple screens. */
 	return loadBackgroundFromRoot(themeRoot, GENERAL_BACKGROUND_PATH);
 }
 
@@ -65,21 +69,25 @@ static int buildThemeRoot(
 ) {
 	int written;
 
+	/* Reject invalid inputs before writing into the caller's output buffer. */
 	if (prefix == NULL || themeName == NULL || output == NULL || outputSize <= 0) {
 		return 0;
 	}
 
+	/* Build the root path for either the normal runtime path or a dev prefix. */
 	if (prefix[0] == '\0') {
 		written = snprintf(output, outputSize, "themes/%s", themeName);
 	} else {
 		written = snprintf(output, outputSize, "%s/themes/%s", prefix, themeName);
 	}
 
+	/* Treat truncated paths as a failure so later file loads do not use junk. */
 	if (written < 0 || written >= outputSize) {
 		output[0] = '\0';
 		return 0;
 	}
 
+	/* The candidate root fit safely in the output buffer. */
 	return 1;
 }
 
@@ -94,16 +102,20 @@ int initThemeState(void) {
 	const char *prefixCandidates[] = { "", "release", "src" };
 	int candidateCount = sizeof(prefixCandidates) / sizeof(prefixCandidates[0]);
 
+	/* Start from a clean theme state before trying to load new files. */
 	freeThemeState();
 	strcpy(currentThemeRoot, DEFAULT_THEME_ROOT);
 
+	/* Try each runtime/dev root until one can load the active theme files. */
 	for (int index = 0; index < candidateCount; index++) {
 		char candidateRoot[THEME_PATH_MAX];
 
+		/* Skip a candidate if its root path cannot be built safely. */
 		if (!buildThemeRoot(prefixCandidates[index], themeName, candidateRoot, sizeof(candidateRoot))) {
 			continue;
 		}
 
+		/* Keep the first candidate that can load the home background texture. */
 		if (loadHomeBackgroundFromRoot(candidateRoot)) {
 			strcpy(currentThemeRoot, candidateRoot);
 			isHomeBackgroundLoaded = 1;
@@ -111,6 +123,7 @@ int initThemeState(void) {
 		}
 	}
 
+	/* No theme root had a usable background, so screens should draw fallback UI. */
 	return 0;
 }
 
@@ -128,10 +141,12 @@ const char *getThemeRoot(void) {
  * must not free or modify it.
  */
 const ThemeTexture *getHomeBackgroundTexture(void) {
+	/* Report no texture until initThemeState() successfully loads one. */
 	if (!isHomeBackgroundLoaded) {
 		return NULL;
 	}
 
+	/* The loaded texture is owned by theme state and reused by the home screen. */
 	return &homeBackgroundTexture;
 }
 
@@ -139,6 +154,7 @@ const ThemeTexture *getHomeBackgroundTexture(void) {
  * Releases loaded theme memory.
  */
 void freeThemeState(void) {
+	/* Free heap pixels and reset the loaded flag together. */
 	themeFreeTexture(&homeBackgroundTexture);
 	isHomeBackgroundLoaded = 0;
 }

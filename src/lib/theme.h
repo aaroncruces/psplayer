@@ -11,16 +11,26 @@
 #define THEME_PATH_MAX 256
 
 /*
+ * Raw texture formats supported by the theme loader.
+ */
+typedef enum ThemeTextureFormat {
+	THEME_TEXTURE_RGBA8888 = 0,
+	THEME_TEXTURE_RGB565
+} ThemeTextureFormat;
+
+/*
  * Holds one raw texture loaded from the active theme.
  *
  * pixels points to heap memory owned by this struct. width and height describe
- * the raw texture size, while stride is the number of pixels between rows.
+ * the raw texture size, stride is the number of pixels between rows, and format
+ * tells render code how to interpret the raw bytes.
  */
 typedef struct ThemeTexture {
 	unsigned char *pixels;
 	int width;
 	int height;
 	int stride;
+	ThemeTextureFormat format;
 } ThemeTexture;
 
 /*
@@ -44,6 +54,20 @@ int themeBuildPath(
  * themeFreeTexture() is called.
  */
 int themeLoadRgba8888Texture(
+	const char *path,
+	int width,
+	int height,
+	int stride,
+	ThemeTexture *texture
+);
+
+/*
+ * Loads a raw texture from disk and detects its format from the file extension.
+ *
+ * Supported extensions are .rgba8888 and .rgb565. The caller still provides
+ * dimensions because both formats are raw bytes without headers.
+ */
+int themeLoadTexture(
 	const char *path,
 	int width,
 	int height,

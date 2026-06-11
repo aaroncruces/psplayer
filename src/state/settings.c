@@ -19,7 +19,10 @@ static const char *settingsPathCandidates[] = {
  * Restores all setting values to their built-in defaults.
  */
 static void resetSettingsToDefaults(void) {
+	/* Restore the selected theme to the built-in default. */
 	strcpy(activeThemeName, DEFAULT_ACTIVE_THEME);
+
+	/* Reset the path label to the normal runtime settings location. */
 	currentSettingsPath = DEFAULT_SETTINGS_PATH;
 }
 
@@ -32,10 +35,12 @@ static void resetSettingsToDefaults(void) {
 static int isSafeThemeName(const char *themeName) {
 	int index = 0;
 
+	/* Empty or missing names cannot be used as folder names. */
 	if (themeName == NULL || themeName[0] == '\0') {
 		return 0;
 	}
 
+	/* Check every byte so the name remains a simple relative folder segment. */
 	while (themeName[index] != '\0') {
 		char value = themeName[index];
 		int isLower = value >= 'a' && value <= 'z';
@@ -43,6 +48,7 @@ static int isSafeThemeName(const char *themeName) {
 		int isDigit = value >= '0' && value <= '9';
 		int isAllowedSymbol = value == '_' || value == '-';
 
+		/* Reject slashes, dots, spaces, and other path-shaping characters. */
 		if (!isLower && !isUpper && !isDigit && !isAllowedSymbol) {
 			return 0;
 		}
@@ -59,14 +65,17 @@ static int isSafeThemeName(const char *themeName) {
 static int loadSettingsFromPath(const char *path) {
 	char loadedThemeName[SETTINGS_ACTIVE_THEME_MAX];
 
+	/* Read only the setting currently needed by app state. */
 	if (!storeReadString(path, "theme", "active", loadedThemeName, sizeof(loadedThemeName))) {
 		return 0;
 	}
 
+	/* Keep invalid theme names from becoming filesystem paths. */
 	if (!isSafeThemeName(loadedThemeName)) {
 		return 0;
 	}
 
+	/* Save the loaded value and remember which file supplied it. */
 	strcpy(activeThemeName, loadedThemeName);
 	currentSettingsPath = path;
 	return 1;
@@ -78,14 +87,17 @@ static int loadSettingsFromPath(const char *path) {
 int initSettingsState(void) {
 	int candidateCount = sizeof(settingsPathCandidates) / sizeof(settingsPathCandidates[0]);
 
+	/* Defaults stay active if no settings file can be read. */
 	resetSettingsToDefaults();
 
+	/* Try runtime/dev settings paths until one loads successfully. */
 	for (int index = 0; index < candidateCount; index++) {
 		if (loadSettingsFromPath(settingsPathCandidates[index])) {
 			return 1;
 		}
 	}
 
+	/* No file loaded; callers still get safe default settings. */
 	return 0;
 }
 

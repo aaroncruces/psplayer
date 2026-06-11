@@ -16,14 +16,20 @@
 int home_screen_update(void) {
 	SceCtrlData pad;
 
+	/* Read one controller sample for this frame. */
 	sceCtrlReadBufferPositive(&pad, 1);
+
+	/* CROSS moves forward to the next placeholder screen. */
 	if (pad.Buttons & PSP_CTRL_CROSS) {
 		setActiveScreen(FILE_BROWSER);
 	}
+
+	/* START stops the app loop while early development is still simple. */
 	if (pad.Buttons & PSP_CTRL_START) {
 		return 0;
 	}
 
+	/* Keep the app loop running. */
 	return 1;
 }
 
@@ -34,20 +40,36 @@ int home_screen_update(void) {
  * theme asset is missing, a simple white HOME fallback keeps the app usable.
  */
 void home_screen_render(void) {
+	/* Ask theme state for the already loaded home background texture. */
 	const ThemeTexture *background = getHomeBackgroundTexture();
 
+	/* Draw the theme background when loading succeeded during startup. */
 	if (background != NULL && background->pixels != NULL) {
-		framebuffer_blit_rgba8888(
-			0,
-			0,
-			PSP_SCREEN_WIDTH,
-			PSP_SCREEN_HEIGHT,
-			background->stride,
-			background->pixels
-		);
+		/* RGB565 saves memory, but must be expanded into the 8888 framebuffer. */
+		if (background->format == THEME_TEXTURE_RGB565) {
+			framebuffer_blit_rgb565(
+				0,
+				0,
+				PSP_SCREEN_WIDTH,
+				PSP_SCREEN_HEIGHT,
+				background->stride,
+				background->pixels
+			);
+		} else {
+			/* RGBA8888 can be copied directly into the 8888 framebuffer. */
+			framebuffer_blit_rgba8888(
+				0,
+				0,
+				PSP_SCREEN_WIDTH,
+				PSP_SCREEN_HEIGHT,
+				background->stride,
+				background->pixels
+			);
+		}
 		return;
 	}
 
+	/* If no theme background loaded, draw a plain fallback screen. */
 	framebuffer_clear(framebuffer_rgb(255, 255, 255));
 	block_font_draw_centered_word("HOME", framebuffer_rgb(0, 0, 0));
 }

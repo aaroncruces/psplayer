@@ -27,12 +27,14 @@ static const char defaultSettingsText[] =
  * Checks whether a file can be opened for reading.
  */
 static int fileExists(const char *path) {
+	/* Opening for read is enough to prove the settings file is visible. */
 	FILE *file = fopen(path, "r");
 
 	if (file == NULL) {
 		return 0;
 	}
 
+	/* Close immediately; this helper only checks presence. */
 	fclose(file);
 	return 1;
 }
@@ -41,17 +43,20 @@ static int fileExists(const char *path) {
  * Writes the default settings.ini content to one path.
  */
 static int writeDefaultSettings(const char *path) {
+	/* Create or replace the runtime default settings file. */
 	FILE *file = fopen(path, "w");
 
 	if (file == NULL) {
 		return 0;
 	}
 
+	/* Write the whole default INI in one small operation. */
 	if (fputs(defaultSettingsText, file) < 0) {
 		fclose(file);
 		return 0;
 	}
 
+	/* Close before reporting success so data is flushed to the filesystem. */
 	fclose(file);
 	return 1;
 }
@@ -62,12 +67,14 @@ static int writeDefaultSettings(const char *path) {
 int init_store(void) {
 	int candidateCount = sizeof(settingsPathCandidates) / sizeof(settingsPathCandidates[0]);
 
+	/* Preserve whichever settings file is already visible in this runtime. */
 	for (int index = 0; index < candidateCount; index++) {
 		if (fileExists(settingsPathCandidates[index])) {
 			return 1;
 		}
 	}
 
+	/* No settings file exists, so create the default runtime store. */
 	sceIoMkdir(DEFAULT_STORE_DIR, 0777);
 	return writeDefaultSettings(DEFAULT_SETTINGS_FILE);
 }

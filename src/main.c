@@ -20,12 +20,14 @@ PSP_MODULE_INFO("psplayer", 0, 1, 0);
  * structure is still small.
  */
 static int update_current_screen(void) {
+	/* Dispatch update work to whichever screen state currently selects. */
 	switch (getActiveScreen()) {
 		case HOME:
 			return home_screen_update();
 		case FILE_BROWSER:
 			return file_browser_screen_update();
 		default:
+			/* Recover from unknown screen values by returning to HOME. */
 			setActiveScreen(HOME);
 			return 1;
 	}
@@ -38,6 +40,7 @@ static int update_current_screen(void) {
  * screen decision in one place.
  */
 static void render_current_screen(void) {
+	/* Dispatch render work to match the same active-screen state. */
 	switch (getActiveScreen()) {
 		case HOME:
 			home_screen_render();
@@ -46,6 +49,7 @@ static void render_current_screen(void) {
 			file_browser_screen_render();
 			break;
 		default:
+			/* Draw HOME as a visual fallback if state somehow becomes invalid. */
 			home_screen_render();
 			break;
 	}
@@ -60,6 +64,7 @@ static void render_current_screen(void) {
 int main() { //In C++ `auto main() -> int` is also valid.
 	int is_running = 1;
 
+	/* Initialize PSP/platform services before app state starts using them. */
 	psp_setup_callbacks();
 	init_sampling_analog();
 	framebuffer_init();
@@ -67,6 +72,7 @@ int main() { //In C++ `auto main() -> int` is also valid.
 	initSettingsState();
 	initThemeState();
 
+	/* Start on the home screen, then run the update/render loop. */
 	initActiveScreen(HOME);
 	while (is_running) {
 		is_running = update_current_screen();
@@ -74,6 +80,7 @@ int main() { //In C++ `auto main() -> int` is also valid.
 		sceDisplayWaitVblankStart();
 	}
 
+	/* Release app-owned state before returning to the PSP shell. */
 	freeThemeState();
 	freeSettingsState();
 	sceKernelExitGame();

@@ -119,6 +119,7 @@ Start boring and sturdy:
 - [x] Load the active theme name from settings state.
 - [x] Auto-prepare missing generated theme images before PPSSPP/PSPLink runs.
 - [x] Let screen backgrounds fall back to a general theme background.
+- [x] Add RGB565 theme background loading as a lower-memory texture option.
 - [ ] Add an input abstraction that tracks pressed, held, and released buttons.
 - [ ] Add UI/write-back support for changing the selected theme.
 - [ ] Add a simple screen interface for update/render/enter/exit behavior.

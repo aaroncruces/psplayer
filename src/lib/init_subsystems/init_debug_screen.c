@@ -9,5 +9,6 @@
  * without directly owning the SDK boilerplate call.
  */
 void init_debug_screen(void) {
+	/* Enable pspDebugScreenPrintf() output on the PSP display. */
 	pspDebugScreenInit();
 }
