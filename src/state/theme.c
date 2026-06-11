@@ -6,34 +6,49 @@
 #include "settings.h"
 
 #define HOME_BACKGROUND_PATH "images/backgrounds/home_512x512.rgba8888"
-#define HOME_BACKGROUND_WIDTH 512
-#define HOME_BACKGROUND_HEIGHT 512
-#define HOME_BACKGROUND_STRIDE 512
+#define GENERAL_BACKGROUND_PATH "images/backgrounds/background_512x512.rgba8888"
+#define BACKGROUND_WIDTH 512
+#define BACKGROUND_HEIGHT 512
+#define BACKGROUND_STRIDE 512
 
 static char currentThemeRoot[THEME_PATH_MAX] = DEFAULT_THEME_ROOT;
 static ThemeTexture homeBackgroundTexture = { 0, 0, 0, 0 };
 static int isHomeBackgroundLoaded = 0;
 
 /*
- * Tries to load the home background from one theme root.
+ * Tries to load one background file from one theme root.
  *
- * This keeps initThemeState() simple while still allowing PPSSPP and later
- * PSPLink to use different working directories.
+ * The caller passes the relative path so screen-specific backgrounds can fall
+ * back to shared theme backgrounds without duplicating file loading logic.
  */
-static int loadHomeBackgroundFromRoot(const char *themeRoot) {
+static int loadBackgroundFromRoot(const char *themeRoot, const char *backgroundPath) {
 	char path[THEME_PATH_MAX];
 
-	if (!themeBuildPath(themeRoot, HOME_BACKGROUND_PATH, path, sizeof(path))) {
+	if (!themeBuildPath(themeRoot, backgroundPath, path, sizeof(path))) {
 		return 0;
 	}
 
 	return themeLoadRgba8888Texture(
 		path,
-		HOME_BACKGROUND_WIDTH,
-		HOME_BACKGROUND_HEIGHT,
-		HOME_BACKGROUND_STRIDE,
+		BACKGROUND_WIDTH,
+		BACKGROUND_HEIGHT,
+		BACKGROUND_STRIDE,
 		&homeBackgroundTexture
 	);
+}
+
+/*
+ * Loads the best available home background for one theme root.
+ *
+ * The home-specific image wins. If it is missing, the general theme background
+ * is used as a shared fallback for the screen.
+ */
+static int loadHomeBackgroundFromRoot(const char *themeRoot) {
+	if (loadBackgroundFromRoot(themeRoot, HOME_BACKGROUND_PATH)) {
+		return 1;
+	}
+
+	return loadBackgroundFromRoot(themeRoot, GENERAL_BACKGROUND_PATH);
 }
 
 /*
@@ -69,10 +84,10 @@ static int buildThemeRoot(
 }
 
 /*
- * Loads the default theme files used by the current screens.
+ * Loads the active theme files used by the current screens.
  *
- * For now the only theme asset is the home background. More files can be added
- * here one at a time as screens start needing them.
+ * The home screen uses its own background when available and falls back to the
+ * general theme background if the screen-specific file is missing.
  */
 int initThemeState(void) {
 	const char *themeName = getActiveThemeName();

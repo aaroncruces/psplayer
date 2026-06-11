@@ -117,6 +117,8 @@ Start boring and sturdy:
 - [x] Add `store/settings.ini` as the first INI settings file.
 - [x] Add startup store initialization for missing runtime settings files.
 - [x] Load the active theme name from settings state.
+- [x] Auto-prepare missing generated theme images before PPSSPP/PSPLink runs.
+- [x] Let screen backgrounds fall back to a general theme background.
 - [ ] Add an input abstraction that tracks pressed, held, and released buttons.
 - [ ] Add UI/write-back support for changing the selected theme.
 - [ ] Add a simple screen interface for update/render/enter/exit behavior.

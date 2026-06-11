@@ -17,6 +17,7 @@
 #   PPSSPP_BIN                         Optional PPSSPP executable override.
 #   PPSSPP_FLAGS                       Optional PPSSPP flags; defaults to --fullscreen.
 #   PPSSPP_SKIP_BUILD                  Set to 1 to skip ./pspdev.sh make all.
+#   PSPLAYER_SKIP_THEME_PREPARE        Set to 1 to skip generated theme assets.
 #   PSPLAYER_PPSSPP_DISPLAY            Xephyr display name; defaults to :99.
 #   PSPLAYER_PPSSPP_HOLD               Set to 1 to keep this runner alive for VS Code.
 #   PSPLAYER_PPSSPP_HOLD_TERM_ACTION   "stop-all" closes Xephyr; default keeps wrapper.
@@ -52,6 +53,9 @@ mkdir -p "$STATE_DIR"
 if [ "${PPSSPP_SKIP_BUILD:-0}" != "1" ]; then
 	(
 		cd "$ROOT_DIR"
+		if [ "${PSPLAYER_SKIP_THEME_PREPARE:-0}" != "1" ]; then
+			./scripts/prepare-theme-assets.sh
+		fi
 		./pspdev.sh make all
 	)
 fi

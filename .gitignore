@@ -4,9 +4,16 @@ release/
 .pspsdk/
 .psplink/
 .ppsspp/
+.cache/
 *.o
 *.elf
 *.prx
+*.png
+*.rgb565
+*.rgba4444
+*.rgba8888
+*.jpg
+*.webp
 EBOOT.PBP
 PARAM.SFO
 

@@ -14,6 +14,8 @@
 # Environment:
 #   PSP_APP_NAME             PRX basename; defaults to psplayer.
 #   PSPLINK_SKIP_BUILD       Set to 1 to skip ./pspdev.sh make all.
+#   PSPLAYER_SKIP_THEME_PREPARE
+#                            Set to 1 to skip generated theme assets.
 #   PSPLINK_PSPSH_TIMEOUT    Seconds to wait for the pspsh prompt; defaults to 10.
 #   PSPLINK_USB_TIMEOUT      Seconds to wait for usbhostfs_pc; defaults to 30.
 #
@@ -104,6 +106,9 @@ build_project() {
 
 	(
 		cd "$ROOT_DIR"
+		if [ "${PSPLAYER_SKIP_THEME_PREPARE:-0}" != "1" ]; then
+			./scripts/prepare-theme-assets.sh
+		fi
 		./pspdev.sh make all
 	)
 }

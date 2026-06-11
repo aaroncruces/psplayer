@@ -14,6 +14,8 @@
 #   PSP_APP_NAME          PRX basename; defaults to psplayer.
 #   PSPLINK_FIFO          Override the pspsh input FIFO path.
 #   PSPLINK_SKIP_BUILD    Set to 1 to skip ./pspdev.sh make all.
+#   PSPLAYER_SKIP_THEME_PREPARE
+#                         Set to 1 to skip generated theme assets.
 #
 # State:
 #   Writes one command to .psplink/pspsh.in by default.
@@ -28,6 +30,9 @@ cd "$ROOT_DIR"
 if [ "${PSPLINK_SKIP_BUILD:-0}" = "1" ]; then
 	printf '[psplink-session] skipping rebuild because PSPLINK_SKIP_BUILD=1\n'
 else
+	if [ "${PSPLAYER_SKIP_THEME_PREPARE:-0}" != "1" ]; then
+		./scripts/prepare-theme-assets.sh
+	fi
 	./pspdev.sh make all
 fi
 

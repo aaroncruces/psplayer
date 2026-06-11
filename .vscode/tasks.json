@@ -8,12 +8,19 @@
       "problemMatcher": []
     },
     {
+      "label": "PSP: prepare themes",
+      "type": "shell",
+      "command": "./scripts/prepare-theme-assets.sh",
+      "problemMatcher": []
+    },
+    {
       "label": "PSP: build (Docker)",
       "type": "shell",
       "command": "./pspdev.sh",
       "args": [
         "make"
       ],
+      "dependsOn": "PSP: prepare themes",
       "group": {
         "kind": "build",
         "isDefault": true
@@ -39,6 +46,7 @@
         "clean",
         "all"
       ],
+      "dependsOn": "PSP: prepare themes",
       "problemMatcher": "$gcc"
     },
     {
