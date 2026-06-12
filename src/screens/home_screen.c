@@ -7,6 +7,13 @@
 #include "state/app_state.h"
 #include "state/theme.h"
 
+#define HOME_MENU_WIDTH 320
+#define HOME_MENU_HEIGHT 190
+#define HOME_MENU_MARGIN_LEFT 144
+#define HOME_MENU_MARGIN_TOP 76
+#define HOME_MENU_X HOME_MENU_MARGIN_LEFT
+#define HOME_MENU_Y HOME_MENU_MARGIN_TOP
+
 /*
  * Reads home-screen input.
  *
@@ -42,6 +49,8 @@ int home_screen_update(void) {
 void home_screen_render(void) {
 	/* Ask theme state for the already loaded home background texture. */
 	const ThemeTexture *background = getHomeBackgroundTexture();
+	const ThemeTexture *menuBackground = getHomeMenuBackgroundTexture();
+	int drewBackground = 0;
 
 	/* Draw the theme background when loading succeeded during startup. */
 	if (background != NULL && background->pixels != NULL) {
@@ -66,10 +75,26 @@ void home_screen_render(void) {
 				background->pixels
 			);
 		}
-		return;
+		drewBackground = 1;
 	}
 
 	/* If no theme background loaded, draw a plain fallback screen. */
-	framebuffer_clear(framebuffer_rgb(255, 255, 255));
-	block_font_draw_centered_word("HOME", framebuffer_rgb(0, 0, 0));
+	if (!drewBackground) {
+		framebuffer_clear(framebuffer_rgb(255, 255, 255));
+		block_font_draw_centered_word("HOME", framebuffer_rgb(0, 0, 0));
+	}
+
+	/* Draw the optional themed menu panel over whichever background is visible. */
+	if (menuBackground != NULL && menuBackground->pixels != NULL) {
+		if (menuBackground->format == THEME_TEXTURE_RGBA4444) {
+			framebuffer_blit_rgba4444_alpha(
+				HOME_MENU_X,
+				HOME_MENU_Y,
+				HOME_MENU_WIDTH,
+				HOME_MENU_HEIGHT,
+				menuBackground->stride,
+				menuBackground->pixels
+			);
+		}
+	}
 }

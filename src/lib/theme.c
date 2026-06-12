@@ -37,6 +37,8 @@ static int bytesPerPixel(ThemeTextureFormat format) {
 			return 4;
 		case THEME_TEXTURE_RGB565:
 			return 2;
+		case THEME_TEXTURE_RGBA4444:
+			return 2;
 		default:
 			return 0;
 	}
@@ -178,6 +180,11 @@ int themeLoadTexture(
 	/* RGB565 files are smaller, then expanded by the framebuffer renderer. */
 	if (hasSuffix(path, ".rgb565")) {
 		return themeLoadRawTexture(path, width, height, stride, THEME_TEXTURE_RGB565, texture);
+	}
+
+	/* RGBA4444 files keep alpha at half the memory cost of RGBA8888. */
+	if (hasSuffix(path, ".rgba4444")) {
+		return themeLoadRawTexture(path, width, height, stride, THEME_TEXTURE_RGBA4444, texture);
 	}
 
 	/* Unknown extensions are rejected so bad theme paths fail predictably. */

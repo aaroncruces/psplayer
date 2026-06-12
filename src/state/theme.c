@@ -5,15 +5,21 @@
 
 #include "settings.h"
 
-#define HOME_BACKGROUND_PATH "images/backgrounds/home_512x512.rgb565"
-#define GENERAL_BACKGROUND_PATH "images/backgrounds/background_512x512.rgb565"
+#define HOME_BACKGROUND_PATH "images/backgrounds/home_screen_background_512x512.rgb565"
+#define GENERAL_BACKGROUND_PATH "images/backgrounds/generic_screen_background_512x512.rgb565"
+#define HOME_MENU_BACKGROUND_PATH "images/backgrounds/home_menu_background_512x256.rgba4444"
 #define BACKGROUND_WIDTH 512
 #define BACKGROUND_HEIGHT 512
 #define BACKGROUND_STRIDE 512
+#define HOME_MENU_BACKGROUND_WIDTH 512
+#define HOME_MENU_BACKGROUND_HEIGHT 256
+#define HOME_MENU_BACKGROUND_STRIDE 512
 
 static char currentThemeRoot[THEME_PATH_MAX] = DEFAULT_THEME_ROOT;
 static ThemeTexture homeBackgroundTexture = { 0, 0, 0, 0 };
+static ThemeTexture homeMenuBackgroundTexture = { 0, 0, 0, 0 };
 static int isHomeBackgroundLoaded = 0;
+static int isHomeMenuBackgroundLoaded = 0;
 
 /*
  * Tries to load one background file from one theme root.
@@ -53,6 +59,27 @@ static int loadHomeBackgroundFromRoot(const char *themeRoot) {
 
 	/* Fall back to the general theme background shared by multiple screens. */
 	return loadBackgroundFromRoot(themeRoot, GENERAL_BACKGROUND_PATH);
+}
+
+/*
+ * Tries to load the optional home menu background from one theme root.
+ */
+static int loadHomeMenuBackgroundFromRoot(const char *themeRoot) {
+	char path[THEME_PATH_MAX];
+
+	/* Build the full file path for this theme root and menu texture. */
+	if (!themeBuildPath(themeRoot, HOME_MENU_BACKGROUND_PATH, path, sizeof(path))) {
+		return 0;
+	}
+
+	/* Load the menu texture using the format implied by the file extension. */
+	return themeLoadTexture(
+		path,
+		HOME_MENU_BACKGROUND_WIDTH,
+		HOME_MENU_BACKGROUND_HEIGHT,
+		HOME_MENU_BACKGROUND_STRIDE,
+		&homeMenuBackgroundTexture
+	);
 }
 
 /*
@@ -119,6 +146,7 @@ int initThemeState(void) {
 		if (loadHomeBackgroundFromRoot(candidateRoot)) {
 			strcpy(currentThemeRoot, candidateRoot);
 			isHomeBackgroundLoaded = 1;
+			isHomeMenuBackgroundLoaded = loadHomeMenuBackgroundFromRoot(candidateRoot);
 			return 1;
 		}
 	}
@@ -151,10 +179,28 @@ const ThemeTexture *getHomeBackgroundTexture(void) {
 }
 
 /*
+ * Returns the already loaded home menu background texture.
+ *
+ * The menu background is optional, so screens should simply skip it when this
+ * returns NULL.
+ */
+const ThemeTexture *getHomeMenuBackgroundTexture(void) {
+	/* Report no texture until initThemeState() successfully loads one. */
+	if (!isHomeMenuBackgroundLoaded) {
+		return NULL;
+	}
+
+	/* The loaded texture is owned by theme state and reused by the home screen. */
+	return &homeMenuBackgroundTexture;
+}
+
+/*
  * Releases loaded theme memory.
  */
 void freeThemeState(void) {
 	/* Free heap pixels and reset the loaded flag together. */
 	themeFreeTexture(&homeBackgroundTexture);
+	themeFreeTexture(&homeMenuBackgroundTexture);
 	isHomeBackgroundLoaded = 0;
+	isHomeMenuBackgroundLoaded = 0;
 }

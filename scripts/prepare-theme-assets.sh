@@ -154,6 +154,44 @@ prepare_background_image() {
 	generate_raw_files "$texture_png" "$force"
 }
 
+prepare_home_menu_background_image() {
+	local source_file="$1"
+	local dir="$2"
+	local safe_name="$3"
+	local force="$4"
+	local dimensions
+	local visible_width
+	local visible_height
+	local texture_width
+	local texture_height
+	local screen_png
+	local texture_png
+
+	dimensions="$(image_dimensions "$source_file")"
+	visible_width="${dimensions%% *}"
+	visible_height="${dimensions##* }"
+	texture_width="$(nearest_power_of_two "$visible_width")"
+	texture_height="$(nearest_power_of_two "$visible_height")"
+	screen_png="$dir/${safe_name}_${visible_width}x${visible_height}.png"
+	texture_png="$dir/${safe_name}_${texture_width}x${texture_height}.png"
+
+	if [ "$force" != "1" ] && [ -f "$screen_png" ]; then
+		printf 'theme png exists: %s\n' "${screen_png#$ROOT_DIR/}"
+	else
+		magick "$source_file" -auto-orient "$screen_png"
+		printf 'theme png %s: %s\n' "$([ "$force" = "1" ] && printf 'updated' || printf 'created')" "${screen_png#$ROOT_DIR/}"
+	fi
+
+	if [ "$force" != "1" ] && [ -f "$texture_png" ]; then
+		printf 'theme png exists: %s\n' "${texture_png#$ROOT_DIR/}"
+	else
+		magick "$screen_png" -background none -gravity northwest -extent "${texture_width}x${texture_height}" "$texture_png"
+		printf 'theme png %s: %s\n' "$([ "$force" = "1" ] && printf 'updated' || printf 'created')" "${texture_png#$ROOT_DIR/}"
+	fi
+
+	generate_raw_files "$texture_png" "$force"
+}
+
 prepare_texture_image() {
 	local source_file="$1"
 	local dir="$2"
@@ -218,7 +256,11 @@ prepare_source_image() {
 
 	case "$dir/" in
 		*/images/backgrounds/)
-			prepare_background_image "$source_file" "$dir" "$safe_name" "$force"
+			if [ "$safe_name" = "home_menu_background" ]; then
+				prepare_home_menu_background_image "$source_file" "$dir" "$safe_name" "$force"
+			else
+				prepare_background_image "$source_file" "$dir" "$safe_name" "$force"
+			fi
 			;;
 		*)
 			prepare_texture_image "$source_file" "$dir" "$safe_name" "$force"

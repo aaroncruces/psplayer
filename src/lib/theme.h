@@ -15,7 +15,8 @@
  */
 typedef enum ThemeTextureFormat {
 	THEME_TEXTURE_RGBA8888 = 0,
-	THEME_TEXTURE_RGB565
+	THEME_TEXTURE_RGB565,
+	THEME_TEXTURE_RGBA4444
 } ThemeTextureFormat;
 
 /*
@@ -64,8 +65,8 @@ int themeLoadRgba8888Texture(
 /*
  * Loads a raw texture from disk and detects its format from the file extension.
  *
- * Supported extensions are .rgba8888 and .rgb565. The caller still provides
- * dimensions because both formats are raw bytes without headers.
+ * Supported extensions are .rgba8888, .rgb565, and .rgba4444. The caller still
+ * provides dimensions because these formats are raw bytes without headers.
  */
 int themeLoadTexture(
 	const char *path,

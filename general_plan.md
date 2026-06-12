@@ -128,6 +128,7 @@ Start boring and sturdy:
 - [ ] Add a file browser that can list folders and supported media files.
 - [ ] Investigate intraFont/PGF for polished PSP-style text rendering.
 - [ ] Add basic audio playback for one selected file.
+- [ ] Investigate runtime JPEG/PNG decoding for embedded album art.
 - [ ] Add play, pause, stop, next, previous, and seek controls.
 - [ ] Add playlist/current-track state independent from the current screen.
 - [ ] Replace the debug text UI with a nicer PSP-rendered interface.

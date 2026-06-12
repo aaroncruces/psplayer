@@ -1,5 +1,4 @@
 #include <pspkernel.h>
-#include <pspdisplay.h>
 
 #include "lib/graphics/framebuffer.h"
 #include "lib/init_subsystems/init_sampling_analog.h"
@@ -77,7 +76,7 @@ int main() { //In C++ `auto main() -> int` is also valid.
 	while (is_running) {
 		is_running = update_current_screen();
 		render_current_screen();
-		sceDisplayWaitVblankStart();
+		framebuffer_swap_buffers();
 	}
 
 	/* Release app-owned state before returning to the PSP shell. */

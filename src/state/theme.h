@@ -23,6 +23,11 @@ const char *getThemeRoot(void);
 const ThemeTexture *getHomeBackgroundTexture(void);
 
 /*
+ * Returns the loaded home menu background texture, or NULL if it is unavailable.
+ */
+const ThemeTexture *getHomeMenuBackgroundTexture(void);
+
+/*
  * Releases theme files loaded by initThemeState().
  */
 void freeThemeState(void);
