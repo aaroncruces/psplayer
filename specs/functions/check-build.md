@@ -1,0 +1,44 @@
+# Build test helpers
+
+[Function index](README.md)
+
+The [test script](../../tests/check-build.py) runs its checks at file scope in a
+temporary checkout. These two functions capture the build log and the files
+produced.
+
+## `tests/check-build.py`
+
+### [`make`](../../tests/check-build.py#L12)
+
+Run the PSP build wrapper in the disposable checkout. Merging diagnostics into the
+captured log gives the caller a single trace to inspect for errors and unexpected
+rebuilds.
+
+<details>
+<summary>Read the full function</summary>
+
+```python
+def make(*targets):
+    result = subprocess.run(["./pspdev.sh", "make", *targets], cwd=root, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if result.returncode:
+        raise SystemExit(result.stdout)
+    return result.stdout
+```
+
+</details>
+
+### [`files`](../../tests/check-build.py#L22)
+
+Snapshot relative paths and file bytes. Two output trees can then be compared
+directly even when their absolute paths and modification times differ.
+
+<details>
+<summary>Read the full function</summary>
+
+```python
+def files(directory):
+    return {p.relative_to(directory): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
+```
+
+</details>

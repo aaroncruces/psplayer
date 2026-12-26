@@ -1,16 +1,41 @@
+/**
+ * @file
+ * @brief Main-thread directory listing, selection and playback strip.
+ *
+ * This screen owns the visible rows. The playback queue keeps its own
+ * filenames so the user can browse another folder during playback.
+ */
 #pragma once
 
-/*
- * Handles one input/update step for the placeholder file browser screen.
+/**
+ * @brief Read the current folder, resetting the cursor and scroll position.
  *
- * CIRCLE returns to HOME. START returns 0 to request app exit; otherwise the
- * screen returns 1 to keep running.
+ * Start at ms0:/MUSIC and try the app-relative MUSIC directory if opening
+ * that root fails. Keep at most FOLDER_CAPACITY entries before sorting.
+ * Empty, inaccessible and truncated lists are indicated on screen.
  */
-int file_browser_screen_update(void);
+void file_browser_open(void);
 
-/*
- * Draws one frame of the placeholder file browser screen.
+/**
+ * @brief Restore the browser when leaving Now Playing.
  *
- * The screen currently draws a white background and the black word FILE.
+ * Reuse populated rows and their cursor. Reload an empty listing, including
+ * the first visit and a previous failed read.
+ */
+void file_browser_resume(void);
+
+/**
+ * @brief Move the cursor, open a directory or select a song.
+ * @param pressed Newly pressed PSP_CTRL_* bits from one controller sample.
+ *
+ * Circle goes up a directory or returns Home at the root. Cross on a song
+ * gives the queue a copy of the current order, keeping the cursor in place.
+ */
+void file_browser_screen_update(unsigned int pressed);
+
+/**
+ * @brief Draw up to eight rows and the playback strip into the back buffer.
+ *
+ * Reads cached rows and player state. The main loop owns buffer swaps.
  */
 void file_browser_screen_render(void);

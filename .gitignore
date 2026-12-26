@@ -25,3 +25,10 @@ PARAM.SFO
 !.vscode/launch.json
 !.vscode/c_cpp_properties.json
 *.swp
+
+# Only the two original prototype graphics ship with the project.
+!src/themes/default/images/backgrounds/generic_screen_background.jpg
+!src/themes/default/images/backgrounds/home_menu_background.png
+*.mp3
+!tests/fixtures/demo/track.mp3
+!tests/fixtures/demo/cover.jpg

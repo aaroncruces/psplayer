@@ -10,17 +10,19 @@
 #   .vscode/launch.json -> "PSPLink: Debug psplayer" as miDebuggerPath.
 #
 # Environment:
-#   Docker must be available and able to run pspdev/pspdev:latest.
+#   Docker must be available and able to run the image in sdk-image.sh.
 #
 # State:
 #   No direct state. Docker mounts the repository read/write for psp-gdb.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/sdk-image.sh"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# Use host networking so gdb can connect to PSPLink's localhost GDB stub.
+# The compiler sees /src. Map DWARF paths back to VS Code's absolute paths
+# before GDB reads the ELF. Host networking reaches the PSPLink GDB stub.
 exec docker run --rm --network host -i \
 	-v "$ROOT_DIR:$ROOT_DIR" \
 	-w "$ROOT_DIR/tmp" \
-	pspdev/pspdev:latest \
-	psp-gdb "$@"
+	"$PSPDEV_DOCKER_IMAGE" \
+	psp-gdb -iex "set substitute-path /src $ROOT_DIR" "$@"

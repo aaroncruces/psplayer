@@ -1,0 +1,167 @@
+# PSPlayer project checklist
+
+Use the [vision](specs/vision.md) and [first release specification](specs/first-release.md)
+to decide what belongs in the first release. Check off a task once its
+behavior has been verified. The [prototype plan](general_plan.md) records
+earlier work.
+
+## First release
+
+Use the [roadmap](specs/roadmap.md) to prioritize playable improvements.
+
+### Development conventions
+
+- [x] Document [C naming conventions](specs/conventions.md#c-naming).
+- [x] Define [educational documentation](specs/conventions.md#educational-documentation) with Doxygen-style public interfaces.
+- [x] Record the [incremental workflow and function walkthroughs](specs/conventions.md#incremental-development-and-review).
+- [ ] Apply naming and documentation conventions as prototype modules are redesigned.
+
+### Prototype and development tools
+
+Feature 001 has a [specification](specs/001-development-tools/spec.md),
+[technical plan](specs/001-development-tools/plan.md), and
+[detailed checklist](specs/001-development-tools/tasks.md).
+
+- [x] [Review the prototype](specs/prototype-review.md) and verify clean builds with and without the demo.
+- [x] Add an isolated PPSSPP navigation test and optional RemoteJoy button picker to VS Code.
+- [x] Verify [direct USB button taps](specs/001-development-tools/usb-input-review.md) with matching device receipts and PSP-3000 screenshots.
+- [x] Fix [framebuffer timing](specs/001-development-tools/navigation-review.md#preventing-partial-frames-on-the-psp-3000) and verify the FILE screen on a PSP-3000.
+- [x] Check F5 in VS Code on this Nix machine with PPSSPP.
+- [ ] Repeat F5 when syncing the other laptop later.
+- [ ] Diagnose RemoteJoy on the PSP-3000. USB Cross and Circle reached the host bridge without changing screens.
+- [x] Verify [PSPLink reload](specs/001-development-tools/reload-review.md) on the PSP-3000 and test failures with disconnected pipes.
+- [x] [Limit PSPLink and PPSSPP shutdown to the current checkout](specs/001-development-tools/session-review.md). Test stale process IDs and repeated Stop calls.
+- [x] Track header dependencies. Verify that editing a header rebuilds the affected objects.
+- [x] Make the default graphics reproducible from a fresh checkout. Preserve local artwork, custom themes, and user settings.
+- [x] Share the build and asset preparation steps across CLI, VS Code, emulator, and USB workflows. Use one SDK image setting.
+- [x] Verify emulator reload in its persistent Xephyr window.
+- [x] Verify the updated launcher, reload, stop and live source breakpoint on the PSP-3000. See the [hardware results](specs/001-development-tools/tasks.md#4-cleanup-and-final-checks) and the [debugger detach limitation](README.md#run-and-debug-buttons).
+- [x] Retire the unused demo and consolidate manual launches into `scripts/psplink-run.sh`. See the [MVP cleanup](specs/prototype-review.md#mvp-cleanup).
+
+### Architecture and input
+
+- [x] Document the [PSP-1000 baseline and PSP-3000 development hardware](specs/architecture.md).
+- [x] Choose [GPU rendering through libGU](specs/architecture.md#gpu-rendering) for the interface.
+- [x] Choose [native MP3 decoding and audio output](specs/architecture.md#audio-playback) behind a shared decoder interface.
+- [x] Define [main, audio, and worker thread responsibilities](specs/architecture.md#threading) alongside the exit callback.
+- [ ] Implement bounded queues, idle waits, and coordinated shutdown.
+- [ ] Tune priorities and stack sizes while testing audio, UI response, and library scanning together on hardware.
+- [x] Choose [hybrid memory management](specs/architecture.md#memory-management) for recurring work and occasional allocations.
+- [ ] Set separate PSP-1000 RAM and VRAM budgets, including thread stacks and temporary decoding space.
+- [ ] Preallocate audio and graphics buffers and reuse library pages, artwork storage, and worker scratch space.
+- [ ] Keep playback and the current track list independent of the visible tab.
+- [ ] Implement the [default controls](specs/controls.md), including tap, hold, and release handling.
+- [ ] Load one editable `store/controls.ini` at startup. Test missing and conflicting bindings and update button prompts.
+
+### Navigation and settings
+
+- [ ] Add Files, Library, Now Playing, and Settings in that order, with L/R navigation.
+- [ ] Open contextual menus with START and restore the previous selection on close.
+- [ ] Keep global preferences in Settings and preserve them across restarts.
+
+### Files and Library
+
+- [x] Specify the [v1 binary layout](specs/library-format.md) and test the desktop JSON inspector with sample indexes.
+- [ ] Implement the PSP scanner and paged reader for `cache/library.dat`. Verify that later launches reuse it without rescanning.
+- [ ] Export an index written on the PSP with `scripts/inspect-library.py`. Check all three playback orders and artwork references.
+- [ ] Measure peak RAM during scanning and browsing. Test recovery from a damaged index or interrupted replacement.
+- [ ] Add Refresh Library and test added, moved, and deleted tracks as well as interrupted scans.
+- [x] Browse folders and MP3s starting at `ms0:/MUSIC/`.
+- [ ] Test empty, inaccessible and oversized folders.
+- [ ] Build All Songs, Albums, and Artists lists. Treat each folder containing MP3s as one album.
+- [ ] Start playback from either tab without moving the selection or scroll position.
+- [x] Show the playing song and playback state in a compact bar while browsing.
+
+### MP3 playback
+
+- [x] Verify [single-track playback](specs/playback-review.md), pause, resume, stop, natural completion and invalid input in PPSSPP.
+- [x] Listen on the [PSP-3000](specs/003-playback-tests.md#psp-3000-listening-check) and confirm Cross, natural completion and START shutdown with the USB demo.
+- [ ] Investigate the [Media Engine stalls at 00:05 and 00:01](specs/003-playback-tests.md#psp-3000-listening-check). Avoid PSPLink captures during playback and compare USB streaming with Memory Stick playback.
+- [x] Use full channel gain on every MP3 block and verify the argument in PPSSPP. Leave volume changes to the physical +/− buttons.
+- [x] Repeat the [full-gain listening check](specs/003-playback-tests.md#full-gain-listening-check). Both physical volume buttons worked. The demo still sounded quiet.
+- [ ] Compare the same MP3 in PSPlayer and the native PSP player at the same system volume and on the same output.
+- [x] Implement the C decoder interface with `sceMp3` and stream PCM to native PSP audio output.
+- [ ] Verify seeking and paused resume with constant and variable bit rate files.
+- [x] Skip to the previous or next track in the starting folder.
+- [ ] Seek within the current track.
+- [x] Implement [Normal folder playback](specs/002-folder-playback.md). Follow the displayed order and stop after the last song.
+- [ ] Apply the same playback order to Library lists.
+- [x] Verify that browsing another folder leaves playback order intact and selecting a new song replaces it.
+- [ ] Save the last song and position. Restore them paused on the next launch.
+
+### Album artwork
+
+- [x] Choose [folder artwork before embedded front covers](specs/first-release.md#album-artwork).
+- [x] Load `cover.jpg` then `cover.png` on selection, reuse the folder thumbnail and [check fallback during MP3 playback in PPSSPP](specs/003-playback-tests.md#folder-artwork).
+- [ ] Build the [texture cache](specs/architecture.md#album-artwork-cache) during discovery. Share folder covers across tracks.
+- [ ] Enforce a build-time disk limit (initially 64 MiB). Test a full cache with a reduced limit and least-recently-used eviction.
+- [ ] Test a folder with different embedded pictures. Confirm one folder texture and zero embedded picture extractions. Remove the folder cover and refresh to verify per-track fallback.
+- [ ] Verify zero source image decodes on repeat playback, relaunch, and an unchanged library refresh with valid cache entries.
+- [ ] Test changed covers, interrupted writes, low storage, cache deletion, and playback before the first scan.
+- [ ] Test oversized, invalid, and valid PNG and JPEG images during playback on the PSP-3000.
+
+### Now Playing
+
+- [x] Document the [one-song prototype and individual functions](specs/003-now-playing.md) with the [PPSSPP test evidence](specs/003-playback-tests.md).
+- [x] Check the demo on the PSP-3000 for audible output, controls and LCD presentation. The listener reported low volume.
+- [x] Show the wired jack and HOLD on Now Playing. Read system volume and mute in the [PSPLink test build](specs/003-device-status.md) and hide unsupported readings.
+- [x] Verify live changes from the physical +/− buttons, HOLD and headphone insertion on the PSP-3000.
+- [x] Confirm the long-press mute indication on the PSP-3000.
+
+- [ ] Open Now Playing at launch. Before the first song, show the logo and a prompt to browse music.
+- [ ] Show cover art on the left, track details and controls on the right, and progress and times below.
+- [ ] Handle missing artwork, metadata, or a previously played file without blocking playback of other songs.
+
+### Themes and rendering
+
+- [ ] Reproduce the prototype screen with libGU and compare CPU time and memory on the same hardware.
+- [ ] Draw text, icons, album art, controls, and overlays on the GPU using reusable textures and geometry.
+- [x] Skip unchanged frames and verify that playback and input remain responsive.
+- [ ] Create the iPod Classic-inspired default theme and document how to override individual elements.
+- [ ] Build the [desktop theme converter](specs/theme-design.md) for PNG and BMP sources.
+- [ ] Pack compatible UI elements into shared texture atlases and test drawing each region. Measure GPU memory separately from the artwork disk cache.
+- [ ] Load prepared textures at startup with fallbacks for missing or invalid assets.
+- [ ] Save the theme selected in Settings and apply it after restart.
+- [ ] Verify that drawing and switching tabs require no theme file reads.
+
+### Validation
+
+- [ ] Test first launch, playback, browsing, and restart in PPSSPP targeting the PSP-1000.
+- [ ] Repeat on the PSP-3000 with PSPLink. Check audio continuity while scrolling and switching tabs.
+- [ ] Verify on a physical PSP-1000 when available and record results separately.
+- [ ] Measure memory use, responsiveness, and battery drain during playback.
+- [ ] Instrument heap calls and verify zero allocations and frees in steady-state audio and rendering loops.
+
+## Later releases
+
+### Files and Library
+
+- [ ] Load the saved index immediately and update changed entries in the background.
+
+### Hardware
+
+- [ ] Revisit optional enhancements for newer PSP models as features are added.
+
+### Playback modes
+
+- [ ] Repeat One — replay the current track when it ends.
+- [ ] Repeat All — return to the first track after the last track ends.
+- [ ] Shuffle — play the current list in randomized order.
+
+### Controls and settings
+
+- [ ] Add a remapping screen that edits the same `store/controls.ini` file.
+
+### Media formats
+
+- [ ] Add WAV playback.
+- [ ] Add FLAC playback.
+- [ ] Evaluate additional audio formats.
+- [ ] Plan video support once music playback is stable.
+
+## Investigations
+
+These ideas need hardware testing before they enter a release.
+
+- [ ] **Power management** — Test turning off the display on HOLD, keeping audio playing, and restoring the display on unlock.
+- [ ] **Themes** — Evaluate switching themes without a restart. Check peak memory and audio continuity.

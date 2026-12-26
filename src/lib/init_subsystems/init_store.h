@@ -1,9 +1,14 @@
+/**
+ * @file
+ * @brief Check for existing settings before writing first-run defaults. The
+ *        settings module reads the chosen file separately.
+ */
 #pragma once
 
-/*
- * Ensures the runtime store folder and default settings file exist.
- *
- * Call this before initSettingsState(). It preserves an existing settings file
- * and only writes defaults when no visible settings file can be found.
+/**
+ * @brief Preserve the first readable settings file, or try creating
+ *        store/settings.ini.
+ * @return 1 for a readable candidate or successful default write, 0 on open
+ *         or write failure. File contents are checked later.
  */
 int init_store(void);

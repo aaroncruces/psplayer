@@ -1,44 +1,32 @@
 #!/usr/bin/env bash
-# Purpose:
-#   Run PSP SDK commands inside the pspdev Docker image while mounting this
-#   repository at /src.
-#
-# Usage:
-#   ./pspdev.sh              -> opens an interactive bash shell
-#   ./pspdev.sh make         -> runs make
-#   ./pspdev.sh make clean   -> cleans the project
-#   ./pspdev.sh bash         -> also opens an interactive shell
-#
-# Used by:
-#   .vscode/tasks.json
-#   scripts/ppsspp-run.sh
-#   scripts/psplink-session.sh
-#   scripts/psplink-rebuild-reload.sh
-#   scripts/psplink-build-run.sh
-#
-# Environment:
-#   None. Edit IMAGE below if the project should use a different toolchain.
-#
-# State:
-#   Docker mounts the current working directory into the container at /src.
-
-# Docker image and host uid/gid used so generated build files are owned by the
-# calling user instead of root.
-IMAGE="pspdev/pspdev:latest"
-UIDGID="$(id -u):$(id -g)"
-
-# With no arguments, provide an interactive toolchain shell for ad hoc commands.
-if [ -z "$*" ]; then
-    docker run --rm -it \
-        -u "$UIDGID" \
-        -v "$(pwd):/src" \
-        -w /src \
-        "$IMAGE" bash
-else
-    # With arguments, run that exact command inside the same project mount.
-    docker run --rm \
-        -u "$UIDGID" \
-        -v "$(pwd):/src" \
-        -w /src \
-        "$IMAGE" "$@"
+# Use the same host-side asset preparation for all Docker build entry points.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+source scripts/sdk-image.sh
+options=(--rm -u "$(id -u):$(id -g)" -v "$PWD:/src" -w /src)
+if (( $# == 0 )); then
+    options+=(-it)
+    set -- bash
+elif [[ "$1" == make ]]; then
+    # The PSP SDK container does not contain ImageMagick or Python.
+    goals=()
+    build=tmp
+    release=release
+    for arg in "${@:2}"; do
+        case "$arg" in
+            BUILD_DIR=*) build="${arg#*=}" ;;
+            RELEASE_DIR=*) release="${arg#*=}" ;;
+            -*|*=*) ;;
+            *) goals+=("$arg") ;;
+        esac
+    done
+    for goal in "${goals[@]:-all}"; do
+        case "$goal" in
+            all|rebuild|usb-input|runtime_theme_assets|*/EBOOT.PBP)
+                ./scripts/prepare-theme-assets.sh "$build" "$release"
+                break ;;
+        esac
+    done
+    options+=(-e PSPLAYER_ASSETS_READY=1)
 fi
+exec docker run "${options[@]}" "$PSPDEV_DOCKER_IMAGE" "$@"

@@ -25,11 +25,15 @@ APP_NAME="${PSP_APP_NAME:-psplayer}"
 
 export PATH="$HOME/.local/bin:$PATH"
 
-# Ensure usbhostfs_pc is available before probing pspsh.
-"$ROOT_DIR/scripts/psplink-host.sh" start
+# VS Code runs the post-debug task only after the debugger starts. On
+# preparation failure, release the bridge here instead.
+host="$ROOT_DIR/scripts/psplink-host.sh"
+"$host" start-debug
+trap '"$host" stop-debug' EXIT
 "$ROOT_DIR/scripts/psplink-wait-ready.sh"
 
 # The VS Code task builds first, so this script only enters tmp/ and starts
 # debug mode for the already-built PRX.
 cd "$BUILD_DIR"
 PSPLINK_PSPSH_TIMEOUT="${PSPLINK_PSPSH_TIMEOUT:-6}" "$ROOT_DIR/scripts/psplink-send.sh" "debug ./$APP_NAME.prx"
+trap - EXIT

@@ -2,6 +2,19 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "PSP: prepare workspace C/C++",
+      "type": "process",
+      "command": "${workspaceFolder}/scripts/project-code.sh",
+      "args": ["--prepare"],
+      "problemMatcher": []
+    },
+    {
+      "label": "PSP: open project VS Code",
+      "type": "process",
+      "command": "${workspaceFolder}/scripts/project-code.sh",
+      "problemMatcher": []
+    },
+    {
       "label": "PSP: sync SDK headers",
       "type": "shell",
       "command": "./scripts/sync-pspsdk-headers.sh",
@@ -20,7 +33,6 @@
       "args": [
         "make"
       ],
-      "dependsOn": "PSP: prepare themes",
       "group": {
         "kind": "build",
         "isDefault": true
@@ -46,7 +58,6 @@
         "clean",
         "all"
       ],
-      "dependsOn": "PSP: prepare themes",
       "problemMatcher": "$gcc"
     },
     {
@@ -81,6 +92,13 @@
       "problemMatcher": []
     },
     {
+      "label": "PSPLink: finish debug",
+      "type": "process",
+      "command": "./scripts/psplink-host.sh",
+      "args": ["stop-debug"],
+      "problemMatcher": []
+    },
+    {
       "label": "PSPLink: reset",
       "type": "shell",
       "command": "./scripts/psplink-reset.sh",
@@ -93,10 +111,49 @@
       "problemMatcher": "$gcc"
     },
     {
+      "label": "PSPLink: build USB input",
+      "type": "process",
+      "command": "./pspdev.sh",
+      "args": ["make", "usb-input"],
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "PSPLink: reload USB input",
+      "type": "process",
+      "command": "./scripts/psplink-rebuild-reload.sh",
+      "options": {"env": {"PSP_APP_NAME": "psplayer-usb"}},
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "PSPLink: Press button",
+      "type": "process",
+      "command": "python3",
+      "args": ["${workspaceFolder}/scripts/psplink-button.py", "--usb", "${input:pspButton}"],
+      "problemMatcher": []
+    },
+    {
+      "label": "PSPLink: Press button (RemoteJoy)",
+      "type": "process",
+      "command": "python3",
+      "args": ["${workspaceFolder}/scripts/psplink-button.py", "${input:pspButton}"],
+      "problemMatcher": []
+    },
+    {
       "label": "PSPLink: stop",
       "type": "shell",
       "command": "./scripts/psplink-clean.sh",
       "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "pspButton",
+      "type": "pickString",
+      "description": "Send one tap to the connected PSP",
+      "options": [
+        "cross", "circle", "square", "triangle", "up", "down",
+        "left", "right", "l", "r", "select", "start"
+      ]
     }
   ]
 }

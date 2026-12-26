@@ -1,206 +1,111 @@
+/**
+ * @file
+ * @brief Own the two Home textures on the UI thread. Load them at startup so
+ *        drawing can borrow pixels without opening files.
+ */
 #include "theme.h"
 
 #include <stdio.h>
-#include <string.h>
 
 #include "settings.h"
 
+/* These raw files contain no size header. Keep the names and row sizes
+ * in sync with the padded assets produced by scripts/runtime_assets.py. */
 #define HOME_BACKGROUND_PATH "images/backgrounds/home_screen_background_512x512.rgb565"
 #define GENERAL_BACKGROUND_PATH "images/backgrounds/generic_screen_background_512x512.rgb565"
 #define HOME_MENU_BACKGROUND_PATH "images/backgrounds/home_menu_background_512x256.rgba4444"
-#define BACKGROUND_WIDTH 512
+/* Both images have 512 stored pixels per row. The background has
+ * twice as many rows as the smaller menu overlay. */
+#define HOME_STRIDE 512
 #define BACKGROUND_HEIGHT 512
-#define BACKGROUND_STRIDE 512
-#define HOME_MENU_BACKGROUND_WIDTH 512
-#define HOME_MENU_BACKGROUND_HEIGHT 256
-#define HOME_MENU_BACKGROUND_STRIDE 512
+#define MENU_HEIGHT 256
 
-static char currentThemeRoot[THEME_PATH_MAX] = DEFAULT_THEME_ROOT;
-static ThemeTexture homeBackgroundTexture = { 0, 0, 0, 0 };
-static ThemeTexture homeMenuBackgroundTexture = { 0, 0, 0, 0 };
-static int isHomeBackgroundLoaded = 0;
-static int isHomeMenuBackgroundLoaded = 0;
+/* A non-NULL pixel buffer signals a successful load. The two records are
+ * independent because a working background can lack a menu overlay. */
+static ThemeTexture homeBackgroundTexture;
+static ThemeTexture homeMenuBackgroundTexture;
 
-/*
- * Tries to load one background file from one theme root.
- *
- * The caller passes the relative path so screen-specific backgrounds can fall
- * back to shared theme backgrounds without duplicating file loading logic.
+/**
+ * @brief Resolve and load one fixed Home image during startup.
+ * @param root Borrowed directory prefix ending with a slash.
+ * @param theme Validated theme name borrowed from settings.
+ * @param asset Relative filename including its background directory.
+ * @param rows Stored height in pixels, including padding.
+ * @param texture Destination owned by this module.
+ * @return 1 after a complete read, 0 for a failed path or load.
  */
-static int loadBackgroundFromRoot(const char *themeRoot, const char *backgroundPath) {
-	char path[THEME_PATH_MAX];
-
-	/* Build the full file path for this theme root and relative background. */
-	if (!themeBuildPath(themeRoot, backgroundPath, path, sizeof(path))) {
-		return 0;
-	}
-
-	/* Load the raw texture bytes using the format implied by the file extension. */
-	return themeLoadTexture(
-		path,
-		BACKGROUND_WIDTH,
-		BACKGROUND_HEIGHT,
-		BACKGROUND_STRIDE,
-		&homeBackgroundTexture
-	);
-}
-
-/*
- * Loads the best available home background for one theme root.
- *
- * The home-specific image wins. If it is missing, the general theme background
- * is used as a shared fallback for the screen.
- */
-static int loadHomeBackgroundFromRoot(const char *themeRoot) {
-	/* Prefer the screen-specific home background when the theme provides one. */
-	if (loadBackgroundFromRoot(themeRoot, HOME_BACKGROUND_PATH)) {
-		return 1;
-	}
-
-	/* Fall back to the general theme background shared by multiple screens. */
-	return loadBackgroundFromRoot(themeRoot, GENERAL_BACKGROUND_PATH);
-}
-
-/*
- * Tries to load the optional home menu background from one theme root.
- */
-static int loadHomeMenuBackgroundFromRoot(const char *themeRoot) {
-	char path[THEME_PATH_MAX];
-
-	/* Build the full file path for this theme root and menu texture. */
-	if (!themeBuildPath(themeRoot, HOME_MENU_BACKGROUND_PATH, path, sizeof(path))) {
-		return 0;
-	}
-
-	/* Load the menu texture using the format implied by the file extension. */
-	return themeLoadTexture(
-		path,
-		HOME_MENU_BACKGROUND_WIDTH,
-		HOME_MENU_BACKGROUND_HEIGHT,
-		HOME_MENU_BACKGROUND_STRIDE,
-		&homeMenuBackgroundTexture
-	);
-}
-
-/*
- * Builds one candidate theme root for a runtime prefix and theme name.
- *
- * An empty prefix produces paths like themes/default. Non-empty prefixes
- * produce fallback paths like release/themes/default for PPSSPP/dev contexts.
- */
-static int buildThemeRoot(
-	const char *prefix,
-	const char *themeName,
-	char *output,
-	int outputSize
+static int load_home_texture(
+	const char *root,
+	const char *theme,
+	const char *asset,
+	int rows,
+	ThemeTexture *texture
 ) {
-	int written;
+	/* This 256-byte path is needed only while opening the file.
+	 * snprintf excludes the terminator, so equality means truncation. */
+	char path[256];
+	int length = snprintf(path, sizeof(path), "%s%s/%s", root, theme, asset);
+	if (length < 0 || (size_t)length >= sizeof(path)) return 0;
 
-	/* Reject invalid inputs before writing into the caller's output buffer. */
-	if (prefix == NULL || themeName == NULL || output == NULL || outputSize <= 0) {
-		return 0;
-	}
-
-	/* Build the root path for either the normal runtime path or a dev prefix. */
-	if (prefix[0] == '\0') {
-		written = snprintf(output, outputSize, "themes/%s", themeName);
-	} else {
-		written = snprintf(output, outputSize, "%s/themes/%s", prefix, themeName);
-	}
-
-	/* Treat truncated paths as a failure so later file loads do not use junk. */
-	if (written < 0 || written >= outputSize) {
-		output[0] = '\0';
-		return 0;
-	}
-
-	/* The candidate root fit safely in the output buffer. */
-	return 1;
+	/* Each slot has a fixed pixel layout. Only the row count varies. */
+	return themeLoadTexture(path, HOME_STRIDE, rows, texture);
 }
 
-/*
- * Loads the active theme files used by the current screens.
- *
- * The home screen uses its own background when available and falls back to the
- * general theme background if the screen-specific file is missing.
+/**
+ * @brief Release previous assets and search the runtime, release and source
+ *        trees for the selected theme. Load the optional overlay only from
+ *        the successful root.
+ * @return 1 if a background loaded, 0 if Home should draw its fallback.
  */
 int initThemeState(void) {
-	const char *themeName = getActiveThemeName();
-	const char *prefixCandidates[] = { "", "release", "src" };
-	int candidateCount = sizeof(prefixCandidates) / sizeof(prefixCandidates[0]);
-
-	/* Start from a clean theme state before trying to load new files. */
+	/* Search the installed folder first, then the two development trees.
+	 * The validated theme name stays alive for the entire search. */
+	static const char *const roots[] = {"themes/", "release/themes/", "src/themes/"};
+	const char *theme = getActiveThemeName();
 	freeThemeState();
-	strcpy(currentThemeRoot, DEFAULT_THEME_ROOT);
 
-	/* Try each runtime/dev root until one can load the active theme files. */
-	for (int index = 0; index < candidateCount; index++) {
-		char candidateRoot[THEME_PATH_MAX];
-
-		/* Skip a candidate if its root path cannot be built safely. */
-		if (!buildThemeRoot(prefixCandidates[index], themeName, candidateRoot, sizeof(candidateRoot))) {
+	/* Prefer the Home image. Try the generic background in the same
+	 * directory before moving on to the next root. */
+	for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); ++i) {
+		if (!load_home_texture(roots[i], theme, HOME_BACKGROUND_PATH, BACKGROUND_HEIGHT, &homeBackgroundTexture) &&
+		    !load_home_texture(roots[i], theme, GENERAL_BACKGROUND_PATH, BACKGROUND_HEIGHT, &homeBackgroundTexture)) {
 			continue;
 		}
 
-		/* Keep the first candidate that can load the home background texture. */
-		if (loadHomeBackgroundFromRoot(candidateRoot)) {
-			strcpy(currentThemeRoot, candidateRoot);
-			isHomeBackgroundLoaded = 1;
-			isHomeMenuBackgroundLoaded = loadHomeMenuBackgroundFromRoot(candidateRoot);
-			return 1;
-		}
+		/* A missing panel is fine. Never mix files from different roots. */
+		load_home_texture(roots[i], theme, HOME_MENU_BACKGROUND_PATH, MENU_HEIGHT, &homeMenuBackgroundTexture);
+		return 1;
 	}
 
-	/* No theme root had a usable background, so screens should draw fallback UI. */
+	/* Home draws its original block letters when every candidate failed. */
 	return 0;
 }
 
-/*
- * Returns the root directory for the currently active theme.
- */
-const char *getThemeRoot(void) {
-	return currentThemeRoot;
-}
-
-/*
- * Returns the already loaded home background texture.
- *
- * The pointer stays owned by theme state, so screens should draw from it but
- * must not free or modify it.
+/**
+ * @brief Borrow the Home background without reading the filesystem.
+ * @return Read-only record or NULL if unavailable. Stop using the record and
+ *         its pixels before reloading or freeing the theme.
  */
 const ThemeTexture *getHomeBackgroundTexture(void) {
-	/* Report no texture until initThemeState() successfully loads one. */
-	if (!isHomeBackgroundLoaded) {
-		return NULL;
-	}
-
-	/* The loaded texture is owned by theme state and reused by the home screen. */
-	return &homeBackgroundTexture;
+	/* The renderer skips this image if no complete pixel buffer exists. */
+	return homeBackgroundTexture.pixels ? &homeBackgroundTexture : NULL;
 }
 
-/*
- * Returns the already loaded home menu background texture.
- *
- * The menu background is optional, so screens should simply skip it when this
- * returns NULL.
+/**
+ * @brief Borrow the optional menu overlay without reading the filesystem.
+ * @return Read-only record or NULL if unavailable. Stop using the record and
+ *         its pixels before reloading or freeing the theme.
  */
 const ThemeTexture *getHomeMenuBackgroundTexture(void) {
-	/* Report no texture until initThemeState() successfully loads one. */
-	if (!isHomeMenuBackgroundLoaded) {
-		return NULL;
-	}
-
-	/* The loaded texture is owned by theme state and reused by the home screen. */
-	return &homeMenuBackgroundTexture;
+	/* The renderer skips this image if no complete pixel buffer exists. */
+	return homeMenuBackgroundTexture.pixels ? &homeMenuBackgroundTexture : NULL;
 }
 
-/*
- * Releases loaded theme memory.
+/**
+ * @brief Release both images. Their getters then return NULL.
  */
 void freeThemeState(void) {
-	/* Free heap pixels and reset the loaded flag together. */
+	/* Either load can fail. Releasing an empty record is safe. */
 	themeFreeTexture(&homeBackgroundTexture);
 	themeFreeTexture(&homeMenuBackgroundTexture);
-	isHomeBackgroundLoaded = 0;
-	isHomeMenuBackgroundLoaded = 0;
 }

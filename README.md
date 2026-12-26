@@ -1,51 +1,161 @@
-## psplayer
+# PSPlayer
 
-A learning project for building toward a Sony Playstation Portable handheld videogame system (PSP) music player.
+A PSP music player written in C. Browse folders and play MP3s in order
+through the PSP's native decoder and audio channel.
+You can keep browsing while it plays.
 
-## Prerequisites
+The [function index](specs/functions/README.md) links each function to its
+explanation, full code and source location. To follow one button press,
+start with [the main loop](specs/003-now-playing.md#main).
 
-Setup `pspdev` toolchain, [see docs](https://psp-dev.org/doku.php?id=tutorial:toolchain_setup).
+## Try it in PPSSPP
 
-You can use the included `pspdev.sh` helper script to build through the [pspdev](https://github.com/pspdev/pspdev) Docker image without installing the toolchain locally.
+1. Put an MP3 in `MUSIC/` at the root of PPSSPP's Memory Stick. Subfolders work.
+2. In VS Code, choose **Run and Debug → PPSSPP: Run psplayer**. Alternatively,
+   run `./pspdev.sh make` and open `release/EBOOT.PBP` in PPSSPP.
+3. Press **×** to browse and **×** again on a file to hear it.
 
-## How to build
-- Clone this repo and `cd` into the repo folder.
-- If you used the `docker` alternative, run:
+PSPlayer sends audio at 100% channel gain. Use the PSP's physical **+/−**
+buttons to set the listening volume.
+Now Playing checks the headphone jack and HOLD switch. The
+[optional PSPLink test](specs/003-device-status.md) also reads the actual
+system volume and mute state. The normal EBOOT hides unsupported readings.
 
-```shell
-./pspdev.sh make
+Place `cover.jpg` or `cover.png` beside the MP3s for album artwork.
+Keep both dimensions at or below 512 pixels. Now Playing tries JPEG first,
+then PNG, and shows a placeholder if neither loads.
+
+To try the [one-song demo](tests/fixtures/README.md) in an interactive
+emulator, place a copy of `tests/fixtures/demo/` beside the EBOOT as
+`demo/`. Open that EBOOT and press **×** on Now Playing. The demo starts
+silent. Without the demo file the app opens Home.
+
+| Button | Home and Files | Now Playing |
+| --- | --- | --- |
+| ↑ / ↓ | Move the file selection | Unused |
+| ← / → | Previous or next track | Previous or next track |
+| × | Browse, open a folder or play a song | Play, pause, resume or replay |
+| □ | Pause or resume | Stop and keep the selection |
+| △ | Stop | Unused |
+| ○ | Up one folder or back to Home from Files | Return to Files |
+| L or R | Open Now Playing with a selection | Return to Files |
+| START | Exit this build | Exit this build |
+
+The browser starts at `ms0:/MUSIC/`. If that directory cannot be opened, it
+tries `MUSIC/` beside the program. Each folder shows up to 128 entries,
+folders first. Playback follows the displayed order from the selected MP3
+and stops at the end. Browsing leaves that order intact. Selecting another
+file replaces the list. The browser shows the song, position and elapsed
+time. See the [folder playback review](specs/002-folder-playback.md).
+
+On a homebrew-enabled PSP, install the EBOOT, `store/` and `themes/` together
+under `PSP/GAME/PSPlayer/`. Put music in `MUSIC/` at the Memory Stick root.
+
+## Build and test
+
+Use Bash, Docker, Python 3.9+ and ImageMagick 7 on Linux. The build, header
+sync and debugger share [one SDK image](scripts/sdk-image.sh). Set
+`PSPDEV_DOCKER_IMAGE` to override it. The host converts the default images
+to raw textures cached in `.cache/runtime/`. Generated files go to `tmp/`
+and `release/`. The installer preserves local edits and seeds missing settings.
+
+```sh
+./pspdev.sh make                   # Incremental EBOOT, ELF and PRX
+./pspdev.sh make usb-input         # Optional PSPLink test PRX
+./pspdev.sh make clean all         # Rebuild without resetting settings
+python3 -B tests/check-build.py    # Disposable build and asset checks
+python3 -B -m unittest discover -s tests
+bash scripts/ppsspp-test.sh        # One-song demo with the existing EBOOT
+bash scripts/ppsspp-test.sh --folders  # Separate queue and error checks
+bash tests/check-folder-art.sh    # Seven cover cases with MP3 playback
 ```
 
-You should see an output similar to:
-
-```shell
-psp-gcc ... -c src/main.c -o tmp/main.o
-psp-gcc ... tmp/main.o ... -o tmp/psplayer.elf
-psp-fixup-imports tmp/psplayer.elf
-psp-prxgen tmp/psplayer.elf tmp/psplayer.prx
-mksfoex -d MEMSIZE=1 'psplayer' tmp/PARAM.SFO
-pack-pbp release/EBOOT.PBP tmp/PARAM.SFO NULL  \
-	NULL NULL NULL  \
-	NULL  tmp/psplayer.prx NULL
-[0]        316 bytes | tmp/PARAM.SFO
-[1]          0 bytes | NULL
-[2]          0 bytes | NULL
-[3]          0 bytes | NULL
-[4]          0 bytes | NULL
-[5]          0 bytes | NULL
-[6]      86842 bytes | tmp/psplayer.prx
-[7]          0 bytes | NULL
-```
+Read the [Now Playing walkthrough](specs/003-now-playing.md), the
+[folder queue](specs/002-folder-playback.md) and the
+[MP3 worker](specs/playback-review.md). Each review links to the source
+and includes the full functions. See the [roadmap](specs/roadmap.md)
+for planned features.
 
 ## VS Code
 
-This repo includes shared VS Code configuration:
+On NixOS, open this folder normally with `code .`. C/C++ is a
+[local workspace extension](https://code.visualstudio.com/updates/v1_89#_local-workspace-extensions).
+Set it up once in the window you use for PSPlayer.
 
-- Install the recommended extensions when VS Code prompts you.
-- Run `Terminal: Run Task` and choose `PSP: sync SDK headers` once to copy PSP SDK headers from the Docker image into `.pspsdk/`.
-- Use `Terminal: Run Build Task` and choose `PSP: build (Docker)` to build with `./pspdev.sh`.
+1. Run **Terminal → Run Task → PSP: prepare workspace C/C++**.
+   The terminal equivalent is `./scripts/project-code.sh --prepare`.
+2. In Extensions (`Ctrl+Shift+X`), search for `@recommended` and expand
+   **Workspace Recommendations**. On **C/C++**, choose **Install Workspace
+   Extension**. If the entry is missing, run **Developer: Reload Window**
+   from the Command Palette and repeat the search. VS Code requires a
+   trusted workspace for this extension.
+3. Open [folder_queue.c](src/audio/folder_queue.c) and hover over
+   `mp3_play` in `folder_queue_play`. The tooltip should include the
+   function description and its path parameter. The nearby `current`
+   variable explains the -1 sentinel. Keywords such as `if` have inline
+   comments. To show a symbol's hover with the keyboard, press
+   `Ctrl+K` then `Ctrl+I`.
 
-The `.pspsdk/` folder is ignored by git. It is only a local header cache for IntelliSense; builds still run through Docker, so your normal host machine remains available for USB tools like psplink.
+The [launcher](scripts/project-code.sh) also prepares the extension before
+opening the folder if run without arguments. It uses the usual VS Code
+profile. The Nix package, workspace extension and SDK headers are generated
+locally and ignored by Git. Run `./scripts/project-code.sh --check` to
+verify those files. Activation is a separate step in the editor above.
+Use **PSP: sync SDK headers** after an SDK change and **PSP: build (Docker)**
+for a regular build.
+
+### Automated playback test on Nix
+
+Select **PPSSPP: Test MP3 playback** and press F5. The default run
+checks that the demo is silent before Cross, observes 44.1 kHz stereo
+output, logs a PCM sample and checks one output-channel release.
+The separate `--folders` run checks the playback order, skipping, switching
+folders, pause, resume, stop, the 440 Hz tone and malformed files.
+The [test walkthrough](specs/003-playback-tests.md) explains which
+observations require a human check.
+Screenshots and a log are saved in `tmp/ppsspp-tests/run.*/`.
+
+Provide PPSSPP Headless (tested on 1.20.4), Node.js 24, FFmpeg with MP3
+encoding, ImageMagick, grep, util-linux, iproute2 and coreutils. Unprivileged
+user and network namespaces isolate the debugger on a private loopback.
+Screen comparisons ignore the running clock. Update the expected frames
+when the layout changes. Check audible sound separately.
+
+### Manual PSP-3000 testing
+
+Check the host with `lsusb -d 054c:01c9` before each session. A Sony PSP
+Type B entry indicates a USB connection. The launcher checks for a PSPLink
+prompt. Stop the project session when done so the PSP can disconnect.
+
+After the emulator test, open PSPLink on the PSP, connect USB, and select
+**PSPLink: Run psplayer**. Use the physical controls. The launcher manages
+`pspsh` for you. If another project owns the USB bridge, close it from
+that project before starting a new run here.
+
+### USB button testing
+
+1. Start PSPLink on the PSP and connect USB. In VS Code, choose
+   **Run and Debug → PSPLink: Run with USB input**.
+2. When Home appears, choose **Terminal → Run Task → PSPLink: Press button**.
+   Pick **cross** to open the music browser. Pick **circle** to return.
+   **start** exits the app.
+3. Check the terminal for a receipt and the LCD for the result. One tap lasts
+   one controller sample. If the task times out, check the screen before
+   retrying because the reply may have been lost.
+
+This uses Python 3 and a [separate test PRX](specs/001-development-tools/usb-input-review.md)
+that reads PSPLink channel 5 through local port 10005. The physical buttons
+stay active. The standard EBOOT and PRX omit this test code. To rebuild
+while the app is running or after exiting, use **PSPLink: reload USB input**.
+
+### Experimental RemoteJoy support
+
+On the development PSP-3000, PSPLink 3.2.1 loaded
+`ms0:/PSP/GAME/TOOLS/psplink/remotejoy.prx` and listed it in `modlist`.
+`thlist` showed no RemoteJoy thread, and neither USB tap changed screens.
+For a separate compatibility test, **PSPLink: Run with RemoteJoy** asks
+for the module path. **PSPLink: Press button (RemoteJoy)** sends a 120 ms
+tap on port 10004. This method has no device receipt.
 
 ### Run and Debug buttons
 
@@ -54,19 +164,71 @@ Use the VS Code Run and Debug panel:
 - `PPSSPP: Run psplayer` builds the project, starts the `psplayer-ppsspp` wrapper window if needed, and launches `release/EBOOT.PBP` inside it.
 - `PPSSPP: reload psplayer` rebuilds the project, keeps the wrapper window alive, and restarts PPSSPP inside it.
 - `PSPLink: Run psplayer` starts one managed PSPLink session, builds the project, and launches `tmp/psplayer.prx` on the PSP.
-- `PSPLink: reload psplayer` rebuilds the project and sends `./psplayer.prx` into the existing `pspsh` session when you are ready to test your changes.
+- `PSPLink: reload psplayer` rebuilds and launches the regular PRX through the current PSPLink shell.
+- `PSPLink: reload USB input` does the same for the USB test PRX.
 - `PSPLink: Debug psplayer` builds the project, starts PSPLink's GDB stub with `debug ./psplayer.prx`, and connects Dockerized `psp-gdb` to `localhost:10001`.
 
-The Run button starts a persistent PSPLink session: it launches `usbhostfs_pc`, waits until its log says `Connected to device`, builds the project, opens a managed `pspsh`, waits for the `host0:/>` prompt, and runs `./psplayer.prx`. It does not auto-reload on save, so partial edits will not interrupt the PSP. When you are ready, run the `PSPLink: reload psplayer` task to rebuild and relaunch through the same `pspsh` session. Pressing Stop in Run and Debug triggers cleanup; you can also run the `PSPLink: stop` task to clear any leftover `pspsh` or `usbhostfs_pc` process.
+When debugger preparation fails or the debug session ends, the cleanup task
+closes the USB bridge started for debugging. A separately started bridge
+stays open. Use **PSPLink: stop** for manual cleanup.
 
-## How to run
+For a first hardware breakpoint, open `src/main.c` and click the gutter next
+to `psp_setup_callbacks();`. Select **PSPLink: Debug psplayer**. The first
+stop can be inside the SDK's startup code. Press F5 to continue to your
+breakpoint. To finish, continue into the app and press START before closing
+the debugger.
 
-- You can either run it on an emulator like [`PPSSPP`](http://ppsspp.org/downloads.html)
-- If your PSP is modded to run homebrew software (e.g. runs on Custom Firmware), you can copy paste the `release/EBOOT.PBP` file to your PSP memory card, following a path like: `PSP/GAME/<some-name-of-your-choice>/EBOOT.PBP`
+PSPLink 3.2.1 can reject GDB detach while execution is paused. If the app
+stays frozen, reset the PSPLink session with **PSPLink: reset** while the
+host bridge is running. A reset unloads other PSPLink modules too. If the
+bridge has already stopped, restart PSPLink on the console before the next
+run. A timeout during reset can mean the USB connection restarted before
+the reply arrived. Check for the PSPLink prompt before trying again.
 
-End result should look similar to this:
+Run keeps the host USB bridge and PSPLink shell open. Saving files leaves
+the app running. Use **Terminal → Run Task** and select the reload task
+for the build you want. Pressing Stop in Run and Debug triggers cleanup.
 
-![psp_example](./src/psp_example.jpg)
+### Which processes does Stop close?
+
+The [Linux session launchers](specs/001-development-tools/session-review.md)
+use Python 3 with `os.pidfd_open`, `signal.pidfd_send_signal` and access to
+the current user's process information in `/proc`. The launcher checks
+the checkout, tool and launch identifier before sending each signal.
+Repeated Stop calls are safe. A copied or stale PID file cannot authorize
+cleanup. Logs and the empty lock files remain available between runs.
+
+| Action | Effect |
+| --- | --- |
+| PSPLink Stop | Closes this checkout's managed shell and USB bridge. |
+| PPSSPP reload | Replaces the emulator inside the existing Xephyr window. |
+| VS Code Stop on a held PPSSPP run | Closes the emulator and keeps the window by default. |
+| PPSSPP stop task | Closes the emulator and its managed Xephyr window. |
+
+Manual sessions and older runs without an ownership record stay open.
+Close those in their original terminals. If a different X server uses
+`:99`, choose another free display with `PSPLAYER_PPSSPP_DISPLAY`.
+When switching displays, stop this checkout's current wrapper first.
+If debugger preparation times out, VS Code receives a failure. Check
+the PSP before retrying because the command may have reached the device.
+
+### What happens during reload
+
+Python 3 opens the command pipe without waiting. A missing pipe or one
+without a reader fails immediately. A second reload cannot interrupt one
+already in progress. The build runs before any command goes to the PSP.
+
+If PSPlayer is running, the task resets the PSP-side PSPLink session and
+waits for its prompt. This clears in-memory player state and unloads optional
+modules such as RemoteJoy. If you've already pressed Start, wait for the
+prompt before reloading. The task launches the selected PRX once and checks
+for a fresh confirmation from PSPLink.
+
+The device steps share a **12-second timeout** after the build. Override
+it with `PSPLINK_RELOAD_TIMEOUT` in seconds. On failure, check USB, stop the
+old run and restart **PSPLink: Run psplayer** or **PSPLink: Run with USB input**.
+See the [reload walkthrough](specs/001-development-tools/reload-review.md)
+for command-line options and tests.
 
 ## PPSSPP on NixOS
 
@@ -157,7 +319,8 @@ command -v pspsh
 
 ### Configure USB permissions
 
-Add the PSPLink USB rule to your NixOS config:
+If your account can already run `usbhostfs_pc` and connect to the PSP,
+skip this step. Otherwise, check USB permissions before adding a rule.
 
 ```nix
 services.udev.extraRules = ''
@@ -219,21 +382,20 @@ tail -f .psplink/pspsh.log
 For the manual two-terminal flow, build this project first:
 
 ```shell
-cd /home/aaron/devel/aaron/psplayer
 ./pspdev.sh make clean all
 ```
 
 In terminal 1:
 
 ```shell
-cd /home/aaron/devel/aaron/psplayer/tmp
+cd tmp
 usbhostfs_pc
 ```
 
 In terminal 2:
 
 ```shell
-cd /home/aaron/devel/aaron/psplayer/tmp
+cd tmp
 pspsh
 ```
 
@@ -243,15 +405,16 @@ From the `pspsh` prompt:
 ./psplayer.prx
 ```
 
-The sample app prints to the PSP screen and exits when CROSS is pressed.
+Cross opens Music. Circle goes back. Start exits.
 
 For GDB debugging, keep `usbhostfs_pc` and `pspsh` running, then start `psp-gdb` against the ELF with the Docker toolchain:
 
 ```shell
+source scripts/sdk-image.sh
 docker run --rm --network host \
   -v "$PWD:/src" \
   -w /src/tmp \
-  pspdev/pspdev:latest \
+  "$PSPDEV_DOCKER_IMAGE" \
   psp-gdb psplayer.elf
 ```
 

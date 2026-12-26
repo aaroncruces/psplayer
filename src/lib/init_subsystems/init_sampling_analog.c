@@ -1,12 +1,15 @@
+/**
+ * @file
+ * @brief Configure controller sampling once before the UI reads button
+ *        states.
+ */
 #include "init_sampling_analog.h"
 
 #include <pspctrl.h>
 
-/*
- * Configures the PSP controller API for the common app/game input mode.
- *
- * A sampling cycle of 0 asks the SDK to use its default timing. Analog mode
- * keeps normal button bits available while also enabling analog stick data.
+/**
+ * @brief Select the default sampling cycle and enable analog data alongside
+ *        buttons. The SDK return codes are ignored.
  */
 void init_sampling_analog(void) {
 	/* Use the SDK default sampling cycle. */

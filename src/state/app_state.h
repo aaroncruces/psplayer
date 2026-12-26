@@ -1,39 +1,27 @@
+/**
+ * @file
+ * @brief Share the current screen between UI input and drawing. Only the main
+ *        thread changes this value.
+ */
 #pragma once
 
-/*
- * Names the screen currently owned by the app loop.
- *
- * These intentionally use short names because this project is small and the
- * state module is meant to stay simple. If a name collision appears later, this
- * enum can grow a project prefix then.
- */
+/** UI destinations. Each value has an input handler and a renderer. */
 typedef enum ActiveScreen {
-	HELLO_WORLD = 0,
-	HOME,
-	FILE_BROWSER,
-	AUDIO_PLAYER,
-	IMAGE_VIEWER,
-	VIDEO_PLAYER,
-	SETTINGS
+	HOME,         /**< Launch screen when the optional demo is absent. */
+	FILE_BROWSER, /**< Directory list with a cursor separate from playback. */
+	AUDIO_PLAYER, /**< Now Playing, including the silent Ready state. */
 } ActiveScreen;
 
-/*
- * Initializes the active-screen singleton.
- *
- * Call this once from main before the app loop starts.
- */
-void initActiveScreen(ActiveScreen initialScreen);
-
-/*
- * Changes the active screen.
- *
- * Screens use this to request navigation without owning the app loop.
+/**
+ * @brief Change which screen the UI dispatches next. This only stores the
+ *        enum value.
+ * @param currentScreen Destination screen. The caller must choose a supported
+ *                      value.
  */
 void setActiveScreen(ActiveScreen currentScreen);
 
-/*
- * Returns the active screen.
- *
- * The app loop uses this to decide which screen should update and render.
+/**
+ * @brief Read the current UI selection.
+ * @return A copy of the screen enum, valid independently of later navigation.
  */
 ActiveScreen getActiveScreen(void);

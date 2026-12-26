@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Purpose:
-#   Convert one PNG image into raw texture bytes for PSP/GU tests.
+#   Convert one PNG into the padded or unpadded pixel layout supplied by the caller.
 #
 # Usage:
 #   ./scripts/transform-png-raw.sh --format rgba8888 src/themes/default/images/backgrounds/home.png
 #   ./scripts/transform-png-raw.sh -f 565 src/themes/default/images/backgrounds/home.png
 #
 # Used by:
-#   Manual theme preparation before wiring GU texture loading.
+#   scripts/runtime_assets.py pads images before calling this converter.
 #
 # Environment:
 #   Requires ImageMagick's `magick` command and python3.
@@ -19,6 +19,8 @@ set -euo pipefail
 MAX_TEXTURE_SIZE=512
 format="rgba8888"
 
+# Print the accepted pixel formats to standard error. The caller chooses the exit status
+# so requesting help succeeds while a missing argument fails.
 usage() {
 	printf 'Usage: %s [-f rgba8888|8888|rgb565|565|rgba4444|4444] image.png\n' "$0" >&2
 }

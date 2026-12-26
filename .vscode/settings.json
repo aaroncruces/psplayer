@@ -6,8 +6,17 @@
     "*.h": "c"
   },
   "files.exclude": {
+    ".cache/vscode": true,
+    ".vscode/extensions": true,
     "tmp/": false,
     "release/": false
+  },
+  "search.exclude": {
+    "**/.vscode/extensions/**": true,
+    "**/.cache/vscode/**": true
+  },
+  "files.watcherExclude": {
+    "**/.cache/vscode/**": true
   },
   "makefile.makefilePath": "${workspaceFolder}/makefile",
   "search.useIgnoreFiles": false

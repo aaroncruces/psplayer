@@ -1,33 +1,35 @@
+/**
+ * @file
+ * @brief Own the two Home textures on the UI thread. Load them at startup so
+ *        drawing can borrow pixels without opening files.
+ */
 #pragma once
 
 #include "lib/theme.h"
 
-#define DEFAULT_THEME_ROOT "themes/default"
-
-/*
- * Loads the current theme's files into memory.
- *
- * Returns 1 when the default theme background is available, or 0 when loading
- * failed. The app can still continue and draw a fallback screen.
+/**
+ * @brief Release previous assets and search the runtime, release and source
+ *        trees for the selected theme. Load the optional overlay only from
+ *        the successful root.
+ * @return 1 if a background loaded, 0 if Home should draw its fallback.
  */
 int initThemeState(void);
 
-/*
- * Returns the active theme root path.
- */
-const char *getThemeRoot(void);
-
-/*
- * Returns the loaded home background texture, or NULL if it is unavailable.
+/**
+ * @brief Borrow the Home background without reading the filesystem.
+ * @return Read-only record or NULL if unavailable. Stop using the record and
+ *         its pixels before reloading or freeing the theme.
  */
 const ThemeTexture *getHomeBackgroundTexture(void);
 
-/*
- * Returns the loaded home menu background texture, or NULL if it is unavailable.
+/**
+ * @brief Borrow the optional menu overlay without reading the filesystem.
+ * @return Read-only record or NULL if unavailable. Stop using the record and
+ *         its pixels before reloading or freeing the theme.
  */
 const ThemeTexture *getHomeMenuBackgroundTexture(void);
 
-/*
- * Releases theme files loaded by initThemeState().
+/**
+ * @brief Release both images. Their getters then return NULL.
  */
 void freeThemeState(void);

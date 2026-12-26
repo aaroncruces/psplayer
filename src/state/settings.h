@@ -1,28 +1,23 @@
+/**
+ * @file
+ * @brief Keep the validated theme name in main-thread storage.
+ */
 #pragma once
 
+/** Theme directory name used before reading settings and after a reset. */
 #define DEFAULT_ACTIVE_THEME "default"
+/** Name buffer capacity, allowing 31 bytes plus the final zero. */
 #define SETTINGS_ACTIVE_THEME_MAX 32
 
-/*
- * Loads persisted app settings from the runtime store.
- *
- * Missing files or missing keys are not fatal. Defaults stay active so the app
- * can boot even before settings.ini exists.
+/**
+ * @brief Restore defaults, then try the runtime, release and source settings
+ *        in order.
+ * @return 1 if a valid theme name was loaded, 0 if defaults remain active.
  */
 int initSettingsState(void);
 
-/*
- * Returns the currently selected theme name.
+/**
+ * @brief Borrow the current theme directory name.
+ * @return Static string whose contents can change on settings initialization.
  */
 const char *getActiveThemeName(void);
-
-/*
- * Returns the settings file path that was successfully loaded, or the default
- * runtime path when no file was available.
- */
-const char *getSettingsPath(void);
-
-/*
- * Resets settings state back to defaults.
- */
-void freeSettingsState(void);

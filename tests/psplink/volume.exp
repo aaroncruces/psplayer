@@ -1,0 +1,13 @@
+# The loader uses syslib for module information and the two lifecycle calls.
+PSP_BEGIN_EXPORTS
+PSP_EXPORT_START(syslib, 0, 0x8000)
+PSP_EXPORT_FUNC_HASH(module_start)
+PSP_EXPORT_FUNC_HASH(module_stop)
+PSP_EXPORT_VAR_HASH(module_info)
+PSP_EXPORT_END
+
+# Export just one user-callable function from the test reader.
+PSP_EXPORT_START(PSPlayerVolume, 0, 0x4001)
+PSP_EXPORT_FUNC_HASH(psplayer_system_volume)
+PSP_EXPORT_END
+PSP_END_EXPORTS

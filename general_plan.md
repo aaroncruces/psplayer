@@ -102,6 +102,9 @@ Start boring and sturdy:
 
 ## To-Do
 
+This checklist records the original prototype plan. Use the
+[project checklist](TODO.md) for current priorities and deferred features.
+
 - [x] Create `src/lib/` for reusable app code.
 - [x] Move PSP exit callback setup into `init_subsystems/psp_callbacks.*`.
 - [x] Move the demo flow into `hello_world.*`.

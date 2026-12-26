@@ -1,35 +1,30 @@
+/**
+ * @file
+ * @brief Share the current screen between UI input and drawing. Only the main
+ *        thread changes this value.
+ */
 #include "app_state.h"
 
+/* File scope keeps this single selection alive between updates. HOME is the
+ * initial value until main chooses a startup screen. */
 static ActiveScreen currentActiveScreen = HOME;
 
-/*
- * Initializes the file-local active-screen value.
- *
- * This is the C version of a tiny singleton: the variable lives only in this
- * source file, and the rest of the app talks to it through functions.
- */
-void initActiveScreen(ActiveScreen initialScreen) {
-	/* Store the screen main should show on the first frame. */
-	currentActiveScreen = initialScreen;
-}
-
-/*
- * Stores a new active screen.
- *
- * No validation happens here on purpose. The interested caller decides what
- * screen transition makes sense.
+/**
+ * @brief Change which screen the UI dispatches next. This only stores the
+ *        enum value.
+ * @param currentScreen Destination screen. The caller must choose a supported
+ *                      value.
  */
 void setActiveScreen(ActiveScreen currentScreen) {
 	/* Replace the file-local active screen value. */
 	currentActiveScreen = currentScreen;
 }
 
-/*
- * Reads the current active screen.
- *
- * Main uses this each frame to dispatch update and render work.
+/**
+ * @brief Read the current UI selection.
+ * @return A copy of the screen enum, valid independently of later navigation.
  */
 ActiveScreen getActiveScreen(void) {
-	/* Return the current singleton-style screen value. */
+	/* Return an enum copy. Later screen changes cannot alter that copy. */
 	return currentActiveScreen;
 }

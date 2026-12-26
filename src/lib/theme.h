@@ -1,82 +1,31 @@
+/**
+ * @file
+ * @brief Load headerless theme files into heap buffers. Each ThemeTexture
+ *        owns its pixels until replacement or themeFreeTexture().
+ */
 #pragma once
 
-#include <stddef.h>
-
-/*
- * Maximum path length used by the small theme helpers.
- *
- * PSP paths can vary depending on emulator or real hardware setup, so this is
- * intentionally roomy while still being fixed-size and simple.
- */
-#define THEME_PATH_MAX 256
-
-/*
- * Raw texture formats supported by the theme loader.
- */
-typedef enum ThemeTextureFormat {
-	THEME_TEXTURE_RGBA8888 = 0,
-	THEME_TEXTURE_RGB565,
-	THEME_TEXTURE_RGBA4444
-} ThemeTextureFormat;
-
-/*
- * Holds one raw texture loaded from the active theme.
- *
- * pixels points to heap memory owned by this struct. width and height describe
- * the raw texture size, stride is the number of pixels between rows, and format
- * tells render code how to interpret the raw bytes.
+/**
+ * One owned 16-bit Home texture. Initialize with {0} before loading.
+ * Copying this struct would share the allocation, so borrow it by pointer.
  */
 typedef struct ThemeTexture {
-	unsigned char *pixels;
-	int width;
-	int height;
-	int stride;
-	ThemeTextureFormat format;
+	unsigned char *pixels; /**< Owned heap buffer or NULL when empty. */
+	int stride;            /**< Stored pixels per row, including padding. */
 } ThemeTexture;
 
-/*
- * Builds a full theme file path from a theme root and a relative asset path.
- *
- * Returns 1 when the path fits in output, or 0 when the arguments are invalid
- * or the destination buffer is too small.
+/**
+ * @brief Load a 16-bit RGB565 background or RGBA4444 panel on the UI thread.
+ * @param path Borrowed path to a raw file selected by the theme module.
+ * @param stride Stored pixels per row, including padding.
+ * @param height Stored rows. Both dimensions come from the fixed asset layout.
+ * @param texture Zeroed record or owner of a previous load.
+ * @return 1 after replacing the pixels, 0 with the old record intact on failure.
  */
-int themeBuildPath(
-	const char *themeRoot,
-	const char *relativePath,
-	char *output,
-	size_t outputSize
-);
+int themeLoadTexture(const char *path, int stride, int height, ThemeTexture *texture);
 
-/*
- * Loads a raw RGBA8888 texture from disk.
- *
- * The caller provides the expected dimensions because raw texture files do not
- * contain headers. The loaded bytes are owned by texture until
- * themeFreeTexture() is called.
- */
-int themeLoadRgba8888Texture(
-	const char *path,
-	int width,
-	int height,
-	int stride,
-	ThemeTexture *texture
-);
-
-/*
- * Loads a raw texture from disk and detects its format from the file extension.
- *
- * Supported extensions are .rgba8888, .rgb565, and .rgba4444. The caller still
- * provides dimensions because these formats are raw bytes without headers.
- */
-int themeLoadTexture(
-	const char *path,
-	int width,
-	int height,
-	int stride,
-	ThemeTexture *texture
-);
-
-/*
- * Releases memory owned by a ThemeTexture and resets it to an empty value.
+/**
+ * @brief Free owned pixels and reset the record so it can be reused.
+ * @param texture Initialized texture, already cleared record or NULL.
  */
 void themeFreeTexture(ThemeTexture *texture);

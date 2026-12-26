@@ -34,8 +34,12 @@ trap 'rm -f "$probe_output"' EXIT
 
 # Keep trying a cheap pspsh command until PSPLink's shell accepts it.
 deadline=$((SECONDS + timeout_seconds))
+options=()
+if [[ -n "${PSPLINK_SHELL_PORT:-}" ]]; then
+	options+=(-p "$PSPLINK_SHELL_PORT")
+fi
 while [ "$SECONDS" -lt "$deadline" ]; do
-	if timeout --foreground "$probe_timeout_seconds" pspsh -e pwd >"$probe_output" 2>&1; then
+	if timeout --foreground "$probe_timeout_seconds" pspsh "${options[@]}" -e pwd >"$probe_output" 2>&1; then
 		printf 'PSPLink shell ready\n'
 		exit 0
 	fi

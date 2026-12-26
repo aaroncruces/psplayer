@@ -2,10 +2,33 @@
   "version": "0.2.0",
   "configurations": [
     {
+      "name": "PPSSPP: Test MP3 playback",
+      "type": "node-terminal",
+      "request": "launch",
+      "preLaunchTask": "PSP: build (Docker)",
+      "command": "bash ./scripts/ppsspp-test.sh",
+      "cwd": "${workspaceFolder}"
+    },
+    {
       "name": "PSPLink: Run psplayer",
       "type": "node-terminal",
       "request": "launch",
       "command": "${workspaceFolder}/scripts/psplink-run.sh",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "PSPLink: Run with USB input",
+      "type": "node-terminal",
+      "request": "launch",
+      "preLaunchTask": "PSPLink: build USB input",
+      "command": "PSP_APP_NAME=psplayer-usb PSPLINK_SKIP_BUILD=1 ./scripts/psplink-run.sh",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "PSPLink: Run with RemoteJoy",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "PSPLAYER_REMOTEJOY_PRX='${input:remotejoyPath}' ./scripts/psplink-run.sh",
       "cwd": "${workspaceFolder}"
     },
     {
@@ -24,9 +47,23 @@
       "MIMode": "gdb",
       "miDebuggerPath": "${workspaceFolder}/scripts/psp-gdb-mi.sh",
       "miDebuggerServerAddress": "localhost:10001",
+      "launchCompleteCommand": "exec-continue",
       "preLaunchTask": "PSPLink: prepare debug",
+      "postDebugTask": "PSPLink: finish debug",
       "stopAtEntry": true,
       "externalConsole": false
+    }
+  ],
+  "inputs": [
+    {
+      "id": "remotejoyPath",
+      "type": "pickString",
+      "description": "Choose the existing RemoteJoy module on the PSP",
+      "options": [
+        "ms0:/PSP/GAME/TOOLS/psplink/remotejoy.prx",
+        "ms0:/PSP/GAME/PSPLink/remotejoy.prx",
+        "ms0:/PSP/GAME/CAT_Development/PSPLink/remotejoy.prx"
+      ]
     }
   ]
 }

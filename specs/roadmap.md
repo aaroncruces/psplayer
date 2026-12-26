@@ -1,0 +1,23 @@
+# PSPlayer roadmap
+
+Keep a playable build at each iteration. Pick the next change by what
+would most improve listening on a real PSP. Use the [checklist](../TODO.md)
+to keep track of deferred features. Adjust the order as we learn.
+
+| Priority | Result you can try |
+| --- | --- |
+| Phase 1 · Development tools | Complete on the current Nix machine and PSP-3000. See the [test log](001-development-tools/tasks.md) for limitations and deferred checks. |
+| Play an MP3 | Choose a real file, play, pause, resume, stop and recover from a bad file. Verify decoded audio before polishing the interface. |
+| [Listen to a folder](002-folder-playback.md) | Browse albums as folders, play in order, skip, seek and keep listening while browsing. |
+| [Now Playing](003-now-playing.md) | Read the current song’s tags, draw a folder cover and control playback. See the walkthrough for prototype limits. |
+| Use it daily | Resume paused, show track details and progress, handle interruptions and refine the PSP controls. |
+| Find and recognize music | Add All Songs, Albums and Artists, then cover art and a bounded cache. |
+| Personalize it | Refine the iPod-inspired interface, tabs and menus. Add editable controls, theme packages and preferences. |
+
+Measure memory, battery and responsiveness as features land. Introduce
+libGU, caching or worker threads where the current feature benefits.
+Use the PSP-1000 budget throughout. Test in PPSSPP first and check for an
+existing PSPLink connection before requesting one for a hardware test.
+
+The [first release](first-release.md) remains MP3-focused. Later work includes
+repeat, shuffle, WAV, FLAC and eventually video.

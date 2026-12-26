@@ -1,0 +1,145 @@
+# PSPlayer first release
+
+The first release should let someone find an MP3, play it, and see what
+album it belongs to. Keep the steps simple on a handheld PSP.
+
+Target all PSP models using the [PSP-1000 hardware baseline](architecture.md).
+
+## Core features
+
+- Browse folders and select MP3 files in a file browser.
+- Find and select music through a music library.
+- Play the selected MP3 from either view and provide basic playback controls.
+- Keep the player at full channel gain. Use the physical +/− buttons for
+  system volume and show the current system level when available.
+- Show album information and cover artwork when available.
+
+## Music library
+
+The library offers three lists for finding music already on the Memory Stick.
+Users can play their files without creating or maintaining a catalog.
+
+- **All Songs** lists every MP3 in the library.
+- **Albums** treats each folder containing MP3s as one album. Opening an
+  album shows the MP3s directly inside that folder. Album tags are optional.
+- **Artists** groups songs by artist.
+
+The file browser remains available separately for navigating the folder tree.
+
+### Library refresh
+
+Scan the music folders once to build a saved library index. On later
+launches, load that index without automatically scanning for changes.
+Provide a **Refresh Library** action to pick up added, moved, or removed
+music. Keep the file browser usable while the index is being built.
+Editing tags and reorganizing files are outside the first release.
+
+### Album artwork
+
+1. Try `cover.jpg` first, then `cover.png` if the JPEG is missing or unusable.
+   Use the first valid cover for the entire album folder.
+   Ignore all embedded pictures in that folder, even if individual songs
+   have different artwork.
+2. Only when the folder has no usable cover, try each MP3's embedded front
+   cover independently. Skip image comparisons and deduplication.
+3. Show the active theme's default cover if neither source works.
+
+During discovery, prepare [PSP-ready textures](architecture.md#album-artwork-cache)
+for later launches within a fixed disk budget. Start with 64 MiB, adjustable
+at build time only. A valid cache hit avoids decoding the source again.
+Refresh Library updates changed artwork. Clearing the cache must leave
+music and the library index intact.
+
+## Navigation and design
+
+Arrange the tabs from left to right as **Files**, **Library**, **Now Playing**,
+and **Settings**. Button names below describe the default controls. Users can
+edit the single [button mapping](controls.md) manually in `store/controls.ini`
+and restart PSPlayer to apply changes. On-screen prompts should reflect the
+active bindings.
+
+Press L to move to the previous tab and R to move to the next tab.
+
+Open **Now Playing** on every launch.
+
+- Before the first song has been played, show a minimalist PSPlayer logo
+  and the prompt “Press ✕ to browse music”. Pressing ✕ switches to the
+  File Browser tab and opens `ms0:/MUSIC/`.
+- When a previous song is available, restore it at its saved playback
+  position and keep it paused until the user presses Play.
+
+### Playback while browsing
+
+Pressing ✕ on a song in Files or Library starts playback in the current
+view. Keep the selection and scroll position intact. Show a compact playback
+status bar at the bottom of both browsing tabs. As the user browses other
+entries, the bar continues to show the playing song and its playback state.
+The user can switch to Now Playing with L or R for the full player view.
+
+### Playback order
+
+**Normal** is the only playback mode in the first release. Omit the mode
+selector from the menus.
+
+When the user selects a song, follow the displayed song order of the folder,
+album, or library list where playback started. When a song ends, automatically
+play the next song in that order. Stop after the last song.
+
+Browsing another folder or list leaves the playback order unchanged.
+Selecting a song there starts playback from that new list.
+
+### Global and contextual settings
+
+The rightmost **Settings** tab holds app-wide preferences, including the
+active theme.
+
+Press **START** to open a modal menu over the current screen. Its options
+depend on the active view and selection. For example, if a song is playing
+while the user highlights a different album in the Library, START opens
+options for the highlighted album. On Now Playing, START opens options for
+the current song.
+
+While the menu is open, input goes to the menu. Closing it returns the user
+to the same tab and selection.
+
+### Themes
+
+Use an iPod Classic-inspired default with light backgrounds, silver-gray
+gradients, dark text, and blue selection highlights. Keep the L/R navigation
+and side-by-side Now Playing layout across themes.
+
+Authors edit PNG or BMP assets and run a desktop converter to produce a
+single installable folder of PSP-ready textures. They can replace individual
+elements without rebuilding PSPlayer.
+
+Users select an installed theme in Settings. Save the selection, explain that
+it takes effect on the next launch, and keep the current theme active until
+then. Rendering must never access the filesystem.
+See [theme design](theme-design.md) for requirements and implementation ideas.
+
+### Now Playing with a selected song
+
+- Show square album artwork on the left.
+- On the right, show the song title, artist, and album in that order.
+  Place the previous, play/pause, and next controls below the song details.
+- Run a progress bar across the bottom, with elapsed time on the left and
+  total duration on the right.
+
+## Ideas to explore
+
+- **Screen off during playback.** Explore turning off the display when the
+  user engages the HOLD switch while music continues playing. Check how
+  HOLD and unlocking behave on a physical PSP before committing to this
+  interaction.
+
+## Later releases
+
+Load the saved library immediately and check for changes in the background.
+
+Add Repeat One, Repeat All, and Shuffle after the first release. Track
+these and other deferred features in the [project checklist](../TODO.md).
+
+Add a button remapping screen in Settings that edits the same `store/controls.ini`.
+
+WAV, FLAC, other audio formats, and video playback can follow the MP3 release.
+Consider applying themes immediately if memory and playback tests support it.

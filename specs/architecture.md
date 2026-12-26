@@ -1,0 +1,188 @@
+# PSPlayer technical architecture
+
+## Selective redesign
+
+Preserve the Docker build, editor integration, PPSSPP reload workflow,
+PSPLink hardware loop, and useful native C helpers. Keep the graphical
+prototype runnable as a reference while replacing its screens, input
+handling, and theme layout incrementally. Use the prototype's CPU framebuffer
+renderer as a performance reference during the transition to `libGU`.
+
+The [prototype review](prototype-review.md) records the dependency checks,
+build results, and removal candidates. See the [project checklist](../TODO.md)
+for the order of work.
+
+## Hardware target
+
+Target all PSP models for the [first release](first-release.md). Use the
+PSP-1000 as the baseline for one shared implementation. All first-release
+features must work without depending on extra memory in later models.
+
+Budget for the busiest playback scenario, including MP3 buffers, the library,
+album artwork, theme assets, and display buffers in use at the same time.
+Measure peak usage during track changes while browsing.
+
+## Memory management
+
+Use hybrid allocation. Reserve and reuse buffers for recurring work.
+Allow bounded dynamic allocations during initialization and occasional
+operations such as opening a track. Keep routine rendering and steady
+audio playback free of heap allocations and frees.
+
+| Resource | Allocation and lifetime |
+| --- | --- |
+| Audio input and PCM output | Preallocate buffers and reuse them for each refill. |
+| Framebuffers and GPU command lists | Reserve fixed space during graphics initialization. |
+| Theme textures | Allocate when loading the active theme at startup. |
+| Current cover | Reuse the artwork slot once the GPU finishes reading it. |
+| Library pages | Refill fixed-size buffers as the user scrolls. |
+| Scanning and image decoding | Give the worker bounded, reusable scratch space. |
+
+Track main RAM and VRAM separately. Measure peak usage during concurrent
+playback, browsing, and cover changes before setting final buffer sizes.
+If a cover exceeds the available workspace, keep playing with the theme
+placeholder.
+
+## Native PSP capabilities
+
+For each subsystem, first look for a native PSP API and opportunities to
+use dedicated hardware. Verify the benefit on the device by measuring CPU
+time, memory, responsiveness, and battery use. Keep the PSP-1000 baseline
+in mind when deciding whether to use a model-specific capability.
+
+## Threading
+
+Start with three application roles and retain the existing exit callback
+thread. The following priorities are initial tuning suggestions. The
+[PSPSDK thread manager](https://pspdev.github.io/pspsdk/pspthreadman_8h_source.html)
+gives smaller numbers higher priority.
+
+| Thread | Priority | Work and waiting behavior |
+| --- | --- | --- |
+| Exit callback | 17 (existing) | Sleep until a system callback arrives. Coordinate shutdown with the main thread. |
+| Audio | 18 | Refill the MP3 stream, decode, and submit audio. Wait for output capacity or a playback command. |
+| Main | 32 | Process controls and playback events, update the UI, and submit GPU commands. Wait between updates. |
+| Worker | 48 | Process short batches of directory, metadata, and cover art requests. Sleep when the queue is empty. |
+
+Pass commands and results through bounded queues. Keep the audio path
+independent of the worker and avoid holding shared locks during file reads
+or image decoding. Cancel stale artwork requests when the selection changes.
+
+Measure unused stack space, audio buffer underruns, input response, and
+worker progress during playback and scanning. Adjust priorities and stack
+sizes on hardware. Add a thread only if a measured delay warrants it.
+
+## Audio playback
+
+Use a small C decoder interface for opening a track, reading decoded samples,
+seeking, and closing the track. Implement only MP3 in the first release.
+Future WAV and FLAC decoders can use the same interface.
+
+1. Stream the selected file into a bounded input buffer.
+2. Use the PSP's native `sceMp3` API to decode MP3 data into PCM samples.
+3. Feed those samples to native PSP audio output using reusable buffers.
+
+The player owns playback state, position, and track order across all tabs.
+Keep MP3 handles and stream refill logic inside the decoder. Report end of
+track separately from a decoding error so the player can follow the
+[Normal playback rules](first-release.md#playback-order).
+
+Test playback, seeking, and paused resume with constant and variable bit
+rate MP3s. Check for audio gaps while loading artwork and browsing folders.
+
+## Library cache
+
+Keep a [versioned binary index](library-format.md) at `cache/library.dat`
+in the application folder. Read the visible page and its strings on demand.
+The desktop inspector exports JSON for debugging.
+
+Use the worker for the initial scan and for manual refreshes. Keep the
+previous index available until a replacement scan succeeds. Save track
+paths and the metadata needed for browsing. Keep decoded cover images out
+of this index. Automatic background updates are a later feature.
+
+## Album artwork cache
+
+Theme authors prepare textures on a computer. For music, let listeners
+copy ordinary MP3s and covers directly to the PSP.
+
+### Discovery and refresh
+
+- Follow the [folder-first lookup order](first-release.md#album-artwork)
+  before processing embedded images. With a usable folder cover, store one
+  artwork reference on the album. Read song metadata as usual but skip ID3
+  picture payloads. Never extract, decode, compare, or cache them.
+- Otherwise use the track as the cache key for its embedded front cover.
+  Identical pictures in two MP3s may occupy two entries. No content hashing
+  or deduplication pass is needed.
+- Have the worker check source dimensions and estimated peak memory before
+  decoding. Downsample within the PSP-1000 budget where possible. Skip
+  oversized or malformed inputs safely and continue to the next source.
+- Start with libpng and libjpeg. Evaluate the native JPEG path for compatible
+  images on hardware. The [PSPSDK JPEG API](https://pspdev.github.io/pspsdk/pspjpeg_8h.html)
+  restricts supported sampling formats.
+- On refresh, check the source path, size, modification time, and texture
+  format version. Reuse unchanged entries, rebuild changed entries, and
+  reclaim unused files after the updated library index is saved. Recheck
+  folder precedence when a folder cover is added or removed.
+
+### Storage and playback
+
+- The proposed layout keeps disposable textures in `cache/artwork/` under
+  the application folder. Store only references in the library index. Start
+  with 256 × 256 RGB565 for opaque covers, or 128 KiB per texture. Measure
+  conversion workspace and final texture memory separately.
+- Keep the current texture in memory while its source stays the same.
+  Otherwise, show the theme placeholder until the worker reads and validates
+  the cached texture. Only display results for the current request.
+- Rebuild missing or corrupt entries on demand, including songs opened
+  directly from Files before scanning. Avoid duplicate requests for the
+  same cover. Keep file access and decoding off the audio and rendering threads.
+- Set the disk cache limit at compile time, initially 64 MiB. Keep it out
+  of Settings and INI files. At 128 KiB per texture, 512 is the upper bound
+  before overhead. Budget for temporary writes and cache metadata.
+- When discovery fills the cache, keep indexing tracks and defer additional
+  conversions until requested. On a playback miss, evict the least recently
+  used entries as needed. Refresh scans must not evict recently played covers
+  just to fill the cache with unplayed ones.
+- Write each entry to a temporary file and publish it only after a successful
+  write. If storage is full or read-only, use the prepared image in memory
+  for this session where possible. Playback must continue.
+
+An isolated PSP build linked libpng, zlib, libjpeg, and libGU together.
+On-device decoding, memory use, and playback continuity still need testing.
+
+## GPU rendering
+
+Use the PSP Graphics Engine through `libGU` for the full interface. The goal
+is to leave CPU time available for audio, input, and library operations.
+
+- Have the GPU draw backgrounds, selection bars, gradients, icons, album
+  covers, text from cached glyphs, progress bars, and translucent menus.
+- Have the CPU update application state, calculate layout, and submit drawing
+  commands. Keep pixel conversion, image decoding, and glyph preparation
+  outside the drawing loop. Avoid CPU pixel loops and full-frame copies.
+- Use fixed-size texture atlases for small [theme elements](theme-design.md).
+  Group draws that use the same texture where layer order permits. Reserve
+  space for display buffers before choosing atlas dimensions and page count.
+- Budget GPU memory independently of the disk cache. Give the current album
+  cover a reusable texture slot so a track change leaves the UI atlases intact.
+- Submit a frame when the visible state changes. For example, while a song
+  plays unattended, redraw when the displayed time or progress bar changes.
+  Keep playback and input processing independent of frame submission.
+
+## Validation
+
+- Use PPSSPP for quick checks against the PSP-1000 target.
+- Use the available PSP-3000 with PSPLink for physical playback, controls,
+  responsiveness, and battery tests.
+- Compare CPU time per frame and memory use on the same sample screen with
+  both renderers. Test rapid scrolling and track changes during playback for
+  input lag and audio gaps. Measure idle redraws and battery use separately.
+- Record the model and test environment with each result. Keep physical
+  PSP-1000 compatibility unverified until tested on that hardware.
+
+## Later releases
+
+Consider model-specific enhancements when a new feature can benefit from
+additional resources. Keep the baseline playback experience available.
