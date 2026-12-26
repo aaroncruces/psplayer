@@ -10,19 +10,20 @@
 /**
  * @brief Refresh the UI's cached PSP indicators at a limited rate.
  * @param buttons Complete current controller mask, including HOLD.
- * @return 1 if both framebuffers need a redraw, otherwise 0.
+ * @return 1 if the indicators changed, otherwise 0.
  */
 int now_playing_poll(unsigned int buttons);
 
 /**
  * @brief Dispatch a single action on the Now Playing screen.
  * @param pressed Bitmask of newly pressed PSP_CTRL_* buttons for this sample.
+ * @return 1 for navigation or a changed selection. Main detects playback changes.
  *
  * Back or either shoulder opens Files first. Square stops. Cross toggles
  * pause, starts or replays the track, and is ignored during loading.
  * Left and Right request adjacent songs. START is handled by the main loop.
  */
-void now_playing_update(unsigned int pressed);
+int now_playing_update(unsigned int pressed);
 
 /**
  * @brief Draw the selected song into the current back buffer.

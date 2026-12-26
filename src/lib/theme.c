@@ -1,33 +1,40 @@
 /**
  * @file
- * @brief Load headerless theme files into heap buffers. Each ThemeTexture
+ * @brief Load headerless theme files into heap buffers. Each theme page
  *        owns its pixels until replacement or themeFreeTexture().
  */
 #include "theme.h"
 
+#include <malloc.h>
+#include <pspkernel.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 /**
  * @brief Load a 16-bit RGB565 background or RGBA4444 panel on the UI thread.
  * @param path Borrowed path to a raw file selected by the theme module.
- * @param stride Stored pixels per row, including padding.
- * @param height Stored rows. Both dimensions come from the fixed asset layout.
- * @param texture Zeroed record or owner of a previous load.
+ * @param texture Theme-owned page with fixed layout and NULL or owned pixels.
  * @return 1 after replacing the pixels, 0 with the old record intact on failure.
  */
-int themeLoadTexture(const char *path, int stride, int height, ThemeTexture *texture) {
-	/* Both packed Home formats use two bytes per stored pixel. The theme
-	 * supplies fixed dimensions of at most 512 by 512 pixels. Reject bad
-	 * sizes before converting to size_t and allocating a temporary image. */
-	if (!path || !texture || stride <= 0 || stride > 512 || height <= 0 || height > 512) {
+int themeLoadTexture(const char *path, TexturePage *texture) {
+	/* Check the page before following the pointer. The two supported
+	 * 16-bit layouts use a power-of-two width and height up to 512. */
+	if (!path || !texture) {
+		return 0;
+	}
+	/* A nonzero power of two has a single set bit. Subtracting one
+	 * clears that bit, so the AND test rejects any additional bits. */
+	int stride = texture->stride;
+	int height = texture->height;
+	if (!stride || stride > 512 || (stride & (stride - 1)) ||
+	    !height || height > 512 || (height & (height - 1))) {
 		return 0;
 	}
 
-	/* Include the padded columns. An entire row is 1,024 bytes even if
-	 * the renderer copies only the first 480 or 320 pixels. */
-	size_t byteCount = (size_t)stride * height * 2;
-	unsigned char *pixels = malloc(byteCount);
+	/* Include padding and align the first texel to a PSP cache line.
+	 * The allocation belongs to this call until the read succeeds. */
+	size_t byte_count = (size_t)stride * height * 2;
+	unsigned char *pixels = memalign(64, byte_count);
 	/* Allocation failed before opening the file. There is nothing to
 	 * release and the previous texture is still usable. */
 	if (pixels == NULL) {
@@ -43,29 +50,31 @@ int themeLoadTexture(const char *path, int stride, int height, ThemeTexture *tex
 	}
 
 	/* Read the whole expected texture and close the file immediately. */
-	size_t bytesRead = fread(pixels, 1, byteCount, file);
+	size_t bytes_read = fread(pixels, 1, byte_count, file);
 	fclose(file);
 
 	/* A short file or I/O error leaves some pixels uninitialized. Discard
 	 * the temporary image and preserve the previous texture. */
-	if (bytesRead != byteCount) {
+	if (bytes_read != byte_count) {
 		free(pixels);
 		return 0;
 	}
+
+	/* Publish the loaded bytes to the Graphics Engine once per asset. */
+	sceKernelDcacheWritebackRange(pixels, byte_count);
 
 	/* Only a complete read may replace the current image. Transfer
 	 * ownership to the record before reporting success. */
 	themeFreeTexture(texture);
 	texture->pixels = pixels;
-	texture->stride = stride;
 	return 1;
 }
 
 /**
- * @brief Free owned pixels and reset the record so it can be reused.
+ * @brief Free owned pixels and retain the page layout so it can be reused.
  * @param texture Initialized texture, already cleared record or NULL.
  */
-void themeFreeTexture(ThemeTexture *texture) {
+void themeFreeTexture(TexturePage *texture) {
 	/* A NULL texture means there is nothing to release. */
 	if (texture == NULL) {
 		return;
@@ -74,5 +83,4 @@ void themeFreeTexture(ThemeTexture *texture) {
 	/* free(NULL) is valid, so this also handles already-empty textures. */
 	free(texture->pixels);
 	texture->pixels = NULL;
-	texture->stride = 0;
 }

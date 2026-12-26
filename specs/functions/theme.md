@@ -13,24 +13,32 @@ during drawing.
 
 Both images use two bytes per stored pixel. A row is 512 pixels wide,
 including padding. A temporary allocation keeps the old pixels valid until
-the entire new image has been read. The renderer chooses the layout by slot.
+the entire new image has been read. The page describes its own layout.
+The theme loader aligns the allocation and writes it back once for the GE.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-int themeLoadTexture(const char *path, int stride, int height, ThemeTexture *texture) {
-	/* Both packed Home formats use two bytes per stored pixel. The theme
-	 * supplies fixed dimensions of at most 512 by 512 pixels. Reject bad
-	 * sizes before converting to size_t and allocating a temporary image. */
-	if (!path || !texture || stride <= 0 || stride > 512 || height <= 0 || height > 512) {
+int themeLoadTexture(const char *path, TexturePage *texture) {
+	/* Check the page before following the pointer. The two supported
+	 * 16-bit layouts use a power-of-two width and height up to 512. */
+	if (!path || !texture) {
+		return 0;
+	}
+	/* A nonzero power of two has a single set bit. Subtracting one
+	 * clears that bit, so the AND test rejects any additional bits. */
+	int stride = texture->stride;
+	int height = texture->height;
+	if (!stride || stride > 512 || (stride & (stride - 1)) ||
+	    !height || height > 512 || (height & (height - 1))) {
 		return 0;
 	}
 
-	/* Include the padded columns. An entire row is 1,024 bytes even if
-	 * the renderer copies only the first 480 or 320 pixels. */
-	size_t byteCount = (size_t)stride * height * 2;
-	unsigned char *pixels = malloc(byteCount);
+	/* Include padding and align the first texel to a PSP cache line.
+	 * The allocation belongs to this call until the read succeeds. */
+	size_t byte_count = (size_t)stride * height * 2;
+	unsigned char *pixels = memalign(64, byte_count);
 	/* Allocation failed before opening the file. There is nothing to
 	 * release and the previous texture is still usable. */
 	if (pixels == NULL) {
@@ -46,38 +54,41 @@ int themeLoadTexture(const char *path, int stride, int height, ThemeTexture *tex
 	}
 
 	/* Read the whole expected texture and close the file immediately. */
-	size_t bytesRead = fread(pixels, 1, byteCount, file);
+	size_t bytes_read = fread(pixels, 1, byte_count, file);
 	fclose(file);
 
 	/* A short file or I/O error leaves some pixels uninitialized. Discard
 	 * the temporary image and preserve the previous texture. */
-	if (bytesRead != byteCount) {
+	if (bytes_read != byte_count) {
 		free(pixels);
 		return 0;
 	}
+
+	/* Publish the loaded bytes to the Graphics Engine once per asset. */
+	sceKernelDcacheWritebackRange(pixels, byte_count);
 
 	/* Only a complete read may replace the current image. Transfer
 	 * ownership to the record before reporting success. */
 	themeFreeTexture(texture);
 	texture->pixels = pixels;
-	texture->stride = stride;
 	return 1;
 }
 ```
 
 </details>
 
-### [`themeFreeTexture`](../../src/lib/theme.c#L68)
+### [`themeFreeTexture`](../../src/lib/theme.c#L77)
 
 The record belongs to the caller and only the pixel array lives on the heap.
 Clearing that pointer makes a second cleanup safe for the same record. Copies of
-the former pointer would still be invalid.
+the former pointer would still be invalid. The page retains its dimensions
+and format for the next load.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-void themeFreeTexture(ThemeTexture *texture) {
+void themeFreeTexture(TexturePage *texture) {
 	/* A NULL texture means there is nothing to release. */
 	if (texture == NULL) {
 		return;
@@ -86,7 +97,6 @@ void themeFreeTexture(ThemeTexture *texture) {
 	/* free(NULL) is valid, so this also handles already-empty textures. */
 	free(texture->pixels);
 	texture->pixels = NULL;
-	texture->stride = 0;
 }
 ```
 
@@ -94,7 +104,7 @@ void themeFreeTexture(ThemeTexture *texture) {
 
 ## `src/state/theme.c`
 
-### [`load_home_texture`](../../src/state/theme.c#L37)
+### [`load_home_texture`](../../src/state/theme.c#L35)
 
 Each root ends with a slash. The local path joins the root, validated name
 and filename. A truncated path never reaches the loader. The temporary
@@ -108,8 +118,7 @@ static int load_home_texture(
 	const char *root,
 	const char *theme,
 	const char *asset,
-	int rows,
-	ThemeTexture *texture
+	TexturePage *texture
 ) {
 	/* This 256-byte path is needed only while opening the file.
 	 * snprintf excludes the terminator, so equality means truncation. */
@@ -117,14 +126,14 @@ static int load_home_texture(
 	int length = snprintf(path, sizeof(path), "%s%s/%s", root, theme, asset);
 	if (length < 0 || (size_t)length >= sizeof(path)) return 0;
 
-	/* Each slot has a fixed pixel layout. Only the row count varies. */
-	return themeLoadTexture(path, HOME_STRIDE, rows, texture);
+	/* The page supplies the layout missing from the raw file. */
+	return themeLoadTexture(path, texture);
 }
 ```
 
 </details>
 
-### [`initThemeState`](../../src/state/theme.c#L60)
+### [`initThemeState`](../../src/state/theme.c#L57)
 
 Initialization first drops the previous images. A complete search failure
 therefore leaves Home using its fallback. Both successful images come from the
@@ -144,13 +153,13 @@ int initThemeState(void) {
 	/* Prefer the Home image. Try the generic background in the same
 	 * directory before moving on to the next root. */
 	for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); ++i) {
-		if (!load_home_texture(roots[i], theme, HOME_BACKGROUND_PATH, BACKGROUND_HEIGHT, &homeBackgroundTexture) &&
-		    !load_home_texture(roots[i], theme, GENERAL_BACKGROUND_PATH, BACKGROUND_HEIGHT, &homeBackgroundTexture)) {
+		if (!load_home_texture(roots[i], theme, HOME_BACKGROUND_PATH, &background_page) &&
+		    !load_home_texture(roots[i], theme, GENERAL_BACKGROUND_PATH, &background_page)) {
 			continue;
 		}
 
 		/* A missing panel is fine. Never mix files from different roots. */
-		load_home_texture(roots[i], theme, HOME_MENU_BACKGROUND_PATH, MENU_HEIGHT, &homeMenuBackgroundTexture);
+		load_home_texture(roots[i], theme, HOME_MENU_BACKGROUND_PATH, &panel_page);
 		return 1;
 	}
 
@@ -161,25 +170,25 @@ int initThemeState(void) {
 
 </details>
 
-### [`getHomeBackgroundTexture`](../../src/state/theme.c#L89)
+### [`getHomeBackgroundTexture`](../../src/state/theme.c#L86)
 
-The address points to a static record owned by theme state. Its pixels are heap
-storage, which can disappear even though the record itself remains at the same
-address.
+The address points to a static crop owned by theme state. Its page has a
+separate lifetime from its allocated pixels. The getter checks that the
+page has pixels before returning the crop.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-const ThemeTexture *getHomeBackgroundTexture(void) {
+const TextureRegion *getHomeBackgroundTexture(void) {
 	/* The renderer skips this image if no complete pixel buffer exists. */
-	return homeBackgroundTexture.pixels ? &homeBackgroundTexture : NULL;
+	return background_page.pixels ? &background : NULL;
 }
 ```
 
 </details>
 
-### [`getHomeMenuBackgroundTexture`](../../src/state/theme.c#L99)
+### [`getHomeMenuBackgroundTexture`](../../src/state/theme.c#L96)
 
 The optional panel has its own pixel pointer. A missing panel leaves
 the background usable and the renderer skips the missing layer.
@@ -188,15 +197,15 @@ the background usable and the renderer skips the missing layer.
 <summary>Read the full function</summary>
 
 ```c
-const ThemeTexture *getHomeMenuBackgroundTexture(void) {
+const TextureRegion *getHomeMenuBackgroundTexture(void) {
 	/* The renderer skips this image if no complete pixel buffer exists. */
-	return homeMenuBackgroundTexture.pixels ? &homeMenuBackgroundTexture : NULL;
+	return panel_page.pixels ? &panel : NULL;
 }
 ```
 
 </details>
 
-### [`freeThemeState`](../../src/state/theme.c#L107)
+### [`freeThemeState`](../../src/state/theme.c#L104)
 
 Each texture owns its own allocation. Clearing the pointers on release
 also clears the availability information used by the getters.
@@ -207,8 +216,8 @@ also clears the availability information used by the getters.
 ```c
 void freeThemeState(void) {
 	/* Either load can fail. Releasing an empty record is safe. */
-	themeFreeTexture(&homeBackgroundTexture);
-	themeFreeTexture(&homeMenuBackgroundTexture);
+	themeFreeTexture(&background_page);
+	themeFreeTexture(&panel_page);
 }
 ```
 

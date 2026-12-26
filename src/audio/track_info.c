@@ -2,14 +2,15 @@
  * @file
  * @brief Prepare one song's text and folder thumbnail during selection.
  *
- * The UI thread owns info, the tag scratch buffer and the thumbnail. The
+ * The file worker owns the tag scratch and writes the unreferenced thumbnail. The
  * audio thread opens its own file handle, so reading tags here cannot move
  * the decoder's read position. See specs/003-now-playing.md.
  */
 #include "track_info.h"
-#include "folder_queue.h"
+#include "files/music_folder.h"
 #include "mp3_player.h"
 
+#include <pspkernel.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,13 +30,16 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 
-/* The UI reuses a single record and square thumbnail. A nonempty folder
- * key means the last cover conversion succeeded and pixels can be reused. */
-static TrackInfo info;
+/* A nonempty folder key means the last cover conversion succeeded and
+ * the shared track record can borrow these pixels again. */
 static char cover_folder[MUSIC_PATH_SIZE];
 /* Store one 16-bit RGB565 value per thumbnail pixel in row order. The array
  * has a 64-byte aligned start and survives a return. */
-static unsigned short pixels[COVER_SIZE * COVER_SIZE] __attribute__((aligned(64)));
+static unsigned short pixels[COVER_TEXTURE_SIZE * COVER_TEXTURE_SIZE] __attribute__((aligned(64)));
+/* The page survives track changes. Only its pixels are replaced. Limit
+ * the sampled rectangle to the visible thumbnail within that page. */
+static const TexturePage cover_page = {pixels, COVER_TEXTURE_SIZE, COVER_TEXTURE_SIZE, TEXTURE_RGB565};
+static const TextureRegion cover_region = {&cover_page, 0, 0, COVER_SIZE, COVER_SIZE};
 
 /**
  * @brief Flatten a sampled cover pixel onto white and pack it for the PSP.
@@ -69,15 +73,15 @@ static unsigned short cover_pixel(const unsigned char *p, int channels) {
 /**
  * @brief Reuse a folder thumbnail or try cover.jpg followed by cover.png.
  * @param folder Nonempty directory path owned by the caller.
- * @return Borrowed RGB565 storage, or NULL if neither cover can be loaded.
+ * @return Borrowed RGB565 region, or NULL if neither cover can be loaded.
  *
  * A miss clears the key first so a failed load cannot show the previous
  * album. The key is just the path. In-place edits are invisible on a hit.
  */
-static const unsigned char *load_cover(const char *folder) {
+static const TextureRegion *load_cover(const char *folder) {
     /* strcmp returns zero on a match. Clear a mismatched key before
      * decoding so failure cannot attach the old pixels to the new folder. */
-    if (!strcmp(folder, cover_folder)) return (const unsigned char *)pixels;
+    if (!strcmp(folder, cover_folder)) return &cover_region;
     cover_folder[0] = 0;
     /* The order preserves existing JPEG covers. The names are constant
      * across calls, while the temporary path belongs to this selection. */
@@ -113,14 +117,18 @@ static const unsigned char *load_cover(const char *folder) {
             /* Convert the source pixel index to a byte offset using the
              * decoded layout. Only sampled pixels need conversion. */
             const unsigned char *p = image + channels * (row * width + col);
-            pixels[y * COVER_SIZE + x] = cover_pixel(p, channels);
+            /* Skip texture padding between adjacent visible rows. */
+            pixels[y * COVER_TEXTURE_SIZE + x] = cover_pixel(p, channels);
         }
     }
     /* The static thumbnail now holds every output pixel. Free the temporary
      * image before marking this folder reusable and lending out the pixels. */
     stbi_image_free(image);
+    /* The GE reads RAM directly. Write back only the populated rows,
+     * once per successful conversion, before publishing the folder key. */
+    sceKernelDcacheWritebackRange(pixels, COVER_TEXTURE_SIZE * COVER_SIZE * sizeof(*pixels));
     snprintf(cover_folder, sizeof(cover_folder), "%s", folder);
-    return (const unsigned char *)pixels;
+    return &cover_region;
 }
 
 /**
@@ -147,12 +155,13 @@ static unsigned int read_size(const unsigned char *bytes, int bits) {
 
 /**
  * @brief Read a limited subset of ID3v2.3 and ID3v2.4 into info.
+ * @param[in,out] info Selected track whose fallback labels can be replaced.
  * @param file Borrowed stream positioned at byte zero. The caller closes it.
  *
  * A tag frame is a field such as TIT2 (title). This is separate from an
  * MP3 audio frame. Missing or incomplete fields leave their defaults intact.
  */
-static void read_tags(FILE *file) {
+static void read_tags(TrackInfo *info, FILE *file) {
     /* Only inspect the first 4 KiB. Larger tags still play through stream_start. */
     static unsigned char tag[4096];
     /* Only the bytes returned by fread belong to this track. Require a full
@@ -200,50 +209,49 @@ static void read_tags(FILE *file) {
         /* Empty fields preserve defaults. Compare exactly four bytes
          * because these frame IDs have no C string terminator. */
         if (!n) continue;
-        if (!memcmp(frame, "TIT2", 4)) strcpy(info.title, text);
-        else if (!memcmp(frame, "TPE1", 4)) strcpy(info.artist, text);
-        else if (!memcmp(frame, "TALB", 4)) strcpy(info.album, text);
+        if (!memcmp(frame, "TIT2", 4)) strcpy(info->title, text);
+        else if (!memcmp(frame, "TPE1", 4)) strcpy(info->artist, text);
+        else if (!memcmp(frame, "TALB", 4)) strcpy(info->album, text);
         /* TLEN stores milliseconds as decimal text. The demo's 94200
          * becomes 94 whole seconds, displayed as 01:34. */
-        else if (!memcmp(frame, "TLEN", 4)) info.duration = strtoul(text, NULL, 10) / 1000;
+        else if (!memcmp(frame, "TLEN", 4)) info->duration = strtoul(text, NULL, 10) / 1000;
     }
 }
 
 /**
- * @brief Seed the display record from the path, then try tags and folder
- *        artwork on the UI thread.
- * @param folder Borrowed directory path used for the album and cover.
- * @param path Borrowed MP3 path used for the title and tag read.
- * @return 1 if the MP3 opened, 0 if only fallback text is available.
+ * @brief Establish file-based labels without doing any file I/O.
+ * @param[out] info UI record or unpublished worker result, fully reset.
+ * @param folder Directory supplying the default album name.
+ * @param path Full path supplying the default title.
  */
-int track_info_load(const char *folder, const char *path) {
+void track_info_defaults(TrackInfo *info, const char *folder, const char *path) {
     /* Install fallback strings before opening the file. A failed read
      * must never leave the old song's artist, duration or cover visible. */
-    memset(&info, 0, sizeof(info));
+    memset(info, 0, sizeof(*info));
     /* name and album point at the last slash in each path. If a slash is
      * absent, use the entire input as the fallback label. */
     const char *name = strrchr(path, '/');
-    snprintf(info.title, sizeof(info.title), "%s", name ? name + 1 : path);
+    snprintf(info->title, sizeof(info->title), "%s", name ? name + 1 : path);
     const char *album = strrchr(folder, '/');
-    snprintf(info.album, sizeof(info.album), "%s", album ? album + 1 : folder);
+    snprintf(info->album, sizeof(info->album), "%s", album ? album + 1 : folder);
+}
+
+/**
+ * @brief Read tags and reuse or decode a thumbnail on the file worker.
+ * @param[out] info Unpublished worker record, filled even on failure.
+ * @param folder Borrowed directory used for the album and cover lookup.
+ * @param path Borrowed MP3 path with the filename.
+ * @return 1 when the file opened, 0 for fallback text only.
+ */
+int track_info_load(TrackInfo *info, const char *folder, const char *path) {
+    track_info_defaults(info, folder, path);
     /* Open a separate read stream so seeking here cannot disturb audio.
      * Failure leaves the defaults in place and skips the cover lookup. */
     FILE *file = fopen(path, "rb");
     if (!file) return 0;
-    read_tags(file);
+    read_tags(info, file);
     fclose(file);
-    info.cover = load_cover(folder);
+    info->cover = load_cover(folder);
     /* Opening the track is enough for success even when artwork is missing. */
     return 1;
-}
-
-/**
- * @brief Expose the record populated at selection time without doing file
- *        I/O.
- * @return Borrowed static data. The next load may overwrite both text and
- *         pixels.
- */
-const TrackInfo *track_info_get(void) {
-    /* Return the address of the shared record so drawing needs no copy. */
-    return &info;
 }

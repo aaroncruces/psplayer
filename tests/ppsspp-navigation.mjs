@@ -31,12 +31,29 @@ async function request(event, fields = {}) {
     }
 }
 
-// Two VRAM buffers each have 272 rows of 512 packed four-byte pixels.
+// One framebuffer has 272 rows of 512 packed four-byte pixels.
 const size = 512 * 272 * 4;
+
 /**
- * Read live VRAM because pausing the CPU can stall an idle player.
- * While the app draws one buffer, the other holds the completed frame.
- * Require a matching frame across samples before saving the visible area.
+ * Read PPSSPP's display selections and GE submissions from one log snapshot.
+ * The initial display buffer is black. Subsequent latches present UI frames.
+ * @returns {{address: number, frames: number, lists: number}} Last display
+ *     address, UI presentation count and total lists including startup.
+ */
+function displayStats() {
+    // Ignore the unfinished last line while the log writer is appending.
+    const text = log();
+    const complete = text.slice(0, text.lastIndexOf('\n') + 1);
+    const flips = [...complete.matchAll(/Setting latched framebuffer ([0-9a-f]+)/gi)];
+    const address = flips.length ? parseInt(flips.at(-1)[1], 16) : 0;
+    const lists = complete.match(/=sceGeListEnQueue\(/g)?.length ?? 0;
+    return { address, frames: flips.length - 1, lists };
+}
+
+/**
+ * Read the buffer PPSSPP selected for display. The other buffer can contain
+ * a complete older screen or an unfinished draw. Compare two displayed
+ * samples before saving the visible area, leaving the emulated CPU running.
  * @param {string} name Screenshot basename relative to the test output folder.
  * @param {?string} expected Optional reference digest. Omit it for visual review.
  * @param {boolean|string} dynamic True masks the browser clock. The string
@@ -44,40 +61,42 @@ const size = 512 * 272 * 4;
  * @returns {Promise<string>} Digest of the stable, optionally masked buffer.
  */
 async function capture(name, expected, dynamic = false) {
-    let previous = [];
+    let previous;
     for (let attempt = 0; attempt < 10; attempt++) {
         await delay(55);
-        const reply = await request('memory.read', { address: 0x04000000, size: size * 2 });
+        const { address, frames } = displayStats();
+        // Wait for the first UI frame and reject unexpected VRAM layouts.
+        if (frames < 1) continue;
+        assert.ok(address === 0x04000000 || address === 0x04000000 + size,
+                  'Unexpected display buffer address');
+        const reply = await request('memory.read', { address, size });
         const original = Buffer.from(reply.base64, 'base64');
-        const pixels = Buffer.from(original);
-        assert.equal(pixels.length, size * 2);
+        assert.equal(original.length, size);
+        // Compare copies so neither clock mask alters the saved screenshot.
+        const frame = Buffer.from(original);
         if (dynamic === 'progress') {
-            for (const start of [0, size]) {
-                pixels.fill(0, start + 226 * 512 * 4, start + 244 * 512 * 4);
-            }
+            frame.fill(0, 226 * 512 * 4, 244 * 512 * 4);
         } else if (dynamic) {
-            // Ignore the elapsed clock while selecting a stable frame.
-            for (const start of [0, size]) {
-                for (let y = 226; y < 234; y++) {
-                    pixels.fill(255, start + (y * 512 + 416) * 4, start + (y * 512 + 475) * 4);
-                }
+            // Ignore the elapsed clock while selecting a stable browser frame.
+            for (let y = 226; y < 234; y++) {
+                frame.fill(255, (y * 512 + 416) * 4, (y * 512 + 475) * 4);
             }
         }
-        const frames = [pixels.subarray(0, size), pixels.subarray(size)];
-        for (const frame of frames) {
-            if (!previous.some(old => old.equals(frame))) continue;
-            const digest = createHash('sha256').update(frame).digest('hex');
-            if (expected && digest !== expected && attempt < 9) continue;
-            execFileSync('magick', ['-size', '512x272', '-depth', '8', 'rgba:-',
-                '-crop', '480x272+0+0', '+repage', process.argv[2] + '/' + name + '.png'],
-                { input: original.subarray(frames.indexOf(frame) * size, (frames.indexOf(frame) + 1) * size) });
-            if (expected) assert.equal(digest, expected, 'Unexpected screen: ' + name);
-            console.log(name,digest);
-            return digest;
+        if (!previous || !previous.equals(frame)) {
+            previous = frame;
+            continue;
         }
-        previous = frames;
+        // Compare the masked copy, then save the original unmasked pixels.
+        const digest = createHash('sha256').update(frame).digest('hex');
+        if (expected && digest !== expected && attempt < 9) continue;
+        execFileSync('magick', ['-size', '512x272', '-depth', '8', 'rgba:-',
+            '-crop', '480x272+0+0', '+repage', process.argv[2] + '/' + name + '.png'],
+            { input: original });
+        if (expected) assert.equal(digest, expected, 'Unexpected screen: ' + name);
+        console.log(name,digest);
+        return digest;
     }
-    throw new Error('No stable frame for ' + name);
+    throw new Error('No stable displayed frame for ' + name + ' ' + JSON.stringify(displayStats()));
 }
 
 
@@ -131,6 +150,11 @@ async function checkTone() {
               'Expected a non-silent 440 Hz tone in the PSP output buffer');
 }
 
+// Reference images from the original two-draw build, including the
+// hidden columns. Home and Album occupy the same buffer one swap apart
+// from Files, so an old Home frame must fail the Album comparison.
+const idleHome = 'e9395cff663b0d882f452bd7fa2403aaae1288737d8168e60c4d565645691f08';
+const albumView = '1c7184372316250adc5060d807386341a5b6c701326fe98e9673b48f0603d84c';
 const files = '4b38d530d56bb3d0bc2e83f92bee5c10e07f17724c393434c50df9d3af698e44';
 const browsing = 'd7485042b7956b52f94e5caf9c7a9c0a32a600efd0b9d669ae05d260b3886df8';
 const finished = '2ee69a65612b95dc0f2adee53a4817281cba655383f70aca13f6447f9e121763';
@@ -145,11 +169,128 @@ try {
     await delay(350);
     if (process.argv[3] === 'demo') {
         await checkAlbum();
+    } else if (process.argv[3] === 'exit') {
+        await checkExit();
     } else {
         await checkFolders();
     }
 } finally {
     socket.close();
+}
+
+/**
+ * Verify native decoder ownership after the last worker has stopped.
+ * @param {number} tracks Expected number of playable 44.1 kHz tracks.
+ * @returns {void} Fails on a leaked decoder, early cleanup or PCM copy.
+ */
+function checkDecoder(tracks) {
+    // One channel per fixture track. Both initialization and cleanup must
+    // succeed once per stream, including when the user skips or stops it.
+    const text = log();
+    const rates = Array(tracks).fill(44100);
+    const channels = [...text.matchAll(/00000000=sceAudioSRCChReserve\(1152, (\d+), 2\)/g)];
+    assert.deepEqual(channels.map(call => Number(call[1])), rates, 'Wrong output rate or channel count');
+    const events = [...text.matchAll(/^D 0+=(sceMp3InitResource|sceMp3Init|sceAudioSRCChRelease|sceMp3ReleaseMp3Handle|sceMp3TermResource)\(/gm)];
+    const order = ['sceMp3InitResource', 'sceMp3Init', 'sceAudioSRCChRelease',
+                   'sceMp3ReleaseMp3Handle', 'sceMp3TermResource'];
+    assert.deepEqual(events.map(call => call[1]), rates.flatMap(() => order),
+                     'Expected channel release before decoder teardown');
+
+    // The steady-state tests must never join from a UI action. Match
+    // actual calls only, since imports are also listed before startup.
+    if (process.argv[3] !== 'exit') assert.doesNotMatch(text, /=sceKernelWaitThreadEnd\(/);
+    assert.doesNotMatch(text, /sceKernelDelayThread\(00004e20/i, 'Timed pause polling');
+    const jobs = text.split(/(?=^D \d+=sceKernelCreateEventFlag\(psplayer_audio, )/m).slice(1);
+    // The folder run tries the oversized ID3 twice and a short file once.
+    assert.equal(jobs.length, tracks + (process.argv[3] === 'folders' ? 3 : 0));
+    for (const job of jobs) checkWorker(job);
+    checkFileWorker(text);
+    // outputs() independently checks the gain on every submission.
+    console.log('Native output blocks:', outputs().length, 'workers:', jobs.length);
+}
+
+/**
+ * Check the independent file worker's bounded handoff and exit order.
+ * @param {string} text Complete emulator trace after playback or exit.
+ * @returns {void} Fails on overlapping work, lost results or leaked objects.
+ */
+function checkFileWorker(text) {
+    // Use the file event ID. The same bit values on audio flags carry
+    // different meanings, including Stop and first output.
+    const flags = [...text.matchAll(/(\d+)=sceKernelCreateEventFlag\(psplayer_files,/g)];
+    const threads = [...text.matchAll(/(\d+)=sceKernelCreateThread\(psplayer_files,/g)];
+    assert.equal(flags.length, 1, 'Expected one file event flag');
+    assert.equal(threads.length, 1, 'Expected one file worker');
+    const flag = flags[0][1];
+    const signals = [...text.matchAll(/00000000=sceKernelSetEventFlag\((\d+), (\w+)\)/g)]
+        .filter(call => call[1] === flag).map(call => parseInt(call[2], 16));
+    // The demo probes one path. Folder tests also scan directories and
+    // request tags. Each WORK must receive DONE before the next WORK.
+    if (process.argv[3] === 'exit') {
+        assert.equal(signals.pop(), 4, 'Missing file worker shutdown');
+        const deleted = text.indexOf('0=sceKernelDeleteThread(' + threads[0][1] + ')');
+        const freed = text.indexOf('00000000=sceKernelDeleteEventFlag(' + flag + ')');
+        assert.ok(deleted >= 0 && freed > deleted && freed < text.indexOf('sceKernelExitGame('));
+    }
+    const jobs = process.argv[3] === 'folders' ? 16 : 1;
+    assert.deepEqual(signals, Array(jobs).fill([1, 2]).flat(), 'File handoff out of order');
+}
+
+/**
+ * Check one worker's lifetime, including requests that fail before output.
+ * @param {string} job Log from one audio flag creation to the next.
+ * @returns {void} Fails on overlapping ownership or an unexpected PCM address.
+ */
+function checkWorker(job) {
+    // Every worker sends exactly one terminal event after decoder teardown.
+    // Bits 8 and 16 indicate natural completion and failure/cancellation.
+    const flag = job.match(/^D (\d+)=sceKernelCreateEventFlag/)[1];
+    const terminal = [...job.matchAll(/=sceKernelSetEventFlag\((\d+), 000000(?:08|10)\)/g)];
+    assert.equal(terminal.length, 1, 'Expected one completion event');
+    assert.equal(terminal[0][1], flag, 'Completion sent to another worker');
+    const thread = job.match(/(\d+)=sceKernelCreateThread\(psplayer_audio,/);
+    assert.ok(thread, 'Missing audio worker');
+    const deleted = job.indexOf('0=sceKernelDeleteThread(' + thread[1] + ')');
+    assert.ok(job.lastIndexOf('=sceMp3TermResource(') < terminal[0].index);
+    assert.ok(deleted > terminal[0].index, 'Worker deleted before completion');
+    assert.ok(job.indexOf('00000000=sceKernelDeleteEventFlag(' + flag + ')') > deleted,
+              'Worker flag must outlive its thread');
+
+    // Stop may arrive inside a decode call or while holding a paused
+    // block. Only the final unsubmitted block of that job may be discarded.
+    const decoded = [...job.matchAll(/4608=sceMp3Decode\(\w+, \w+\[([0-9a-f]+)\]\)/gi)];
+    const submitted = [...job.matchAll(/00000480=sceAudioSRCOutputBlocking\(00008000, ([0-9a-f]+)\)/gi)];
+    if (decoded.length !== submitted.length) {
+        assert.ok(job.includes('=sceKernelSetEventFlag(' + flag + ', 00000002)'), 'Lost PCM without Stop');
+        assert.equal(decoded.length, submitted.length + 1);
+        assert.ok(decoded.at(-1).index > (submitted.at(-1)?.index ?? -1));
+    }
+    for (let i = 0; i < submitted.length; ++i) {
+        assert.equal(submitted[i][1], decoded[i][1], 'PCM address changed at block ' + i);
+        assert.ok(decoded[i].index < submitted[i].index, 'Submission preceded decode');
+    }
+}
+
+/**
+ * Send START during the piano demo and verify final release before exit.
+ * @returns {Promise<void>} Resolves after the kernel logs application exit.
+ */
+async function checkExit() {
+    await capture('ready');
+    await press('cross');
+    assert.ok(outputs().length > 10 && !releases(), 'Expected active playback');
+    // START ends the process. A button-up request would target a closed
+    // debugger. Follow the local log instead of reading another screen.
+    await request('input.buttons.send', { buttons: { start: true } });
+    for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
+    const text = log();
+    assert.match(text, /sceKernelExitGame\(/);
+    const audio = text.match(/(\d+)=sceKernelCreateEventFlag\(psplayer_audio,/);
+    assert.ok(audio && text.includes('=sceKernelSetEventFlag(' + audio[1] + ', 00000002)'));
+    const cleanup = text.indexOf('=sceKernelDeleteEventFlag(');
+    assert.ok(cleanup >= 0 && cleanup < text.indexOf('sceKernelExitGame('));
+    checkDecoder(1);
+    console.log('PASS: START during playback released audio and exited');
 }
 
 /**
@@ -160,6 +301,9 @@ try {
  */
 async function checkAlbum() {
     await capture('ready');
+    // The first device sample and initial screen share one presentation.
+    const ready = displayStats();
+    assert.equal(ready.frames, 1, 'Ready should draw exactly once');
     assert.equal(outputs().length, 0, 'Demo should wait for Cross');
     await press('cross');
     await capture('playing', null, 'progress');
@@ -178,8 +322,23 @@ async function checkAlbum() {
     console.log('PCM peak', peak, 'different stereo frames', differences);
     for (let i = 0; i < 150 && !releases(); ++i) await delay(100);
     await capture('finished');
-    console.log('Output blocks:', outputs().length);
+    // Each full 1,152-frame block advances the clock at 44.1 kHz. Allow
+    // Ready, Loading, Playing, Finished and two preview device changes.
+    const blocks = outputs().length;
+    const seconds = Math.floor(blocks * 1152 / 44100);
+    const end = displayStats();
+    // A frozen timer would pass an upper bound alone. Require the clock
+    // updates plus at least the initial and final screens.
+    assert.ok(end.frames >= seconds + 2 && end.frames <= seconds + 6,
+              'Expected one presentation per visible playback update');
+    assert.equal(end.lists - ready.lists, end.frames - ready.frames,
+                 'Expected one GE list per playback presentation');
+    console.log('Output blocks:', blocks);
+    console.log('UI presentations:', end.frames, 'GE lists including startup:', end.lists);
     assert.equal(releases(), 1);
+    // Natural completion must end with a native EOF before cleanup.
+    assert.match(log(), /^D 0=sceMp3Decode\(/m);
+    checkDecoder(1);
 }
 
 /**
@@ -189,11 +348,29 @@ async function checkAlbum() {
  * @returns {Promise<void>} Rejects if a requested action or playback check fails.
  */
 async function checkFolders() {
-    const home = await capture('home');
+    const home = await capture('home', idleHome);
+    // Count actual latched frames and command lists instead of inferring
+    // redraws from screenshots. Home has no action assigned to Up.
+    const startup = displayStats();
+    assert.equal(startup.frames, 1);
+    await press('up');
+    assert.deepEqual(displayStats(), startup, 'Ignored input redrew Home');
     await press('cross');
     await capture('files', files);
+    const root = displayStats();
+    assert.equal(root.frames, 2);
+    assert.equal(root.lists, startup.lists + 1);
+    assert.notEqual(root.address, startup.address);
+    await press('up');
+    assert.deepEqual(displayStats(), root, 'Blocked cursor move redrew Files');
     await press('cross');
-    await capture('album');
+    await capture('album', albumView);
+    // The old Home buffer must now contain Album. Reusing the other
+    // buffer would leave the LCD on the previous directory.
+    const album = displayStats();
+    assert.equal(album.frames, 3);
+    assert.equal(album.lists, root.lists + 1);
+    assert.equal(album.address, startup.address);
     await press('cross');
     // A short stereo excerpt should play before the stereo tone.
     await capture('playing', null, true);
@@ -206,21 +383,39 @@ async function checkFolders() {
     await press('square');
     await capture('paused', null, true);
     const before = outputs().length;
+    const paused = displayStats();
     await delay(150);
+    assert.deepEqual(displayStats(), paused, 'Paused screen redrew while idle');
     assert.equal(outputs().length, before, 'Audio continued after pause');
     await press('square');
     await capture('resumed', null, true);
     assert.ok(outputs().length > before, 'Playback failed to resume');
     await press('circle');
     await capture('browsing', browsing, true);
+    // Skip must wake a paused worker and start the next song.
+    await press('square');
     await press('right');
     await capture('finished', finished, true);
+    const last = displayStats();
     await press('right');
     await capture('boundary', finished, true);
+    assert.deepEqual(displayStats(), last, 'Blocked skip requested another frame');
     assert.equal(releases(), 3, 'Next at the end should not wrap');
     await press('left');
     await capture('previous', browsing, true);
     await checkTone();
+    // Visit Home during playback. More than one second of audio must
+    // pass without a GE list because Home has no elapsed-time display.
+    await press('circle');
+    const listening = await capture('listening');
+    assert.notEqual(listening, home, 'Missing playback summary on Home');
+    const hidden = displayStats();
+    const firstBlock = outputs().length;
+    for (let i = 0; i < 25 && outputs().length - firstBlock < 40; ++i) await delay(60);
+    assert.ok(outputs().length - firstBlock >= 40, 'Audio stalled on Home');
+    assert.deepEqual(displayStats(), hidden, 'Invisible clock redrew Home');
+    await press('cross');
+    await capture('returned', browsing, true);
     await press('down');
     await press('cross');
     // Solo ends in this new folder and the malformed tag fails.
@@ -240,6 +435,8 @@ async function checkFolders() {
     await press('cross');
     await capture('recovered', null, true);
     await checkTone();
+    // Stop must also wake a paused worker without starting a successor.
+    await press('square');
     await press('triangle');
     await capture('stopped');
     await press('circle');
@@ -247,5 +444,9 @@ async function checkFolders() {
     await press('circle');
     await capture('back', home);
     assert.equal(releases(), 6, 'Expected six clean output releases');
+    // Resume, Skip and Stop each wake one actual sleeping pause.
+    // Audio waits for RUN or STOP (mask 3). File waits use a separate flag.
+    assert.equal(log().match(/sceKernelWaitEventFlag\(\d+, 00000003, .*: wait/g)?.length, 3);
+    checkDecoder(6);
     console.log('PASS: Folder order, MP3 PCM, pause, resume, browse, skip, stop, finish, invalid file, Home');
 }

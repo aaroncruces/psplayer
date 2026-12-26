@@ -2,7 +2,7 @@
 
 The player keeps its output at 100%. Only the PSP controls the listening
 level. The UI samples device status about ten times a second on Now Playing.
-Changes refresh both framebuffers even while the song is paused. The audio
+Changes request one frame even while the song is paused. The audio
 thread does no extra work.
 
 | Reading | Source | What the player shows |
@@ -41,12 +41,18 @@ headphones at 18 and speakers at 30 with HOLD. Both runs play the piano
 recording at full channel gain. No simulated reading establishes a hardware
 result.
 
-The optional hardware build uses `PSP_APP_NAME=psplayer-volume` with
+The hardware build for listening tests uses `PSP_APP_NAME=psplayer-volume` with
 `./scripts/psplink-run.sh`. With a test album in `tmp/demo/`, the app
 opens silently. The [launcher](001-development-tools/session-review.md#launch)
 waits for the reader to load before starting the player. Check +/−, mute,
 the headphone jack and HOLD. Release HOLD before pressing START. A PSPLink
 reset unloads the reader. Keep the normal launcher for regular development.
+
+The USB button test uses `psplayer-usb.prx`. Like the normal EBOOT, it
+has no volume import and hides the bar. Use `psplayer-volume.prx` with
+the reader and physical buttons when checking playback with the real
+system level. For a [listening run](003-playback-tests.md#decoder-retest-on-psp-3000),
+skip PSPLink screenshots until Finished.
 
 ### Results
 
@@ -104,9 +110,9 @@ PspStatus psp_status_read(unsigned int buttons) {
 
 ### [`now_playing_poll`](../src/screens/now_playing.c#L37)
 
-The first call samples immediately. Five skipped frames separate subsequent
-reads. A changed field requests two draws from the main loop so either
-framebuffer can be presented. An unchanged snapshot costs no extra draw.
+The first call samples immediately. Five UI updates separate subsequent
+reads. These updates still run while the display is idle. A changed field
+requests one presentation. An unchanged reading causes no extra draw.
 
 <details>
 <summary>Read the full function</summary>
@@ -128,7 +134,7 @@ int now_playing_poll(unsigned int buttons) {
     if (next.headphones == device.headphones && next.hold == device.hold &&
         next.volume == device.volume) return 0;
 
-    /* Keep a copy for both draws, independent of the next hardware poll. */
+    /* Keep this reading for every draw until the next hardware change. */
     device = next;
     return 1;
 }
@@ -136,7 +142,7 @@ int now_playing_poll(unsigned int buttons) {
 
 </details>
 
-### [`draw_device_status`](../src/screens/now_playing.c#L140)
+### [`draw_device_status`](../src/screens/now_playing.c#L151)
 
 The left edge of the bar is x = 362. Step 18 paints 54 blue pixels and
 leaves 36 gray. The maximum is 90 pixels. Checking the value before scaling

@@ -1,11 +1,13 @@
 /**
  * @file
- * @brief UI-thread drawing in two PSP VRAM buffers.
+ * @brief UI-thread libGU rendering in two PSP VRAM buffers.
  *
  * The visible area is 480 by 272 pixels. Each stored row has a stride
  * of 512 pixels. A screen draws the back buffer and main presents it.
  */
 #pragma once
+
+#include "texture.h"
 
 /** Visible columns and rows. Clip screen coordinates against these limits. */
 #define PSP_SCREEN_WIDTH 480
@@ -27,6 +29,12 @@ unsigned int framebuffer_rgb(unsigned char red, unsigned char green, unsigned ch
  * Call once before the first draw. The buffers occupy fixed VRAM addresses.
  */
 void framebuffer_init(void);
+
+/** @brief Start one GE list before drawing a changed frame on the UI thread. */
+void framebuffer_begin_frame(void);
+
+/** @brief Terminate libGU between frames before releasing theme textures. */
+void framebuffer_shutdown(void);
 
 /**
  * @brief Queue the completed frame and wait for vertical blank.
@@ -51,44 +59,13 @@ void framebuffer_clear(unsigned int color);
 void framebuffer_fill_rect(int x, int y, int width, int height, unsigned int color);
 
 /**
- * @brief Expand RGB565 pixels into the visible back buffer.
- * @param x Destination left edge in pixels.
- * @param y Destination top edge in pixels.
- * @param width Number of visible source pixels per row before clipping.
- * @param height Number of source rows before clipping.
- * @param source_stride Stored pixels per row, at least width. Multiply by 2
- *        for the byte distance between successive rows.
- * @param source_pixels Borrowed little-endian RGB565 data valid for this call.
- *        NULL or a nonpositive dimension draws nothing.
+ * @brief Draw one element at its natural size. Missing or invalid crops are skipped.
+ * @param x Left LCD coordinate in pixels.
+ * @param y Top LCD coordinate in pixels.
+ * @param region Borrowed source rectangle. The owner must write back the page
+ *        to RAM and keep it unchanged until framebuffer_swap_buffers returns.
  */
-void framebuffer_blit_rgb565(
-	int x,
-	int y,
-	int width,
-	int height,
-	int source_stride,
-	const unsigned char *source_pixels
-);
-
-/**
- * @brief Blend RGBA4444 pixels into the visible back buffer.
- * @param x Destination left edge in pixels.
- * @param y Destination top edge in pixels.
- * @param width Number of visible source pixels per row before clipping.
- * @param height Number of source rows before clipping.
- * @param source_stride Stored pixels per row, at least width. Multiply by 2
- *        for the byte distance between successive rows.
- * @param source_pixels Borrowed little-endian RGBA4444 data valid for this call.
- *        NULL or a nonpositive dimension draws nothing.
- */
-void framebuffer_blit_rgba4444_alpha(
-	int x,
-	int y,
-	int width,
-	int height,
-	int source_stride,
-	const unsigned char *source_pixels
-);
+void framebuffer_draw_region(int x, int y, const TextureRegion *region);
 
 /**
  * @brief Draw a string with the SDK font, stopping at the right edge.

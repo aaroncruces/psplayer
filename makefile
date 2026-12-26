@@ -21,7 +21,7 @@ DEPS := $(OBJS:.o=.d) $(USB_OBJS:.o=.d)
 
 CFLAGS := -g -O0 -Wall -I$(SRC_DIR)
 CXXFLAGS := -std=c++14 -fno-rtti
-LIBS := -lpspaudio -lpspmp3 -lpsphprm
+LIBS := -lpspgu -lpspaudio -lpspmp3 -lpsphprm
 
 # Keep dependency flags on the compile commands only. The SDK also uses
 # CFLAGS while linking, where generating a dependency file would be wrong.

@@ -17,17 +17,17 @@ int initThemeState(void);
 
 /**
  * @brief Borrow the Home background without reading the filesystem.
- * @return Read-only record or NULL if unavailable. Stop using the record and
+ * @return Borrowed crop or NULL if unavailable. Stop using the record and
  *         its pixels before reloading or freeing the theme.
  */
-const ThemeTexture *getHomeBackgroundTexture(void);
+const TextureRegion *getHomeBackgroundTexture(void);
 
 /**
  * @brief Borrow the optional menu overlay without reading the filesystem.
- * @return Read-only record or NULL if unavailable. Stop using the record and
+ * @return Borrowed crop or NULL if unavailable. Stop using the record and
  *         its pixels before reloading or freeing the theme.
  */
-const ThemeTexture *getHomeMenuBackgroundTexture(void);
+const TextureRegion *getHomeMenuBackgroundTexture(void);
 
 /**
  * @brief Release both images. Their getters then return NULL.

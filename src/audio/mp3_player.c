@@ -1,374 +1,288 @@
 /**
  * @file
- * @brief Stream one MP3 on a dedicated PSP thread.
+ * @brief Hand one track at a time to the PSP audio worker.
  *
- * The main thread owns the worker ID and prepares the path. Only the
- * worker touches the stream, codec and audio channel. mp3_stop waits
- * for that worker before another song can reuse either aligned buffer.
+ * The UI owns the latest request. Only the worker touches the decoder and
+ * output. A skip replaces the waiting path while the old worker drains.
+ * Only application exit can wait for a thread, with a finite time limit.
  */
 #include "mp3_player.h"
+#include "audio_output.h"
+#include "decoder.h"
 
 #include <pspkernel.h>
-#include <pspaudio.h>
-#include <pspmp3.h>
-#include <psputility.h>
-#include <stdio.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <unistd.h>
 
-/* Compare this bit pattern as unsigned. A signed decoder result with its
- * high bit set would otherwise fall through to the generic error path. */
-#define MP3_END_OF_STREAM 0x80671402u
+/* One kernel flag per active track. Bits stay set until explicitly
+ * cleared or the flag is deleted. STOP always wins over RUN. */
+enum playback_event {
+    AUDIO_RUN      = 1u << 0, /**< UI permits the next block. Pause clears it. */
+    AUDIO_STOP     = 1u << 1, /**< UI cancels this worker, even while paused. */
+    AUDIO_STARTED  = 1u << 2, /**< Worker submitted at least one block. */
+    AUDIO_FINISHED = 1u << 3, /**< Natural end after closing the decoder. */
+    AUDIO_FAILED   = 1u << 4  /**< Cancelled or failed. Never auto-advance. */
+};
 
-/* The input ring holds compressed bytes. The PCM buffer holds two
- * decoded blocks, each up to 1152 stereo frames of two 16-bit samples.
- * The buffers are static so their lifetime covers every decoder call. */
-/* Each array starts on a 64-byte boundary. The attribute sets alignment
- * independently of the number of bytes in the array. */
-static unsigned char input[16 * 1024] __attribute__((aligned(64)));
-static unsigned char pcm[2 * 1152 * 2 * sizeof(short)] __attribute__((aligned(64)));
-/* The worker borrows this resolved filename until it finishes. A negative
- * ID means there is no thread for the UI to join. */
-static char path[MP3_PATH_SIZE];
+/* The UI owns the IDs. The worker borrows events until it exits. A
+ * negative worker means no thread or event object needs collecting. */
 static SceUID worker = -1;
-/* The UI writes the stop and pause requests. The worker reports state
- * and seconds as it submits audio. Volatile makes the accesses visible
- * to the compiler, but does not make a group of reads an atomic snapshot.
- * The thread join below governs reuse of the shared buffers. */
-static volatile int stopping;
-static volatile int paused;
-/* The UI initializes state before launch. The worker publishes status and
- * elapsed whole seconds as it hands off PCM blocks. */
-static volatile PlaybackState state;
-static volatile unsigned int seconds;
+static SceUID events;
+/* One pending slot. While retiring is set, Loading requests a replacement.
+ * Idle and Error discard the old result without starting another song. */
+static char path[MP3_PATH_SIZE];
+static PlaybackState state;
+static int retiring;
+/* Only the active worker writes the clock. A single atomic word lets
+ * the UI read a whole second without locking across an audio call. */
+static atomic_uint seconds;
 
 /**
- * @brief Find the start of compressed data without loading the tag body.
- * @param fd Open PSP file descriptor positioned at the beginning of the file.
- * @return Offset in bytes, zero without an ID3 header, or -1 on invalid size
- *         or a short read. The caller checks the offset against the file end.
- *
- * Display metadata is bounded to 4 KiB. Playback skips the entire declared
- * tag, including an optional ten-byte v2.4 footer, even for large artwork.
+ * @brief Wait for permission to decode a block or for cancellation.
+ * @return 1 to continue, 0 on Stop or kernel failure.
  */
-static int stream_start(int fd) {
-    /* For tagged files, the first ten bytes hold the ID3 signature,
-     * version, flags and size. A short read leaves the header incomplete. */
-    unsigned char tag[10];
-    if (sceIoRead(fd, tag, sizeof(tag)) != sizeof(tag)) return -1;
-    /* Without a tag the first compressed byte can be at offset zero. */
-    if (memcmp(tag, "ID3", 3) != 0) return 0;
-    /* ID3 stores the length in four seven-bit groups. Shift the accumulated
-     * count before appending each group. A set high bit invalidates it. */
-    int size = 0;
-    for (int i = 6; i < 10; ++i) {
-        if (tag[i] & 0x80) return -1;
-        size = (size << 7) | tag[i];
-    }
-    /* Include the header itself and, for v2.4 flag bit 4, a ten-byte
-     * footer. */
-    return size + 10 + (tag[3] == 4 && (tag[5] & 0x10) ? 10 : 0);
+static int wait_for_playback(void) {
+    /* RUN stays set throughout playback, so the normal path returns
+     * immediately. With neither bit set, sleep without a timer. OR lets
+     * Stop wake a paused thread. The returned pattern can contain both. */
+    u32 bits;
+    if (sceKernelWaitEventFlag(events, AUDIO_RUN | AUDIO_STOP, PSP_EVENT_WAITOR,
+                               &bits, NULL) < 0) return 0;
+    return !(bits & AUDIO_STOP);
 }
 
 /**
- * @brief Fill the free region of the decoder's compressed input ring.
- * @param fd Worker-owned PSP file descriptor.
- * @param handle Native MP3 handle that supplies the offset and capacity.
- * @return Bytes supplied, zero at EOF or when full, negative on failure.
- *
- * sceMp3GetInfoToAddStreamData lends a writable pointer inside input.
- * The codec can ask for a different offset after a wrap. Report exactly
- * the bytes read so a short last block never exposes stale data.
+ * @brief Submit stereo blocks until stop, error or natural completion.
+ * @param rate Positive stereo frame rate returned by decoder_open().
+ * @return 0 only after nonempty playback, natural EOF and clean release.
  */
-static int refill(int fd, int handle) {
-    /* The codec supplies a writable region in its ring, its capacity in
-     * bytes and the absolute file offset it wants next. It owns the region. */
-    SceUChar8 *buffer;
-    SceInt32 capacity, offset;
-    if (sceMp3GetInfoToAddStreamData(handle, &buffer, &capacity, &offset) < 0) return -1;
-    /* No free space means no read is needed. Reject negative ranges before
-     * seeking, and stop if the file cannot reach the requested position. */
-    if (capacity == 0) return 0;
-    if (capacity < 0 || offset < 0 || sceIoLseek32(fd, offset, SEEK_SET) < 0) return -1;
-    /* A short read is legal. Pass zero at EOF or a negative I/O error back
-     * to the caller without announcing any bytes to the decoder. */
-    int count = sceIoRead(fd, buffer, capacity);
-    if (count <= 0) return count;
-    /* Commit only bytes actually read. A failed notification leaves the
-     * stream unusable even though the file read succeeded. */
-    if (sceMp3NotifyAddStreamData(handle, count) < 0) return -1;
-    return count;
-}
-
-/**
- * @brief Release the reserved sample rate conversion channel.
- * @return 0 when released, -1 after the retry budget is exhausted.
- *
- * Blocking output can return with the final samples still queued.
- * Delay values are microseconds. The initial 35 ms plus at most 43 waits
- * of 5 ms gives 250 ms of requested sleep before reporting failure.
- */
-static int release_channel(void) {
-    /* Give queued samples 35 ms to drain, then try at most 43 releases. A
-     * nonnegative SDK result ends the loop immediately. */
-    sceKernelDelayThread(35000);
-    for (int retry = 0; retry < 43; ++retry) {
-        if (sceAudioSRCChRelease() >= 0) return 0;
-        /* Wait 5 ms between attempts so a busy channel can make progress. */
-        sceKernelDelayThread(5000);
-    }
-    /* The caller must treat an unreleased channel as a playback failure. */
-    return -1;
-}
-
-/**
- * @brief Refill, decode and submit one song, yielding while paused.
- * @param fd Worker-owned MP3 file, kept open by audio_thread().
- * @param handle Initialized MP3 decoder handle.
- * @return 0 only on natural completion after output and channel release.
- *         -1 covers a stop request or a decoding or audio failure.
- *
- * Looping is disabled in the codec. The UI owns the folder order and
- * advances only on PLAYBACK_FINISHED, preventing Stop from skipping ahead.
- */
-static int output_track(int fd, int handle) {
-    /* The rate is stereo frames per second. It must be positive for
-     * division. Disabling codec repeats lets the UI choose the next song. */
-    int rate = sceMp3GetSamplingRate(handle);
-    if (rate <= 0 || sceMp3SetLoopNum(handle, 0) < 0) return -1;
-    /* Count accepted frames across blocks. A zero reservation means no
-     * channel needs releasing. Keep the failure result until a clean end. */
+static int output_track(int rate) {
+    /* The first block determines the output channel's reservation size.
+     * Until a nonempty track ends normally, assume the request failed. */
+    AudioOutput output = {.rate = rate, .reserved = 0};
     unsigned int frames = 0;
-    int reserved = 0;
     int result = -1;
-    /* Stop is checked between blocks and after each pause sleep. Pausing
-     * waits 20 ms and skips the decode step, preserving the stream
-     * position. */
-    while (!stopping) {
-        if (paused) {
-            sceKernelDelayThread(20000);
-            continue;
-        }
-        /* Only refill on demand. Either a failed query or a failed refill
-         * leaves the loop through the shared channel cleanup below. */
-        int needed = sceMp3CheckStreamDataNeeded(handle);
-        if (needed < 0 || (needed && refill(fd, handle) < 0)) break;
-
-        /* The decoder lends a pointer to its PCM block and returns the byte
-         * count separately. Use the samples before decoding the next block. */
-        SceShort16 *samples = NULL;
-        int bytes = sceMp3Decode(handle, &samples);
-        /* Either signal ends decoding. Without previous output, an empty
-         * stream counts as a failure. */
-        if (bytes == 0 || (unsigned int)bytes == MP3_END_OF_STREAM) {
-            if (frames) result = 0;
+    while (wait_for_playback()) {
+        /* Zero means EOF. A negative count means a decoder error. Both
+         * paths must drain any queued audio before releasing the decoder. */
+        int16_t *samples;
+        int count = decoder_read(&samples);
+        if (count <= 0) {
+            if (count == 0 && frames) result = 0;
             break;
         }
-        /* Reject a decoder error, missing buffer or incomplete stereo
-         * frame. */
-        if (bytes < 0 || !samples || bytes % 4 != 0) break;
+        /* Recheck after a potentially slow refill. A pause holds this
+         * borrowed block until resume. Stop discards it without output. */
+        if (!wait_for_playback()) break;
+        if (audio_output_write(&output, samples, count) < 0) break;
 
-        /* The PSP supplies interleaved 16-bit stereo PCM. The channel takes
-         * a count of stereo frames, while sceMp3Decode returns bytes. */
-        int count = bytes / 4;
-        /* A reservation fixes the number of stereo frames per block.
-         * Replace it only when the decoded block length changes. */
-        if (count != reserved) {
-            /* If release fails, return immediately to avoid a second
-             * release attempt below. Clear the old size before reserving
-             * stereo output. */
-            if (reserved && release_channel() < 0) return -1;
-            reserved = 0;
-            if (sceAudioSRCChReserve(count, rate, 2) < 0) break;
-            reserved = count;
-        }
-        /* Submit each block at full channel gain (0x8000). The PSP's +/-
-         * buttons still control system volume. This blocking call paces the
-         * worker at the output rate. On error, leave the loop for cleanup. */
-        if (sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX, samples) < 0) break;
-        /* Count a block only after successful output. Integer division
-         * drops the fractional second between UI updates. */
+        /* Count only accepted frames. The clock is independent of other
+         * data, so the atomic store needs no additional ordering barrier. */
+        int first = frames == 0;
         frames += count;
-        seconds = frames / rate;
-        state = PLAYBACK_PLAYING;
+        atomic_store_explicit(&seconds, frames / rate, memory_order_relaxed);
+        if (first) sceKernelSetEventFlag(events, AUDIO_STARTED);
     }
-    /* Every break and normal loop exit reaches here. A release error
-     * overrides even a clean end of stream. */
-    if (reserved && release_channel() < 0) return -1;
+    /* A release failure overrides even a clean end of stream. */
+    if (audio_output_close(&output) < 0) return -1;
     return result;
 }
 
 /**
- * @brief PSP worker entry point. Own every resource for one stream.
- * @param args Unused argument size in bytes, required by the PSP callback type.
- * @param argp Unused argument pointer. The UI has already copied path.
- * @return Zero to the kernel. The UI reads the playback result from state.
- *
- * Cleanup runs in reverse acquisition order. For example, if MP3 module
- * loading fails, unload_codec releases only the previously loaded codec.
- * On explicit Stop, the main thread replaces the worker result with IDLE
- * after waiting for the thread to finish.
+ * @brief Run the private copy of one request and signal completion.
+ * @param args Size in bytes of the terminated path copied by the kernel.
+ * @param argp Path on the worker stack, valid for this invocation.
+ * @return Zero to the kernel. The event carries the playback result.
  */
 static int audio_thread(SceSize args, void *argp) {
-    /* The kernel requires both parameters. Casting to void marks them
-     * intentionally unused because startup passes no argument block. */
-    (void)args;
-    (void)argp;
-    /* Default to failure through every setup step. A negative file
-     * descriptor means there is nothing to close. */
+    /* A cancelled request can be superseded before its first time slice.
+     * Do not open it. A failed decoder setup unwinds its own resources. */
     int result = -1;
-    int fd = sceIoOpen(path, PSP_O_RDONLY, 0);
-    if (fd < 0) goto done;
-    /* start skips metadata. end is the file length in bytes. An invalid
-     * offset or an empty audio range sends us straight to file cleanup. */
-    int start = stream_start(fd);
-    int end = sceIoLseek32(fd, 0, SEEK_END);
-    if (start < 0 || end <= start) goto close_file;
-    /* Each error jumps to the last resource acquired successfully. For
-     * example, a failed MP3 load still leaves the codec module loaded. */
-    if (sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC) < 0) goto close_file;
-    if (sceUtilityLoadModule(PSP_MODULE_AV_MP3) < 0) goto unload_codec;
-    if (sceMp3InitResource() < 0) goto unload_mp3;
-
-    /* Named initializers pair the valid file range with two distinct
-     * buffers. sizeof reports their capacities in bytes. */
-    SceMp3InitArg config = {
-        .mp3StreamStart = start, .mp3StreamEnd = end,
-        .mp3Buf = input, .mp3BufSize = sizeof(input),
-        .pcmBuf = pcm, .pcmBufSize = sizeof(pcm)
-    };
-    /* A nonnegative handle must be released even if its first refill fails.
-     * Short-circuiting keeps initialization from reading an empty buffer. */
-    int handle = sceMp3ReserveMp3Handle(&config);
-    if (handle >= 0) {
-        if (refill(fd, handle) > 0 && sceMp3Init(handle) >= 0)
-            result = output_track(fd, handle);
-        sceMp3ReleaseMp3Handle(handle);
+    if (args && wait_for_playback()) {
+        int rate = decoder_open(argp);
+        if (rate > 0) {
+            result = output_track(rate);
+            decoder_close();
+        }
     }
-    /* Once initialized, the resource pool needs termination even if
-     * reservation failed. The following labels fall through in reverse
-     * setup order. */
-    sceMp3TermResource();
-unload_mp3:
-    sceUtilityUnloadModule(PSP_MODULE_AV_MP3);
-unload_codec:
-    sceUtilityUnloadModule(PSP_MODULE_AV_AVCODEC);
-close_file:
-    sceIoClose(fd);
-done:
-    /* The UI reads the result from state. Returning zero simply ends the
-     * thread. On Stop the UI replaces this state after the join. */
-    state = result == 0 ? PLAYBACK_FINISHED : PLAYBACK_ERROR;
+    /* Signal only after releasing the stream. The UI discards this event
+     * if it has already asked for Stop or selected a replacement. */
+    sceKernelSetEventFlag(events, result == 0 ? AUDIO_FINISHED : AUDIO_FAILED);
     return 0;
 }
 
 /**
- * @brief Join and delete the worker before resetting UI counters. The
- *        selection survives so Cross can replay it.
+ * @brief Release the active worker and event IDs on the UI thread.
+ * @return 1 when both are gone, 0 if the thread cannot yet be deleted.
  */
-void mp3_stop(void) {
-    /* An ID can still need cleanup after natural playback has finished.
-     * Even without an ID, reset the counter and pause flag. */
-    if (worker >= 0) {
-        stopping = 1;
-        /* A request is not completion. Join before deleting the PSP
-         * thread ID or allowing the next request to overwrite path. */
-        sceKernelWaitThreadEnd(worker, NULL);
-        sceKernelDeleteThread(worker);
-        worker = -1;
-    }
-    state = PLAYBACK_IDLE;
-    seconds = 0;
-    paused = 0;
+static int collect_worker(void) {
+    /* A completion event can precede the thread's return. The kernel
+     * refuses deletion of a running thread. Leave its flag intact and
+     * retry on the next frame instead of waiting inside the UI loop. */
+    if (sceKernelDeleteThread(worker) < 0) return 0;
+    sceKernelDeleteEventFlag(events);
+    worker = -1;
+    retiring = 0;
+    return 1;
 }
 
 /**
- * @brief Stop the previous worker, resolve the path and launch a decoder
- *        thread. Use mp3_state() to check for setup and playback errors.
- * @param file Borrowed device or relative path, copied before thread startup.
- *             NULL fails.
+ * @brief Launch the latest resolved path when no other worker owns audio.
+ */
+static void start_worker(void) {
+    /* The worker can wait for RUN while the UI checks the result bits
+     * on the same object. Start enabled, with no stale completion bits. */
+    state = PLAYBACK_ERROR;
+    events = sceKernelCreateEventFlag("psplayer_audio", PSP_EVENT_WAITMULTIPLE,
+                                      AUDIO_RUN, NULL);
+    if (events < 0) return;
+
+    /* Retain priority 24 and the 32 KiB stack. The kernel copies the path
+     * including its terminator onto that stack before StartThread returns.
+     * Later UI requests may therefore reuse the one static path array. */
+    worker = sceKernelCreateThread("psplayer_audio", audio_thread, 0x18,
+                                    32 * 1024, PSP_THREAD_ATTR_USER, NULL);
+    if (worker < 0) {
+        sceKernelDeleteEventFlag(events);
+        return;
+    }
+    atomic_store_explicit(&seconds, 0, memory_order_relaxed);
+    if (sceKernelStartThread(worker, strlen(path) + 1, path) < 0) {
+        /* A never-started thread is dormant and still owns an ID. */
+        collect_worker();
+        return;
+    }
+    /* Only the UI sets state. Even a fast completion waits in the flag. */
+    state = PLAYBACK_LOADING;
+}
+
+/**
+ * @brief Apply pending playback events once per UI update without waiting.
+ */
+void mp3_update(void) {
+    /* No worker means no kernel query. The result bits remain readable
+     * even if the first block and completion arrived in the same frame. */
+    if (worker < 0) return;
+    u32 bits;
+    if (sceKernelPollEventFlag(events, AUDIO_STARTED | AUDIO_FINISHED | AUDIO_FAILED,
+                               PSP_EVENT_WAITOR, &bits) < 0) return;
+    if (!(bits & (AUDIO_FINISHED | AUDIO_FAILED))) {
+        /* STARTED remains set. Apply it only once and never to a new
+         * selection, a paused track or an explicit Stop. */
+        if (!retiring && state == PLAYBACK_LOADING) state = PLAYBACK_PLAYING;
+        return;
+    }
+
+    /* Snapshot cancellation before collecting the worker clears it.
+     * Only the latest pending Play can use the released decoder. */
+    int cancelled = retiring;
+    if (!collect_worker()) return;
+    if (cancelled) {
+        if (state == PLAYBACK_LOADING) start_worker();
+        return;
+    }
+    /* Automatic advance requires an uncancelled natural end. */
+    state = bits & AUDIO_FINISHED ? PLAYBACK_FINISHED : PLAYBACK_ERROR;
+}
+
+/**
+ * @brief Cancel output and any waiting request without joining the worker.
+ */
+void mp3_stop(void) {
+    /* Repeated Stop or Skip requests share a single cancellation. The
+     * old clock is hidden immediately and the selection stays replayable. */
+    if (worker >= 0 && !retiring) {
+        retiring = 1;
+        sceKernelSetEventFlag(events, AUDIO_STOP);
+    }
+    state = PLAYBACK_IDLE;
+}
+
+/**
+ * @brief Cancel playback during application shutdown and bound the final wait.
+ */
+void mp3_shutdown(void) {
+    mp3_stop();
+    /* Only after leaving the input loop, allow 500 ms for a final block
+     * and the output drain (up to 250 ms). A stalled firmware call must
+     * never make START wait forever. Leave live resources to process exit
+     * on timeout rather than deleting an event a worker could still use. */
+    SceUInt timeout = 500000;
+    if (worker >= 0 && sceKernelWaitThreadEnd(worker, &timeout) >= 0) {
+        collect_worker();
+    }
+}
+
+/**
+ * @brief Replace the pending request, resolving relative paths on the UI.
+ * @param file Borrowed device or relative path. NULL fails the request.
  */
 void mp3_play(const char *file) {
     mp3_stop();
-    /* Each early return leaves an error visible. Check NULL before strlen
-     * and leave one byte in the destination for the terminating zero. */
+    /* Invalid requests also supersede the old track. Leave Error visible
+     * and reserve space for the trailing zero on every successful copy. */
     state = PLAYBACK_ERROR;
     if (!file || strlen(file) >= sizeof(path)) return;
-    /* A new PSP thread has no working directory. Resolve app-relative
-     * files on the UI thread before giving the worker its private path. */
-    /* A colon marks a device path such as ms0:/MUSIC/song.mp3. Otherwise
-     * the current directory must supply the prefix. */
+    /* The new thread has no working directory. A device path already
+     * includes its prefix, while a relative name needs the UI's cwd. */
     if (strchr(file, ':')) {
         strcpy(path, file);
     } else {
         if (!getcwd(path, sizeof(path))) return;
-        /* used counts bytes before the terminator. Budget one slash and a
-         * final zero. Reject an empty prefix before indexing used - 1. */
+        /* Budget one slash and the terminator. Check used before looking
+         * at the last character so an empty prefix cannot underflow. */
         size_t used = strlen(path);
         if (!used || used + 1 + strlen(file) >= sizeof(path)) return;
-        /* Append a separator only when missing. The postfix increment
-         * leaves used pointing to the first byte of the filename. */
         if (path[used - 1] != '/') path[used++] = '/';
         strcpy(path + used, file);
     }
-    /* Clear the previous worker's stop request only after the path is
-     * ready. */
-    stopping = 0;
-    /* 0x18 is the PSP scheduling priority. The following argument
-     * reserves a 32 KiB stack. The large codec buffers live outside it. */
-    worker = sceKernelCreateThread("psplayer_audio", audio_thread, 0x18, 32 * 1024, PSP_THREAD_ATTR_USER, NULL);
-    /* A negative ID cannot be started. Publish Loading before starting a
-     * valid thread because it may begin writing state immediately. */
-    if (worker < 0) return;
-    state = PLAYBACK_LOADING;
-    if (sceKernelStartThread(worker, 0, NULL) < 0) {
-        /* A failed start still owns a thread ID. Discard it so Stop will
-         * skip the join and the UI can report the failure. */
-        sceKernelDeleteThread(worker);
-        worker = -1;
-        state = PLAYBACK_ERROR;
+    /* While draining, mp3_update will launch the most recent path.
+     * Otherwise the decoder is available immediately. */
+    if (retiring) state = PLAYBACK_LOADING;
+    else start_worker();
+}
+
+/**
+ * @brief Change permission for the next block without losing decoder position.
+ */
+void mp3_toggle_pause(void) {
+    /* ClearEventFlag takes a mask of bits to KEEP. Preserve STOP and the
+     * result bits. Only reflect a change accepted by the kernel. */
+    if (state == PLAYBACK_PLAYING) {
+        if (sceKernelClearEventFlag(events, ~AUDIO_RUN) >= 0) state = PLAYBACK_PAUSED;
+    } else if (state == PLAYBACK_PAUSED) {
+        /* Setting RUN wakes the sleeping worker. Other states ignore pause. */
+        if (sceKernelSetEventFlag(events, AUDIO_RUN) >= 0) state = PLAYBACK_PLAYING;
     }
 }
 
 /**
- * @brief Flip the request only during playback. The worker checks it between
- *        audio blocks.
- */
-void mp3_toggle_pause(void) {
-    /* Pause is a separate request flag. Ignore toggles while opening, idle,
-     * finished or failed so a later track cannot inherit them. */
-    if (state == PLAYBACK_PLAYING) paused = !paused;
-}
-
-/**
- * @brief Read the worker state once before applying the UI pause request.
- * @return Playback snapshot with pause shown only for a playing worker.
+ * @brief Read the UI's current playback decision.
+ * @return Latest state after requests and the last mp3_update().
  */
 PlaybackState mp3_state(void) {
-    /* Keep one snapshot of state. A completion or error takes precedence
-     * over a pause request that has yet to be cleared. */
-    PlaybackState current = state;
-    return current == PLAYBACK_PLAYING && paused ? PLAYBACK_PAUSED : current;
+    /* A worker event cannot change the UI halfway through a frame. */
+    return state;
 }
 
 /**
- * @brief Read the time counter published by the worker.
- * @return Whole seconds submitted to audio output, including queued frames.
+ * @brief Sample the clock without waiting for a block or channel release.
+ * @return Whole seconds submitted for the visible request.
  */
 unsigned int mp3_seconds(void) {
-    /* This counter measures submitted audio. Buffered samples may still be
-     * waiting to reach the speakers. */
-    return seconds;
+    /* Old audio may still be draining after Stop or a replacement. Never
+     * attribute that worker's clock to a new selection or failed request. */
+    if (retiring || state == PLAYBACK_IDLE || state == PLAYBACK_LOADING || state == PLAYBACK_ERROR) return 0;
+    return atomic_load_explicit(&seconds, memory_order_relaxed);
 }
 
 /**
  * @brief Find the last path separator without allocating a second string.
- * @return Borrowed filename inside the saved path, subject to change on the
- *         next play request.
+ * @return Borrowed filename inside the saved path until the next request.
  */
 const char *mp3_name(void) {
-    /* strrchr finds the final slash. Advance past it only on a match. Both
-     * return paths point inside the same static array. */
+    /* Both paths point inside the UI's array. Skip only a real separator. */
     const char *slash = strrchr(path, '/');
     return slash ? slash + 1 : path;
 }

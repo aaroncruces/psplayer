@@ -4,6 +4,10 @@ Keep a playable build at each iteration. Pick the next change by what
 would most improve listening on a real PSP. Use the [checklist](../TODO.md)
 to keep track of deferred features. Adjust the order as we learn.
 
+The current priority is [bringing the playable MVP into line with the
+architecture](004-mvp-alignment.md). Finish the tracked work on existing
+behavior before expanding the player. The table describes the wider roadmap.
+
 | Priority | Result you can try |
 | --- | --- |
 | Phase 1 · Development tools | Complete on the current Nix machine and PSP-3000. See the [test log](001-development-tools/tasks.md) for limitations and deferred checks. |
@@ -14,8 +18,8 @@ to keep track of deferred features. Adjust the order as we learn.
 | Find and recognize music | Add All Songs, Albums and Artists, then cover art and a bounded cache. |
 | Personalize it | Refine the iPod-inspired interface, tabs and menus. Add editable controls, theme packages and preferences. |
 
-Measure memory, battery and responsiveness as features land. Introduce
-libGU, caching or worker threads where the current feature benefits.
+Measure memory, battery and responsiveness as features land. Follow
+the [architecture](architecture.md) for GPU rendering and thread ownership.
 Use the PSP-1000 budget throughout. Test in PPSSPP first and check for an
 existing PSPLink connection before requesting one for a hardware test.
 

@@ -3,7 +3,7 @@
  * @brief Control one native PSP MP3 decoder from the UI thread.
  *
  * The audio worker owns the file, codec handle and output channel. The UI
- * owns requests and reads status. See specs/playback-review.md for the
+ * owns requests and consumes completion events. See specs/playback-review.md for the
  * lifecycle and the conversion from PCM bytes to stereo frames.
  */
 #pragma once
@@ -16,41 +16,50 @@ typedef enum playback_state {
     PLAYBACK_IDLE,      /**< No active playback. A queue selection may still exist. */
     PLAYBACK_LOADING,   /**< Worker requested, no successful output yet. */
     PLAYBACK_PLAYING,   /**< At least one block has reached the output API. */
-    PLAYBACK_PAUSED,    /**< UI view of a playing worker with pause requested. */
+    PLAYBACK_PAUSED,    /**< The worker sleeps at its next block boundary. */
     PLAYBACK_FINISHED,  /**< Natural end after output. The queue may advance. */
     PLAYBACK_ERROR      /**< Setup, reading, decoding or output failed. */
 } PlaybackState;
 
 /**
- * @brief Stop the previous worker and request a new stream from the beginning.
+ * @brief Submit the latest selection and cancel any earlier request.
  * @param path Terminated device path or path relative to the UI working directory.
  *
- * Copies the resolved path before starting the worker. The caller retains
- * its input and can reuse it on return. A NULL or oversized path, failed
- * resolution or worker startup leaves PLAYBACK_ERROR. Poll mp3_state() for
- * later failures. Replacing a track can block while the old channel drains.
+ * The UI copies the path before returning. Only the newest replacement
+ * survives while output drains. Invalid paths or launch failures report
+ * PLAYBACK_ERROR. No UI playback command waits for a worker to finish.
  */
 void mp3_play(const char *path);
 
 /**
- * @brief Toggle pause for a playing stream, preserving decoder position.
+ * @brief Pause or resume the current stream. Ignore other states.
  *
- * Ignored during loading, after completion and when idle or in error.
- * The worker observes the flag between blocks. Queued audio can still drain.
+ * Already submitted audio can drain. Stop also wakes a paused worker.
  */
 void mp3_toggle_pause(void);
 
-/**
- * @brief Request shutdown, wait for the worker and return to idle.
- *
- * Safe with no worker. Resets elapsed time and pause, leaving the queue
- * available for replay. Call before disposing of application state.
- */
+/** @brief Cancel active and pending playback. Retain the queue for replay. */
 void mp3_stop(void);
 
 /**
- * @brief Read the worker state with the UI pause request applied.
- * @return Current playback state. A later read may observe a new block.
+ * @brief Apply worker events on the UI after input and before auto-advance.
+ *
+ * Call once each frame, including on Home and after Stop, so finished
+ * workers are collected and pending requests can start.
+ */
+void mp3_update(void);
+
+/**
+ * @brief Cancel playback and allow up to 500 ms for cleanup at process exit.
+ *
+ * Only call after the UI loop ends. On timeout a worker may still be
+ * inside firmware. Proceed to process exit without restarting playback.
+ */
+void mp3_shutdown(void);
+
+/**
+ * @brief Read the UI's playback state without querying the worker.
+ * @return Latest state after UI commands and the last mp3_update().
  */
 PlaybackState mp3_state(void);
 

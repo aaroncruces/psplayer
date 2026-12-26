@@ -1,461 +1,348 @@
 /**
  * @file
- * @brief Draw software UI frames directly into uncached PSP VRAM.
+ * @brief Submit the UI thread's 2D sprites to the PSP Graphics Engine (GE).
  *
- * Each 512 by 272 buffer uses 557056 bytes (0x88000). The next buffer
- * starts exactly that many bytes later. Only the first 480 columns show.
+ * The GE owns pixel writes. The CPU builds one list at a time and waits for
+ * completion before reusing its vertices or letting a loader replace pixels.
+ * Textures and commands live in RAM. Only the two color buffers use VRAM.
  */
 #include "framebuffer.h"
 
 #include <pspdisplay.h>
-#include <pspdebug.h>
+#include <pspgu.h>
+#include <pspkernel.h>
 
-/* These macros cast fixed VRAM addresses to pointers to 32-bit pixels.
- * Adding 0x88000 bytes skips one complete padded frame. */
-#define PSP_VRAM_FRAMEBUFFER_0 ((unsigned int *)0x44000000)
-#define PSP_VRAM_FRAMEBUFFER_1 ((unsigned int *)0x44088000)
+/* VRAM offsets count bytes. The second color buffer follows 272 padded
+ * rows of 32-bit pixels. The 2D renderer has no depth buffer. */
+#define FRAME_BYTES (PSP_FRAMEBUFFER_WIDTH * PSP_SCREEN_HEIGHT * 4)
 
-/* These pointers trade roles after vertical blank. Drawing writes through
- * the first while the LCD scans the second. */
-static unsigned int *drawFramebuffer = PSP_VRAM_FRAMEBUFFER_0;
-static unsigned int *displayFramebuffer = PSP_VRAM_FRAMEBUFFER_1;
+/* The longest call emits 68 glyphs, each with two 10-byte vertices.
+ * Reserve another 2 KiB for commands, alignment and the list terminator. */
+#define LIST_BYTES (32 * 1024)
+#define DRAW_RESERVE 4096
+static unsigned int commands[LIST_BYTES / sizeof(unsigned int)] __attribute__((aligned(64)));
+
+/* The SDK's debug font stores eight bytes per character, MSB on the left.
+ * Arrange all 256 characters in a 16 by 16 grid of 8 by 8 cells. */
+extern unsigned char msx[256 * 8];
+#define FONT_SIDE 128
+#define GLYPH_SIZE 8
+#define GLYPH_STEP 7
+static unsigned short font[FONT_SIDE * FONT_SIDE] __attribute__((aligned(64)));
+
+/* In 2D mode the GE reads texture coordinates first, then screen position.
+ * Each pair of opposite corners describes one axis-aligned sprite. */
+typedef struct sprite_vertex {
+	unsigned short u, v; /**< Source column and row in texels. */
+	short x, y, z;       /**< LCD coordinates in pixels. Depth stays zero. */
+} SpriteVertex;
+
+/* A solid rectangle needs only the position fields. */
+typedef struct position {
+	short x, y, z; /**< Screen corner in pixels and an unused depth. */
+} Position;
+
+/* Reuse the same page binding for consecutive elements, including labels.
+ * Page owners keep their addresses stable through the end of each frame. */
+static const TexturePage font_page = {font, FONT_SIDE, FONT_SIDE, TEXTURE_RGBA4444};
+static const TexturePage *bound_page;
 
 /**
- * @brief Get the back buffer through the uncached VRAM mapping.
- * @return Borrowed drawing address. Fetch it again after a swap because the
- *         old draw target becomes visible.
+ * @brief Expand the SDK font into a reusable transparent white texture once.
  */
-static unsigned int *framebuffer_pixels(void) {
-	/* This is a borrowed address. A swap changes which buffer it is safe to
-	 * write. */
-	return drawFramebuffer;
+static void prepare_font(void) {
+	/* Each byte value selects a cell. Division moves down a row of cells
+	 * and the remainder selects the column within that row. */
+	for (int code = 0; code < 256; ++code) {
+		int left = (code % 16) * GLYPH_SIZE;
+		int top = (code / 16) * GLYPH_SIZE;
+		/* One source bit decides whether a texel is opaque white or clear.
+		 * White allows the GE to tint the glyph with the label color. */
+		for (int y = 0; y < GLYPH_SIZE; ++y) {
+			unsigned char bits = msx[code * GLYPH_SIZE + y];
+			for (int x = 0; x < GLYPH_SIZE; ++x) {
+				font[(top + y) * FONT_SIDE + left + x] = (bits & (0x80 >> x)) ? 0xffff : 0;
+			}
+		}
+	}
+	/* Publish cached CPU writes before the first GPU texture fetch. */
+	sceKernelDcacheWritebackRange(font, sizeof(font));
 }
 
 /**
- * @brief Pack RGB bytes into the PSP display layout, with red in the low
- *        byte.
- * @param red Red intensity from 0 to 255.
- * @param green Green intensity from 0 to 255.
- * @param blue Blue intensity from 0 to 255.
- * @return Opaque 8888 pixel.
+ * @brief End the active list and wait until the GE has consumed its data.
+ */
+static void finish_list(void) {
+	/* Finish queues the ending commands. Sync makes reuse safe for the CPU. */
+	sceGuFinish();
+	sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
+}
+
+/**
+ * @brief Reserve space for a whole primitive group before libGU appends it.
+ */
+static void reserve_draw(void) {
+	/* sceGuCheckList reports bytes already used, including vertices.
+	 * An unusually busy frame can continue on the same back buffer after
+	 * the GE finishes this chunk. No display swap occurs here. */
+	if (sceGuCheckList() > LIST_BYTES - DRAW_RESERVE) {
+		finish_list();
+		framebuffer_begin_frame();
+	}
+}
+
+/**
+ * @brief Pack three color channels for the GU's 8888 format.
+ * @param red Low byte intensity.
+ * @param green Second byte intensity.
+ * @param blue Third byte intensity.
+ * @return Opaque color with alpha in the high byte.
  */
 unsigned int framebuffer_rgb(unsigned char red, unsigned char green, unsigned char blue) {
-	/* Set the high byte to 255 for opaque alpha. Each shift moves a color
-	 * into a different byte so OR can combine them without overlap. */
-	return 0xFF000000u | ((unsigned int)blue << 16) | ((unsigned int)green << 8) | (unsigned int)red;
+	/* Promote the bytes before shifting them into non-overlapping fields. */
+	return 0xff000000u | ((unsigned int)blue << 16) | ((unsigned int)green << 8) | red;
 }
 
 /**
- * @brief Clear every stored column, including the 32 hidden pixels on each
- *        row.
- * @param pixels Writable VRAM buffer with 512 by 272 pixel slots.
- * @param color Packed 8888 fill value.
+ * @brief Start a list on the current back buffer without allocating a frame.
  */
-static void framebuffer_clear_full_buffer(unsigned int *pixels, unsigned int color) {
-	/* Clear every stride pixel so a freshly displayed buffer has no junk edges. */
-	for (int y = 0; y < PSP_SCREEN_HEIGHT; y++) {
-		/* Pointer arithmetic counts 32-bit pixels here. Advance by the full
-		 * stored stride and include the hidden columns in the inner loop. */
-		unsigned int *row = pixels + (y * PSP_FRAMEBUFFER_WIDTH);
-		for (int x = 0; x < PSP_FRAMEBUFFER_WIDTH; x++) {
-			row[x] = color;
-		}
-	}
+void framebuffer_begin_frame(void) {
+	/* GU_DIRECT lets the GE start work while we build the rest of the list.
+	 * The first textured draw must bind its page even after a list restart. */
+	sceGuStart(GU_DIRECT, commands);
+	bound_page = NULL;
 }
 
 /**
- * @brief Set up the bitmap font and clear both 512-pixel-wide buffers before
- *        showing the first 480 columns on the LCD.
+ * @brief Configure 2D drawing and initialize both color buffers before use.
  */
 void framebuffer_init(void) {
-	/* Start from known draw/display buffers in VRAM. */
-	drawFramebuffer = PSP_VRAM_FRAMEBUFFER_0;
-	displayFramebuffer = PSP_VRAM_FRAMEBUFFER_1;
+	/* The CPU prepares the font only at startup. libGU uses byte offsets
+	 * relative to VRAM for drawing and display addresses. */
+	prepare_font();
+	sceGuInit();
+	framebuffer_begin_frame();
+	sceGuDrawBuffer(GU_PSM_8888, (void *)0, PSP_FRAMEBUFFER_WIDTH);
+	sceGuDispBuffer(PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT, (void *)FRAME_BYTES, PSP_FRAMEBUFFER_WIDTH);
 
-	/* Use the SDK's small bitmap font without changing display ownership. */
-	pspDebugScreenInitEx(drawFramebuffer, PSP_DISPLAY_PIXEL_FORMAT_8888, 0);
-	/* With the font background off, unpainted glyph pixels keep the theme
-	 * color already in the buffer. */
-	pspDebugScreenEnableBackColor(0);
+	/* Start with opaque black in both buffers. In 8888 mode the stencil
+	 * occupies the high byte. Ordinary 2D draws leave that byte alone. */
+	sceGuScissor(0, 0, PSP_FRAMEBUFFER_WIDTH, PSP_SCREEN_HEIGHT);
+	sceGuEnable(GU_SCISSOR_TEST);
+	/* A normal clear covers only 480 columns. A full-stride sprite also
+	 * initializes the 32 hidden columns used by raw buffer comparisons. */
+	sceGuEnable(GU_STENCIL_TEST);
+	sceGuStencilFunc(GU_ALWAYS, 255, 0xff);
+	sceGuStencilOp(GU_KEEP, GU_KEEP, GU_REPLACE);
+	/* Initialize the display target first, leaving offset zero ready to draw. */
+	for (int index = 1; index >= 0; --index) {
+		sceGuDrawBufferList(GU_PSM_8888, (void *)(index * FRAME_BYTES), PSP_FRAMEBUFFER_WIDTH);
+		framebuffer_fill_rect(0, 0, PSP_FRAMEBUFFER_WIDTH, PSP_SCREEN_HEIGHT, 0xff000000);
+	}
+	sceGuDisable(GU_STENCIL_TEST);
 
-	/* Clear both buffers before either one is shown or drawn into. */
-	framebuffer_clear_full_buffer(drawFramebuffer, framebuffer_rgb(0, 0, 0));
-	framebuffer_clear_full_buffer(displayFramebuffer, framebuffer_rgb(0, 0, 0));
+	/* Restrict subsequent drawing to the LCD. Nearest sampling keeps each
+	 * glyph and cover texel sharp. No sprite needs a depth comparison. */
+	sceGuScissor(0, 0, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT);
+	sceGuDisable(GU_DEPTH_TEST);
+	sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+	sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+	sceGuAlphaFunc(GU_GREATER, 0, 0xff);
+	sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+	finish_list();
 
-	/* Configure the LCD for the visible PSP resolution. */
-	sceDisplaySetMode(PSP_DISPLAY_MODE_LCD, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT);
-
-	/* Point the display at the front buffer while rendering uses the back buffer. */
-	sceDisplaySetFrameBuf(
-		displayFramebuffer,
-		PSP_FRAMEBUFFER_WIDTH,
-		PSP_DISPLAY_PIXEL_FORMAT_8888,
-		PSP_DISPLAY_SETBUF_IMMEDIATE
-	);
+	/* Queue later swaps for vertical blank to prevent mid-scan tearing. */
+	guSwapBuffersBehaviour(PSP_DISPLAY_SETBUF_NEXTFRAME);
+	sceGuDisplay(GU_TRUE);
 }
 
 /**
- * @brief Queue the draw buffer for display and wait for vertical blank before
- *        writing to the old display buffer.
+ * @brief Present a completed back buffer and wait until the old front is free.
  */
 void framebuffer_swap_buffers(void) {
-	/* A temporary pointer preserves the old display address during the
-	 * exchange. No image bytes need to move. */
-	unsigned int *nextDrawFramebuffer;
-
-	/* Queue the finished frame for the next vertical blank. */
-	sceDisplaySetFrameBuf(
-		drawFramebuffer,
-		PSP_FRAMEBUFFER_WIDTH,
-		PSP_DISPLAY_PIXEL_FORMAT_8888,
-		PSP_DISPLAY_SETBUF_NEXTFRAME
-	);
-
-	/* The LCD still reads the old buffer until the queued change takes effect. */
+	/* GE completion protects texture and list memory. Vertical blank protects
+	 * the LCD scanout. Both must finish before we draw the next frame. */
+	finish_list();
+	sceGuSwapBuffers();
 	sceDisplayWaitVblankStart();
-
-	/* Reuse the old display buffer as the next draw target. */
-	nextDrawFramebuffer = displayFramebuffer;
-	displayFramebuffer = drawFramebuffer;
-	drawFramebuffer = nextDrawFramebuffer;
 }
 
 /**
- * @brief Fill 480 visible columns per row, stepping over the 32 hidden
- *        columns.
- * @param color Packed 8888 fill value.
+ * @brief Release libGU after the final synchronized frame.
+ */
+void framebuffer_shutdown(void) {
+	/* No list remains open between frames, including an exit while idle. */
+	sceGuTerm();
+}
+
+/**
+ * @brief Clear the visible area with a GE color clear.
+ * @param color Packed 8888 background color.
  */
 void framebuffer_clear(unsigned int color) {
-	/* Borrow the current draw target once for the entire fill. */
-	unsigned int *pixels = framebuffer_pixels();
-
-	/* Fill only the visible columns on each 512-wide framebuffer row. */
-	for (int y = 0; y < PSP_SCREEN_HEIGHT; y++) {
-		/* y counts visible rows. Start each at its padded offset but end
-		 * the x loop after the last visible pixel. */
-		unsigned int *row = pixels + (y * PSP_FRAMEBUFFER_WIDTH);
-		for (int x = 0; x < PSP_SCREEN_WIDTH; x++) {
-			row[x] = color;
-		}
-	}
+	/* Restrict writes to color channels. Stencil remains opaque. */
+	reserve_draw();
+	sceGuClearColor(color);
+	sceGuClear(GU_COLOR_BUFFER_BIT | GU_FAST_CLEAR_BIT);
 }
 
 /**
- * @brief Clip a solid rectangle to the visible area before writing rows.
- * @param x Left edge in screen pixels.
- * @param y Top edge in screen pixels.
- * @param width Width in pixels before clipping.
- * @param height Height in pixels before clipping.
- * @param color Packed 8888 fill value.
+ * @brief Draw an untextured sprite clipped by the GE scissor.
+ * @param x Left screen edge in pixels.
+ * @param y Top screen edge in pixels.
+ * @param width Horizontal extent in pixels.
+ * @param height Vertical extent in pixels.
+ * @param color Packed 8888 fill color.
  */
 void framebuffer_fill_rect(int x, int y, int width, int height, unsigned int color) {
-	/* All rectangle coordinates are relative to this frame's draw target. */
-	unsigned int *pixels = framebuffer_pixels();
-
-	/* Empty rectangles do not change the framebuffer. */
+	/* Skip empty bars, especially progress and volume at zero. */
 	if (width <= 0 || height <= 0) {
 		return;
 	}
 
-	/* The first pixel is (x0, y0). The loops stop before x1 and y1. For a
-	 * width of 10 at x = 5, only columns 5 through 14 get written. */
-	int x0 = x;
-	int y0 = y;
-	int x1 = x + width;
-	int y1 = y + height;
+	/* Store two corners inside the list. The GE reads them after this
+	 * function returns, so stack storage would have the wrong lifetime. */
+	reserve_draw();
+	Position *vertices = sceGuGetMemory(2 * sizeof(Position));
+	vertices[0] = (Position){x, y, 0};
+	vertices[1] = (Position){x + width, y + height, 0};
 
-	/* Clamp starts at zero and ends at the screen limits. Each axis can
-	 * cross an edge independently, so all four checks must run. */
-	if (x0 < 0) {
-		x0 = 0;
-	}
-	if (y0 < 0) {
-		y0 = 0;
-	}
-	/* The right and bottom limits are exclusive, so they can equal the
-	 * screen dimensions without writing a pixel past either edge. */
-	if (x1 > PSP_SCREEN_WIDTH) {
-		x1 = PSP_SCREEN_WIDTH;
-	}
-	if (y1 > PSP_SCREEN_HEIGHT) {
-		y1 = PSP_SCREEN_HEIGHT;
-	}
+	/* Solid colors use neither a texture nor texture opacity. */
+	bound_page = NULL;
+	sceGuDisable(GU_TEXTURE_2D);
+	sceGuDisable(GU_BLEND);
+	sceGuDisable(GU_ALPHA_TEST);
+	sceGuColor(color);
+	sceGuDrawArray(GU_SPRITES, GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, NULL, vertices);
+}
 
-	/* If clipping removed the rectangle, there is nothing to draw. */
-	if (x0 >= x1 || y0 >= y1) {
+/**
+ * @brief Bind a page once for adjacent elements and select its opacity rules.
+ * @param page Loaded page whose record and pixels survive the current list.
+ */
+static void bind_page(const TexturePage *page) {
+	/* A new source rectangle on the same page needs only new vertices. */
+	if (bound_page == page) {
 		return;
 	}
 
-	/* Compute one padded row address per draw_y. Only the columns in the
-	 * clipped interval change, leaving other pixels in this row intact. */
-	for (int draw_y = y0; draw_y < y1; draw_y++) {
-		unsigned int *row = pixels + (draw_y * PSP_FRAMEBUFFER_WIDTH);
-		for (int draw_x = x0; draw_x < x1; draw_x++) {
-			row[draw_x] = color;
+	/* Nearest sampling and clamping were set at startup. Each page supplies
+	 * its own hardware format and full dimensions, including padding. */
+	bound_page = page;
+	int format = page->format == TEXTURE_RGB565 ? GU_PSM_5650 : GU_PSM_4444;
+	sceGuEnable(GU_TEXTURE_2D);
+	sceGuTexMode(format, 0, 0, GU_FALSE);
+	sceGuTexImage(0, page->stride, page->height, page->stride, page->pixels);
+
+	/* Reset both opacity modes so a previous page cannot affect this one. */
+	sceGuDisable(GU_BLEND);
+	sceGuDisable(GU_ALPHA_TEST);
+	if (page == &font_page) {
+		/* Discard blank texels and tint white strokes with the line color. */
+		sceGuEnable(GU_ALPHA_TEST);
+		sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+	} else {
+		/* Use the image colors directly. Only RGBA elements need blending. */
+		sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
+		if (page->format == TEXTURE_RGBA4444) {
+			sceGuEnable(GU_BLEND);
 		}
 	}
 }
 
 /**
- * @brief Replicate the high bits of a 5-bit channel into the low positions.
- * @param value Extracted channel in the range 0 to 31.
- * @return An 8-bit intensity, mapping 31 to 255.
+ * @brief Write two opposing corners for a natural-size textured sprite.
+ * @param pair Space for two vertices inside the active command list.
+ * @param x Left LCD coordinate in pixels.
+ * @param y Top LCD coordinate in pixels.
+ * @param region Source rectangle on the currently bound texture page.
  */
-static unsigned char expand5To8(unsigned int value) {
-	/* Repeating the high three bits maps five-bit white (31) to 255. */
-	return (unsigned char)((value << 3) | (value >> 2));
+static void write_sprite(SpriteVertex *pair, int x, int y, const TextureRegion *region) {
+	/* The exclusive bottom-right edge advances by the same distance in
+	 * texture and screen space, so the GPU never scales the selected area. */
+	pair[0] = (SpriteVertex){region->u, region->v, x, y, 0};
+	pair[1] = (SpriteVertex){region->u + region->width, region->v + region->height,
+	                         x + region->width, y + region->height, 0};
 }
 
 /**
- * @brief Replicate the high bits of a 4-bit channel into the low positions.
- * @param value Extracted channel in the range 0 to 15.
- * @return An 8-bit intensity, mapping 15 to 255.
+ * @brief Draw a region from a standalone texture or shared atlas.
+ * @param x Left LCD coordinate in pixels.
+ * @param y Top LCD coordinate in pixels.
+ * @param region Borrowed source rectangle, or NULL for a missing asset.
  */
-static unsigned char expand4To8(unsigned int value) {
-	/* Copy the nibble into both halves of the byte. For example, 0xA
-	 * becomes 0xAA. */
-	return (unsigned char)((value << 4) | value);
-}
-
-/**
- * @brief Replicate the high bits of a 6-bit channel into the low positions.
- * @param value Extracted channel in the range 0 to 63.
- * @return An 8-bit intensity, mapping 63 to 255.
- */
-static unsigned char expand6To8(unsigned int value) {
-	/* Two high bits fill the gap left by shifting the six-bit green value. */
-	return (unsigned char)((value << 2) | (value >> 4));
-}
-
-/**
- * @brief Weight one source channel by opacity and the underlying pixel by the
- *        remaining fraction.
- * @param source Overlay intensity from 0 to 255.
- * @param dest Existing intensity from 0 to 255.
- * @param alpha Opacity from 0 for transparent to 255 for opaque.
- * @return Blended intensity rounded down to a whole byte.
- */
-static unsigned char blendChannel(unsigned char source, unsigned char dest, unsigned char alpha) {
-	/* The weights sum to 255. Divide only after adding both contributions
-	 * so intermediate fractions survive until the final rounding down. */
-	return (unsigned char)(((int)source * alpha + (int)dest * (255 - alpha)) / 255);
-}
-
-/**
- * @brief Expand red from the low five bits, green from the next six and blue
- *        from the high five.
- * @param x Left edge in screen pixels.
- * @param y Top edge in screen pixels.
- * @param width Width in pixels before clipping.
- * @param height Height in pixels before clipping.
- * @param source_stride Stored pixels per source row, including any padding.
- * @param source_pixels Borrowed RGB565 bytes for the duration of this call.
- *                      NULL skips drawing.
- */
-void framebuffer_blit_rgb565(
-	int x,
-	int y,
-	int width,
-	int height,
-	int source_stride,
-	const unsigned char *source_pixels
-) {
-	/* Destination arithmetic counts 32-bit pixels. Source offsets below
-	 * count individual bytes of the packed 16-bit image. */
-	unsigned int *pixels = framebuffer_pixels();
-
-	/* Reject invalid source data or empty copy regions. */
-	if (source_pixels == 0 || width <= 0 || height <= 0 || source_stride <= 0) {
+void framebuffer_draw_region(int x, int y, const TextureRegion *region) {
+	/* Missing layers submit no commands. Check each pointer before use. */
+	if (!region || !region->page || !region->page->pixels) {
+		return;
+	}
+	/* Unsigned 16-bit coordinates promote to int for these sums. Reject an
+	 * invalid crop before it can sample a neighboring row or overflow the
+	 * list reservation, which assumes a page at most 512 texels wide. */
+	const TexturePage *page = region->page;
+	if (!region->width || !region->height || page->stride > 512 || page->height > 512 ||
+	    region->u + region->width > page->stride || region->v + region->height > page->height) {
 		return;
 	}
 
-	/* x0 and y0 are screen coordinates. The source offsets count pixels
-	 * skipped at the left and top. */
-	int x0 = x;
-	int y0 = y;
-	int source_x0 = 0;
-	int source_y0 = 0;
-	/* Track the visible span separately from the padded row length. */
-	int copy_width = width;
-	int copy_height = height;
-
-	/* A negative start moves the source origin forward by the hidden amount
-	 * and reduces the width or height by that same amount. */
-	if (x0 < 0) {
-		source_x0 = -x0;
-		copy_width += x0;
-		x0 = 0;
+	/* Use short strips for texture locality. A small icon needs one pair.
+	 * Round up to include a partial strip on the right of a wide region. */
+	reserve_draw();
+	bind_page(page);
+	const int strip = 32;
+	int count = 2 * ((region->width + strip - 1) / strip);
+	SpriteVertex *vertices = sceGuGetMemory(count * sizeof(SpriteVertex));
+	for (int i = 0; i < count; i += 2) {
+		/* Advance the source and destination together. Work on a copy so
+		 * a shared region can be drawn again at another screen position. */
+		int offset = (i / 2) * strip;
+		int remaining = region->width - offset;
+		TextureRegion slice = *region;
+		slice.u += offset;
+		slice.width = remaining < strip ? remaining : strip;
+		write_sprite(&vertices[i], x + offset, y, &slice);
 	}
-	/* Removing top rows changes the starting row without changing the
-	 * distance between subsequent rows. */
-	if (y0 < 0) {
-		source_y0 = -y0;
-		copy_height += y0;
-		y0 = 0;
-	}
-
-	/* Clip copies that extend beyond the visible screen. */
-	if (x0 + copy_width > PSP_SCREEN_WIDTH) {
-		copy_width = PSP_SCREEN_WIDTH - x0;
-	}
-	if (y0 + copy_height > PSP_SCREEN_HEIGHT) {
-		copy_height = PSP_SCREEN_HEIGHT - y0;
-	}
-
-	/* Stop when clipping leaves no pixels to copy. */
-	if (copy_width <= 0 || copy_height <= 0) {
-		return;
-	}
-
-	/* Each row uses its own source and destination stride. The inner column
-	 * loop expands one two-byte source pixel into one 32-bit destination
-	 * pixel. */
-	for (int row = 0; row < copy_height; row++) {
-		unsigned int *dest = pixels + ((y0 + row) * PSP_FRAMEBUFFER_WIDTH + x0);
-		const unsigned char *src = source_pixels + (((source_y0 + row) * source_stride + source_x0) * 2);
-
-		for (int column = 0; column < copy_width; column++) {
-			/* Decode one little-endian RGB565 source pixel. */
-			unsigned int packed = (unsigned int)src[column * 2] | ((unsigned int)src[column * 2 + 1] << 8);
-			/* Mask off 5, 6 and 5 bits starting at bit positions 0, 5 and
-			 * 11 respectively. Expansion restores full intensity at each
-			 * maximum. */
-			unsigned char red = expand5To8(packed & 0x1Fu);
-			unsigned char green = expand6To8((packed >> 5) & 0x3Fu);
-			unsigned char blue = expand5To8((packed >> 11) & 0x1Fu);
-
-			/* Store the expanded color in the app's 8888 framebuffer. */
-			dest[column] = framebuffer_rgb(red, green, blue);
-		}
-	}
+	/* All strips share their page and can be submitted in a single call. */
+	sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, count, NULL, vertices);
 }
 
 /**
- * @brief Blend four-bit components over the back buffer. The high nibble
- *        gives opacity and the low nibble gives red.
- * @param x Left edge in screen pixels.
- * @param y Top edge in screen pixels.
- * @param width Width in pixels before clipping.
- * @param height Height in pixels before clipping.
- * @param source_stride Stored pixels per source row, including any padding.
- * @param source_pixels Borrowed RGBA4444 bytes for the duration of this call.
- *                      NULL skips drawing.
- */
-void framebuffer_blit_rgba4444_alpha(
-	int x,
-	int y,
-	int width,
-	int height,
-	int source_stride,
-	const unsigned char *source_pixels
-) {
-	/* The back buffer supplies both the background color and the
-	 * destination for the blended pixel. */
-	unsigned int *pixels = framebuffer_pixels();
-
-	/* Reject invalid source data or empty copy regions. */
-	if (source_pixels == 0 || width <= 0 || height <= 0 || source_stride <= 0) {
-		return;
-	}
-
-	/* Keep screen origin, source offset and remaining width and height
-	 * separate so clipping does not shift the panel's contents. */
-	int x0 = x;
-	int y0 = y;
-	int source_x0 = 0;
-	int source_y0 = 0;
-	/* Only these dimensions shrink when the panel crosses the far edges. */
-	int copy_width = width;
-	int copy_height = height;
-
-	/* For negative positions, skip the hidden columns or rows in the
-	 * source. The destination then begins at the corresponding screen edge. */
-	if (x0 < 0) {
-		source_x0 = -x0;
-		copy_width += x0;
-		x0 = 0;
-	}
-	/* A panel above the screen starts partway through its source image. */
-	if (y0 < 0) {
-		source_y0 = -y0;
-		copy_height += y0;
-		y0 = 0;
-	}
-
-	/* Clip copies that extend beyond the visible screen. */
-	if (x0 + copy_width > PSP_SCREEN_WIDTH) {
-		copy_width = PSP_SCREEN_WIDTH - x0;
-	}
-	if (y0 + copy_height > PSP_SCREEN_HEIGHT) {
-		copy_height = PSP_SCREEN_HEIGHT - y0;
-	}
-
-	/* Stop when clipping leaves no pixels to copy. */
-	if (copy_width <= 0 || copy_height <= 0) {
-		return;
-	}
-
-	/* The row loop skips padding in each image. The column loop visits only
-	 * the visible span and blends against the matching destination pixel. */
-	for (int row = 0; row < copy_height; row++) {
-		unsigned int *dest = pixels + ((y0 + row) * PSP_FRAMEBUFFER_WIDTH + x0);
-		const unsigned char *src = source_pixels + (((source_y0 + row) * source_stride + source_x0) * 2);
-
-		for (int column = 0; column < copy_width; column++) {
-			/* Decode one little-endian RGBA4444 source pixel. */
-			unsigned int packed = (unsigned int)src[column * 2] | ((unsigned int)src[column * 2 + 1] << 8);
-			/* Successive four-bit fields hold red, green, blue and opacity.
-			 * Expand all four to the range used for blending. */
-			unsigned char red = expand4To8(packed & 0x0Fu);
-			unsigned char green = expand4To8((packed >> 4) & 0x0Fu);
-			unsigned char blue = expand4To8((packed >> 8) & 0x0Fu);
-			unsigned char alpha = expand4To8((packed >> 12) & 0x0Fu);
-
-			/* A transparent source leaves the existing pixel untouched.
-			 * Continue goes straight to the next column. */
-			if (alpha == 0) {
-				continue;
-			}
-
-			/* At full opacity replace the pixel directly. The remaining
-			 * path is only for partial opacity. */
-			if (alpha == 255) {
-				dest[column] = framebuffer_rgb(red, green, blue);
-				continue;
-			}
-
-			/* Save the existing pixel before overwriting it. Extract its
-			 * three color bytes to mix with the overlay using the same
-			 * alpha for each. */
-			unsigned int destPixel = dest[column];
-			unsigned char destRed = (unsigned char)(destPixel & 0xFFu);
-			unsigned char destGreen = (unsigned char)((destPixel >> 8) & 0xFFu);
-			unsigned char destBlue = (unsigned char)((destPixel >> 16) & 0xFFu);
-
-			dest[column] = framebuffer_rgb(
-				blendChannel(red, destRed, alpha),
-				blendChannel(green, destGreen, alpha),
-				blendChannel(blue, destBlue, alpha)
-			);
-		}
-	}
-}
-
-/**
- * @brief Draw one line of bitmap text into the active draw buffer, stopping
- *        at the right edge.
- * @param x Nonnegative left coordinate in pixels.
- * @param y Top coordinate in pixels with space for the glyph height.
- * @param text Borrowed, zero-terminated byte string.
- * @param color Packed 8888 foreground value.
+ * @brief Draw a line of tinted glyphs with one sprite batch.
+ * @param x Nonnegative starting column on the LCD.
+ * @param y Top row of the glyphs.
+ * @param text Borrowed zero-terminated string of SDK character codes.
+ * @param color Packed 8888 foreground color.
  */
 void framebuffer_text(int x, int y, const char *text, unsigned int color) {
-	/* A swap changes which VRAM address is safe to draw into. Retarget
-	 * the SDK font before emitting the first glyph of each line. */
-	pspDebugScreenSetBase((u32 *)drawFramebuffer);
-	/* Both the string terminator and the right edge stop the loop. Each
-	 * glyph needs eight columns but the next starts seven pixels later. */
-	for (; *text && x + 8 <= PSP_SCREEN_WIDTH; x += 7, ++text) {
-		pspDebugScreenPutChar(x, y, color, (unsigned char)*text);
+	/* Count complete glyphs only. Each is eight pixels wide but advances
+	 * seven pixels. Limiting the scan also bounds vertex storage. */
+	int length = 0;
+	while (text[length] && x + length * GLYPH_STEP + GLYPH_SIZE <= PSP_SCREEN_WIDTH) {
+		++length;
 	}
+	/* Empty or fully clipped lines need no list memory. */
+	if (!length) {
+		return;
+	}
+
+	reserve_draw();
+	/* Adjacent labels can keep using the same font page. */
+	bind_page(&font_page);
+
+	/* Convert bytes to unsigned indices so high codes stay in the atlas.
+	 * Advance screen x for each character while keeping y on one line. */
+	SpriteVertex *vertices = sceGuGetMemory(2 * length * sizeof(SpriteVertex));
+	for (int i = 0; i < length; ++i) {
+		unsigned char code = text[i];
+		int u = (code % 16) * GLYPH_SIZE;
+		int v = (code / 16) * GLYPH_SIZE;
+		/* Each character is a region on the same page. Keep all pairs
+		 * together so drawing a line takes a single GE draw command. */
+		TextureRegion glyph = {&font_page, u, v, GLYPH_SIZE, GLYPH_SIZE};
+		write_sprite(&vertices[2 * i], x, y, &glyph);
+		x += GLYPH_STEP;
+	}
+	/* GU_TRANSFORM_2D takes screen pixels directly, without a 3D matrix. */
+	sceGuColor(color);
+	sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2 * length, NULL, vertices);
 }

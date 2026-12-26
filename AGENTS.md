@@ -32,12 +32,25 @@ PSP development. Before each hardware session, check the host with
 `lsusb -d 054c:01c9` (Sony PSP Type B) and check for a running USB bridge.
 If the device is present, proceed with the requested test without asking
 again about the connection. Verify the PSPLink prompt before sending commands.
+The user authorizes PSPLink resets whenever needed for development. A
+reset unloads other PSPLink modules too. Check for a fresh prompt and confirm
+the previous module unloaded before starting the next test.
 Ask the user to connect USB and start PSPLink only if needed. Keep sessions
 short and stop only this checkout's host processes when done. Tell the user
 when it is safe to disconnect or power off. Ask before changing /etc/nixos.
 
+For PSP listening tests, use the [volume build](specs/003-device-status.md)
+with the read-only system volume reader and physical buttons. The USB input
+build omits the meter. Keep PSPLink diagnostics and screenshots out of the
+listening run from launch until Finished, including on Ready. Use a separate
+run for [screen captures](specs/003-playback-tests.md#decoder-retest-on-psp-3000).
+
 Keep VS Code extensions project-local using `scripts/project-code.sh`.
 Defer setup and verification on the second laptop until the user returns to it.
+
+Use [the architecture](specs/architecture.md) to guide implementation.
+During [MVP alignment](specs/004-mvp-alignment.md), preserve observable
+behavior, track verification there and keep new features in the backlog.
 
 Prioritize a working MP3 player and refine it through small, testable changes.
 Use the [roadmap](specs/roadmap.md) for priorities and the [C conventions](specs/conventions.md)

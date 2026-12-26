@@ -50,7 +50,7 @@ int now_playing_poll(unsigned int buttons) {
     if (next.headphones == device.headphones && next.hold == device.hold &&
         next.volume == device.volume) return 0;
 
-    /* Keep a copy for both draws, independent of the next hardware poll. */
+    /* Keep this reading for every draw until the next hardware change. */
     device = next;
     return 1;
 }
@@ -59,15 +59,18 @@ int now_playing_poll(unsigned int buttons) {
  * @brief Handle one action in priority order. Back and shoulder presses take
  *        precedence over playback commands.
  * @param pressed Bitmask of newly pressed PSP buttons for one UI update.
+ * @return 1 for a new screen or track, 0 when playback status alone suffices.
  */
-void now_playing_update(unsigned int pressed) {
+int now_playing_update(unsigned int pressed) {
     /* The first matching action wins if two buttons rise together.
      * The main loop returns after this call so Square cannot also pause. */
     if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) {
         /* Restore the browser's previous rows or load the initial list when
          * the app started directly in the demo. */
         file_browser_resume();
-        setActiveScreen(FILE_BROWSER);
+        app_state.active_screen = FILE_BROWSER;
+        /* The browser replaces the whole screen, even with no rows. */
+        return 1;
     } else if (pressed & PSP_CTRL_SQUARE) {
         /* Stop releases playback but keeps the selection for another Cross. */
         mp3_stop();
@@ -80,30 +83,38 @@ void now_playing_update(unsigned int pressed) {
         else if (state != PLAYBACK_LOADING) folder_queue_play();
     } else if (pressed & PSP_CTRL_LEFT) {
         /* A signed step of -1 or +1 lets the queue enforce both boundaries. */
-        folder_queue_skip(-1);
+        return folder_queue_skip(-1);
     } else if (pressed & PSP_CTRL_RIGHT) {
-        folder_queue_skip(1);
+        /* A rejected skip at the end leaves the display unchanged. */
+        return folder_queue_skip(1);
     }
+    /* Main compares playback after input. A pause, stop or replay can
+     * change the status without changing the selected song. */
+    return 0;
 }
+
+/* LCD coordinates shared by the cover, its frame and the fallback. */
+#define COVER_X 19
+#define COVER_Y 47
 
 /**
  * @brief Draw the border, shadow and either the thumbnail or a placeholder.
  * @param track Borrowed record valid throughout this draw call.
  *
- * The thumbnail is tightly packed. Its stride is COVER_SIZE pixels even
- * though the destination framebuffer uses 512 pixels per row.
+ * The thumbnail occupies the top left of its padded GPU texture.
+ * Screen width, texture stride and framebuffer stride are independent.
  */
 static void draw_cover(const TrackInfo *track) {
     /* Paint the larger shadow first, then a narrower border behind the
      * square image. All dimensions here are screen pixels. */
-    framebuffer_fill_rect(18, 47, COVER_SIZE + 4, COVER_SIZE + 4, 0xffd7d2cc);
-    framebuffer_fill_rect(18, 46, COVER_SIZE + 2, COVER_SIZE + 2, 0xff908377);
-    /* The thumbnail rows are tightly packed, so width, height and stride
-     * all equal COVER_SIZE. A missing pointer selects a text placeholder. */
+    framebuffer_fill_rect(COVER_X - 1, COVER_Y, COVER_SIZE + 4, COVER_SIZE + 4, 0xffd7d2cc);
+    framebuffer_fill_rect(COVER_X - 1, COVER_Y - 1, COVER_SIZE + 2, COVER_SIZE + 2, 0xff908377);
+    /* Sample only the visible square, skipping the rest of each row.
+     * A missing pointer selects a text placeholder. */
     if (track->cover) {
-        framebuffer_blit_rgb565(19, 47, COVER_SIZE, COVER_SIZE, COVER_SIZE, track->cover);
+        framebuffer_draw_region(COVER_X, COVER_Y, track->cover);
     } else {
-        framebuffer_fill_rect(19, 47, COVER_SIZE, COVER_SIZE, 0xffe8e4df);
+        framebuffer_fill_rect(COVER_X, COVER_Y, COVER_SIZE, COVER_SIZE, 0xffe8e4df);
         framebuffer_text(77, 127, "PSPlayer", GRAY);
     }
 }
@@ -167,10 +178,10 @@ static void draw_device_status(void) {
  *        presentation to the main loop.
  */
 void now_playing_render(void) {
-    /* Borrow one display record and read one state for this frame. The
-     * record holds metadata while the worker supplies live progress. */
-    const TrackInfo *track = track_info_get();
-    PlaybackState state = mp3_state();
+    /* Borrow the selected record and the playback sample that triggered
+     * this frame. The audio thread can continue while we draw. */
+    const TrackInfo *track = &app_state.track;
+    PlaybackState state = app_state.playback;
     /* Indexed by PlaybackState. Keep the order in sync with mp3_player.h
      * and the browser's status strip if a new state is added. */
     const char *states[] = {"Ready", "Loading", "Playing", "Paused", "Finished", "Cannot play"};
@@ -189,7 +200,7 @@ void now_playing_render(void) {
     framebuffer_text(201, 11, "Now Playing", INK);
     /* Align the end of the queue label at x = 465 by subtracting its full
      * width, seven pixels per byte. */
-    snprintf(text, sizeof(text), "%d of %d", folder_queue_position(), folder_queue_count());
+    snprintf(text, sizeof(text), "%d of %d", app_state.queue.position, app_state.queue.count);
     framebuffer_text(465 - 7 * (int)strlen(text), 11, text, INK);
 
     draw_cover(track);
@@ -217,7 +228,7 @@ void now_playing_render(void) {
     /* Subtract half the text width to center the action at x = 333. */
     framebuffer_text(333 - 7 * (int)strlen(action) / 2, 170, action, WHITE);
     draw_device_status();
-    draw_progress(track->duration, mp3_seconds());
+    draw_progress(track->duration, app_state.elapsed);
     framebuffer_fill_rect(0, 250, 480, 22, 0xfff3f0ed);
     framebuffer_text(18, 257, "O  Files", GRAY);
     framebuffer_text(198, 257, "Square  Stop", GRAY);

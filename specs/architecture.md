@@ -3,10 +3,11 @@
 ## Selective redesign
 
 Preserve the Docker build, editor integration, PPSSPP reload workflow,
-PSPLink hardware loop, and useful native C helpers. Keep the graphical
-prototype runnable as a reference while replacing its screens, input
-handling, and theme layout incrementally. Use the prototype's CPU framebuffer
-renderer as a performance reference during the transition to `libGU`.
+PSPLink hardware loop, and useful native C helpers. Use revision `8ae3a3d` as
+the CPU renderer reference for
+behavior and measurements. Keep one active rendering path in the player.
+Use the [MVP alignment tracker](004-mvp-alignment.md) to distinguish
+current implementation, measured results and remaining design goals.
 
 The [prototype review](prototype-review.md) records the dependency checks,
 build results, and removal candidates. See the [project checklist](../TODO.md)
@@ -50,6 +51,33 @@ use dedicated hardware. Verify the benefit on the device by measuring CPU
 time, memory, responsiveness, and battery use. Keep the PSP-1000 baseline
 in mind when deciding whether to use a model-specific capability.
 
+## Application state
+
+Keep one [global AppState](functions/startup.md#shared-application-state)
+for values that multiple UI modules use. Give each field an explicit writer.
+On the main thread, read fields directly and pass a pointer when a function
+needs to fill a record. Avoid copying application state between screens.
+
+| Value | Who writes it | Who uses it |
+| --- | --- | --- |
+| `app_state.active_screen` | Main and the active screen's input handler | Input routing and rendering |
+| `app_state.queue.position` and `.count` | Folder queue | Main, Files and Now Playing |
+| `app_state.track` | Queue sets fallback labels. Main applies accepted file results. | Now Playing |
+| `app_state.playback` and `.elapsed` | Main after input and automatic advance | Main compares the last sample. All screens read status. Files and Now Playing read the clock. |
+
+Keep the browser cursor independent of the selected song. The browser and
+queue share a published folder until the browser leaves it. The worker
+can overwrite only the unselected buffer. Cover pixels, theme pages,
+decoder handles and audio buffers stay with their owners. The cover field
+borrows one texture region. The main loop samples the audio API and uses the same
+status and elapsed second for change detection and drawing. These fields
+describe the last UI sample. The audio worker owns live progress.
+
+Global storage gives no synchronization guarantee. Only the main thread
+accesses this record. When adding workers, use bounded handoffs across
+thread boundaries and let the main thread apply results in place. Avoid a
+second copy of the whole state or a message per UI field.
+
 ## Threading
 
 Start with three application roles and retain the existing exit callback
@@ -60,11 +88,34 @@ gives smaller numbers higher priority.
 | Thread | Priority | Work and waiting behavior |
 | --- | --- | --- |
 | Exit callback | 17 (existing) | Sleep until a system callback arrives. Coordinate shutdown with the main thread. |
-| Audio | 18 | Refill the MP3 stream, decode, and submit audio. Wait for output capacity or a playback command. |
+| Audio | 24 in the current build | Refill the MP3 stream, decode, and submit audio. Wait for output capacity or a playback command. |
 | Main | 32 | Process controls and playback events, update the UI, and submit GPU commands. Wait between updates. |
 | Worker | 48 | Process short batches of directory, metadata, and cover art requests. Sleep when the queue is empty. |
 
-Pass commands and results through bounded queues. Keep the audio path
+The [playback handoff](playback-review.md#starting-a-track) has one
+active track and one replaceable request. While the old channel drains,
+the UI keeps the latest path. The kernel copies the path onto the next
+worker's stack at startup. Pause removes permission to continue. Resume
+restores it and Stop wakes a paused worker. The worker signals completion
+after cleanup and publishes elapsed seconds through one atomic integer.
+
+The UI checks the event once per frame while a worker exists. It collects
+the old thread before starting a replacement. No interactive command waits
+for a thread to exit. Only shutdown waits, for up to 500 ms. A firmware
+stall can delay a replacement until the old worker exits.
+
+The [file worker](005-file-worker.md) accepts one waiting scan and one
+waiting track behind a single active job. The worker builds the playable
+order during enumeration and sorts up to 128 rows. Main can retain that
+order with one pointer. Neither worker writes application state.
+
+Main releases the previous thumbnail after the synchronized GE frame.
+The worker can then reuse the existing RGB565 page. While work is pending,
+the new selection has filename labels and no borrowed artwork. Newer
+requests invalidate old results before publication. Cancellation takes
+effect between directory reads or after a running decoder call returns.
+
+Pass future work and results through bounded queues. Keep the audio path
 independent of the worker and avoid holding shared locks during file reads
 or image decoding. Cancel stale artwork requests when the selection changes.
 
@@ -74,13 +125,21 @@ sizes on hardware. Add a thread only if a measured delay warrants it.
 
 ## Audio playback
 
-Use a small C decoder interface for opening a track, reading decoded samples,
-seeking, and closing the track. Implement only MP3 in the first release.
-Future WAV and FLAC decoders can use the same interface.
+The [decoder interface](../src/audio/decoder.h) opens one track, lends
+interleaved stereo samples to the audio worker and closes the stream.
+The current implementation supports MP3. Add seeking when the controls
+need it. Future WAV and FLAC decoders can use the same interface.
 
 1. Stream the selected file into a bounded input buffer.
 2. Use the PSP's native `sceMp3` API to decode MP3 data into PCM samples.
-3. Feed those samples to native PSP audio output using reusable buffers.
+3. Pass the returned pointer and stereo frame count directly to
+   [native audio output](../src/audio/audio_output.h). Drain the channel
+   before closing the decoder.
+
+The [worker](playback-review.md#audio_thread) owns the lifetime of both
+modules. Only that worker calls the decoder. The UI requests playback
+through `mp3_play` and never touches the codec handle or borrowed samples.
+Firmware initialization failure follows the existing playback error path.
 
 The player owns playback state, position, and track order across all tabs.
 Keep MP3 handles and stream refill logic inside the decoder. Report end of
@@ -170,6 +229,15 @@ is to leave CPU time available for audio, input, and library operations.
 - Submit a frame when the visible state changes. For example, while a song
   plays unattended, redraw when the displayed time or progress bar changes.
   Keep playback and input processing independent of frame submission.
+
+The [current implementation](functions/framebuffer.md) uses two 8888
+buffers, a reusable command list, a glyph atlas and separately owned image
+pages. The [coordinate table](theme-design.md#texture-pages-and-coordinates)
+documents how the GE selects a rectangle from a page. The [main loop](003-now-playing.md#main)
+combines visible changes into one redraw request. Every screen repaints
+the whole visible area before presenting. The old front buffer may keep
+an earlier screen until it becomes the next drawing target. Idle updates
+still process input and wait for vertical blank without a GE list.
 
 ## Validation
 

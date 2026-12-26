@@ -68,6 +68,52 @@ Decide the tool language and final formats during technical planning.
 5. Skip redraws when nothing visible has changed. Keep input and audio
    processing independent of redraws.
 
+## Texture pages and coordinates
+
+The [page and region types](../src/lib/graphics/texture.h) are the
+in-memory contract used by the renderer. A page holds the pixel address,
+stored width (also the stride), stored height and format. Many elements
+can borrow that page. Each region selects a rectangle in **texels** from
+the top left. A screen places the result in **LCD pixels**. At natural
+size the selected width and height are also the drawn width and height.
+The right and bottom edges are exclusive.
+
+| Element | Stored page and format | Source (u, v) | Width × height | Destination (x, y) |
+| --- | --- | --- | --- | --- |
+| Home background | 512 × 512 RGB565 | (0, 0) | 480 × 272 | (0, 0) |
+| Home panel | 512 × 256 RGBA4444 | (0, 0) | 320 × 190 | (144, 76) |
+| Current cover | 256 × 256 RGB565 | (0, 0) | 168 × 168 | (19, 47) |
+| SDK glyph with byte code n | 128 × 128 RGBA4444 | (8 × (n % 16), 8 × floor(n / 16)) | 8 × 8 | Line origin plus 7 pixels per preceding byte |
+
+The [theme state](../src/state/theme.c) defines the two large image regions.
+[Home](../src/screens/home_screen.c) positions the panel. The [cover loader](../src/audio/track_info.c)
+keeps the cover page separate so changing songs cannot invalidate theme
+elements. [Now Playing](../src/screens/now_playing.c) positions the crop.
+The [font atlas](functions/framebuffer.md#prepare_font) is the first shared
+page. It packs 256 glyphs into 32 KiB. A line draws as one batch.
+
+### Future button and playback icons
+
+Use stable element names for PSP controls (Cross, Circle, Square, Triangle,
+L, R, START and SELECT) and playback states or actions (play, pause, stop,
+previous and next). Define each element's **logical width and height** in
+the theme authoring guide before creating its assets. Keep screen anchors,
+spacing and alignment in the application. A theme override must match its
+slot size. The desktop packer can move an image between compatible pages
+without changing any screen coordinates.
+
+Record each element's page ID, u, v, width and height. Store format, stride
+and height once per page. Resolve IDs to page pointers at startup. Never
+serialize C pointers. Validate page limits, file sizes and every crop before
+publishing the theme. Batch adjacent elements from the same page where
+layer order permits. Do not allocate blank icon pages before the icons exist.
+
+For example, two hypothetical 16 × 16 icons could occupy (0, 0) and (16, 0)
+on the same RGBA4444 page. Drawing the second at (40, 200) samples columns
+16 through 31 and places them at LCD columns 40 through 55. This example
+illustrates the contract. Final icon dimensions and the desktop packing
+format remain open. The current installed Home files are unchanged.
+
 ## Tradeoffs to measure
 
 | Approach | Benefit | Cost to check |

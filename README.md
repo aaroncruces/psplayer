@@ -8,6 +8,12 @@ The [function index](specs/functions/README.md) links each function to its
 explanation, full code and source location. To follow one button press,
 start with [the main loop](specs/003-now-playing.md#main).
 
+The [MVP alignment tracker](specs/004-mvp-alignment.md) records the
+current architecture work. The [renderer walkthrough](specs/functions/framebuffer.md)
+shows how the PSP draws the existing screens with libGU. The
+[file worker walkthrough](specs/005-file-worker.md) explains how folder
+scans, tags and covers reach the UI while playback continues.
+
 ## Try it in PPSSPP
 
 1. Put an MP3 in `MUSIC/` at the root of PPSSPP's Memory Stick. Subfolders work.
@@ -18,8 +24,9 @@ start with [the main loop](specs/003-now-playing.md#main).
 PSPlayer sends audio at 100% channel gain. Use the PSP's physical **+/−**
 buttons to set the listening volume.
 Now Playing checks the headphone jack and HOLD switch. The
-[optional PSPLink test](specs/003-device-status.md) also reads the actual
-system volume and mute state. The normal EBOOT hides unsupported readings.
+[PSPLink volume build](specs/003-device-status.md) also reads the actual
+system volume and mute state. The standard EBOOT and USB input build
+still lack that reader and omit the bar.
 
 Place `cover.jpg` or `cover.png` beside the MP3s for album artwork.
 Keep both dimensions at or below 512 pixels. Now Playing tries JPEG first,
@@ -109,8 +116,13 @@ for a regular build.
 Select **PPSSPP: Test MP3 playback** and press F5. The default run
 checks that the demo is silent before Cross, observes 44.1 kHz stereo
 output, logs a PCM sample and checks one output-channel release.
+The tests [compare the decoder and output buffer addresses](specs/003-playback-tests.md#checkdecoder)
+and verify channel, decoder and worker cleanup. They also check that
+file requests and results alternate on one background thread.
 The separate `--folders` run checks the playback order, skipping, switching
-folders, pause, resume, stop, the 440 Hz tone and malformed files.
+folders, pause, resume, stop, the 440 Hz tone and malformed files. It also
+checks that Skip and Stop wake a paused worker. Run
+`bash scripts/ppsspp-test.sh --exit` to test START during playback.
 The [test walkthrough](specs/003-playback-tests.md) explains which
 observations require a human check.
 Screenshots and a log are saved in `tmp/ppsspp-tests/run.*/`.
@@ -118,6 +130,8 @@ Screenshots and a log are saved in `tmp/ppsspp-tests/run.*/`.
 Provide PPSSPP Headless (tested on 1.20.4), Node.js 24, FFmpeg with MP3
 encoding, ImageMagick, grep, util-linux, iproute2 and coreutils. Unprivileged
 user and network namespaces isolate the debugger on a private loopback.
+The tests follow PPSSPP's displayed buffer, count GPU lists and swaps,
+and check that ignored input and a hidden clock cause no redraw.
 Screen comparisons ignore the running clock. Update the expected frames
 when the layout changes. Check audible sound separately.
 
@@ -363,6 +377,10 @@ ms0:/PSP/GAME/PSPLink/
 On a PSP Go internal storage setup, use `ef0:` instead of `ms0:`.
 
 ### Run through PSPLink
+
+For listening checks, leave the debugger idle from launch through Finished.
+Take Ready screenshots in a separate run. Two [PSP-3000 tests](specs/003-playback-tests.md#decoder-retest-on-psp-3000)
+stalled on Loading after a Ready capture.
 
 The easiest path is VS Code's Run and Debug panel:
 

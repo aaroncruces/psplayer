@@ -23,7 +23,7 @@ Work on one small, testable part of a subsystem at a time.
 | Functions | `snake_case` with a module prefix for public functions | `audio_player_pause` |
 | Variables, parameters, and fields | `snake_case` | `current_track_index` |
 | Struct, union, and enum tags | `snake_case` | `struct audio_player` |
-| Typedef names | `PascalCase` | `AudioPlayer`, `ThemeTexture` |
+| Typedef names | `PascalCase` | `AudioPlayer`, `TextureRegion` |
 | Macros and enum constants | `UPPER_SNAKE_CASE` | `AUDIO_BUFFER_SIZE`, `AUDIO_PAUSED` |
 
 Keep names defined by the PSP SDK and other libraries exactly as provided,

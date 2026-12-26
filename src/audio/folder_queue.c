@@ -2,103 +2,108 @@
  * @file
  * @brief Keep playback order independent of the browser on the UI thread.
  *
- * The queue owns the copied directory, ordered names, selected index and
- * assembled path. It requests audio from mp3_player and display data from
- * track_info. The main loop decides when a finished song should advance.
+ * The UI retains one sorted folder and lends the other to the file worker.
+ * Only the UI writes the selection and display record in app_state.
+ * It requests audio from mp3_player and display data from track_info.
+ * The main loop decides when a finished song should advance.
  */
 #include "folder_queue.h"
 #include "mp3_player.h"
-#include "track_info.h"
+#include "files/file_worker.h"
+#include "state/app_state.h"
 
 #include <stdio.h>
 #include <string.h>
 
-/* Store the common path once. The browser reuses its own rows on every open. */
-static char directory[MUSIC_PATH_SIZE];
-/* Each row owns one terminated name. length counts only populated rows, so
- * a shorter replacement can ignore old bytes beyond that limit. */
-static char tracks[FOLDER_CAPACITY][TRACK_NAME_SIZE];
-static int length;
-/* -1 means no selection. Stop releases the worker and keeps this index,
- * so Cross can replay the same selection after stopping. */
-static int current = -1;
+/* These replace the original separate browser and queue arrays. Only
+ * the selected folder must survive the next scan. A NULL order at
+ * startup means that either buffer can hold the first listing. */
+static MusicFolder folders[2];
+static const MusicFolder *order;
 
-/* Keep the selected path after Stop so replay needs no browser lookup. */
-static char path[MP3_PATH_SIZE];
+/* The longest directory and filename each reserve a zero byte. Joining
+ * them replaces the directory terminator with one slash. */
+_Static_assert(MP3_PATH_SIZE >= MUSIC_PATH_SIZE + TRACK_NAME_SIZE,
+               "The player must accept the longest queue path");
 
 /**
- * @brief Prepare one selection and its metadata without starting the worker.
- *        This lets the screen show Ready and 1 of 1 at startup.
- * @return 1 if the demo opened, 0 to fall back to Home.
+ * @brief Pick the one folder that a new scan can overwrite.
+ * @return Static storage that does not contain the selected tracks.
  */
-int folder_queue_prepare_demo(void) {
-    /* Return before changing the queue if the file cannot be opened.
-     * Missing artwork alone still allows the one-track selection. */
-    if (!track_info_load("demo", "demo/track.mp3")) return 0;
-    strcpy(directory, "demo");
-    strcpy(tracks[0], "track.mp3");
-    strcpy(path, "demo/track.mp3");
-    /* The first array slot is zero, while the listener will see track one.
-     * Success here means ready for input. */
-    current = 0;
-    length = 1;
-    return 1;
+MusicFolder *folder_queue_scan_target(void) {
+    /* Selecting a row pins its entire sorted listing. Until another
+     * selection is made, all subsequent scans reuse the other listing. */
+    return order == &folders[0] ? &folders[1] : &folders[0];
 }
 
 /**
- * @brief Pass the saved path to the player for a fresh start. Ignore requests
- *        before a track is selected.
+ * @brief Install a successful startup probe as a silent one-row queue.
+ * @param info Worker result borrowed only until the next file poll.
+ */
+void folder_queue_prepare_demo(const TrackInfo *info) {
+    /* Startup precedes all scans. Static initialization leaves zero
+     * directories and a single playable row at index zero. */
+    MusicFolder *demo = &folders[0];
+    strcpy(demo->path, "demo");
+    strcpy(demo->entries[0].name, "track.mp3");
+    demo->count = 1;
+    order = demo;
+    app_state.track = *info;
+    app_state.queue = (QueueSelection){.position = 1, .count = 1};
+}
+
+/**
+ * @brief Start the selected track using a temporary path on the UI stack.
+ * @param refresh_info Nonzero on selection or skip. Replay reuses the labels.
+ */
+static void play_track(int refresh_info) {
+    /* The queue is nonempty here. Convert its display position to a
+     * zero-based index only when accessing the private filename table. */
+    int index = order->directories + app_state.queue.position - 1;
+    char path[MP3_PATH_SIZE];
+    /* The compile-time size check and validated names guarantee space.
+     * mp3_play copies the path before the audio worker can outlive it. */
+    snprintf(path, sizeof(path), "%s/%s", order->path, order->entries[index].name);
+    mp3_play(path);
+
+    /* The previous GE frame is complete. Drop its borrowed cover before
+     * the worker can reuse the pixels. Replay keeps the current request. */
+    if (refresh_info) {
+        track_info_defaults(&app_state.track, order->path, path);
+        file_worker_track(path);
+    }
+}
+
+/**
+ * @brief Replay the saved selection without rereading tags or artwork.
  */
 void folder_queue_play(void) {
-    /* Before a selection the saved path is meaningless. Index zero is a
-     * valid first track, so a simple truth test would skip it. */
-    if (current >= 0) mp3_play(path);
+    /* Position zero means no selection. Avoid indexing before row zero. */
+    if (app_state.queue.position == 0) return;
+    play_track(0);
 }
 
 /**
- * @brief Select a known row, start its audio and refresh its display data.
- * @param index Valid zero-based position already checked by the caller.
- *
- * The maximum path needs 1023 directory bytes, one slash, 255 filename
- * bytes and one terminator. mp3_play copies it before this thread reads
- * the tags, allowing decoder startup and metadata loading to overlap.
+ * @brief Pin a published folder and map its browser row to a song number.
+ * @param folder One of our two static, worker-sorted listings.
+ * @param selected Zero-based row in the full listing.
+ * @return 1 on acceptance, 0 without disturbing the previous selection.
  */
-static void play_track(int index) {
-    current = index;
-    snprintf(path, sizeof(path), "%s/%s", directory, tracks[index]);
-    folder_queue_play();
-    track_info_load(directory, path);
-}
+int folder_queue_start(const MusicFolder *folder, int selected) {
+    /* Never retain stack storage. Subtract the directory prefix only
+     * after validating the bounds, including an all-directory listing. */
+    if (folder != &folders[0] && folder != &folders[1]) return 0;
+    if (folder->directories < 0 || folder->count > FOLDER_CAPACITY ||
+        selected < folder->directories || selected >= folder->count) return 0;
 
-/**
- * @brief Validate all rows before replacing the saved order and starting the
- *        selection.
- * @param folder Terminated directory path copied into queue storage.
- * @param names Borrowed array of count terminated filenames in browser order.
- * @param count Number of MP3 rows, at most FOLDER_CAPACITY.
- * @param selected Zero-based index among files only.
- * @return 1 if queued, 0 for an invalid count, index or path length. Decoder
- *         errors arrive separately.
- */
-int folder_queue_start(const char *folder, const char *const names[], int count, int selected) {
-    /* Reject empty or oversized lists and any selection outside the
-     * proposed list. No old queue data has been overwritten yet. */
-    if (count > FOLDER_CAPACITY || selected < 0 || selected >= count) return 0;
-    /* Check the directory once, then each filename. The strict upper bound
-     * reserves a byte for the final zero in every destination. */
-    if (strlen(folder) >= MUSIC_PATH_SIZE) return 0;
-    for (int i = 0; i < count; ++i) {
-        if (strlen(names[i]) >= TRACK_NAME_SIZE) return 0;
-    }
-
-    /* Validate every name before the first write. Copying just the
-     * pointers would leave the queue referring to reused browser rows. */
-    strcpy(directory, folder);
-    for (int i = 0; i < count; ++i) strcpy(tracks[i], names[i]);
-    /* Publish the length only after all names are ours. Success here says
-     * the request was accepted, even if decoding later fails. */
-    length = count;
-    play_track(selected);
+    /* Sorting already placed the MP3s together. No loop or filename
+     * copy is needed to adopt this playback order. */
+    order = folder;
+    app_state.queue = (QueueSelection){
+        .position = selected - folder->directories + 1,
+        .count = folder->count - folder->directories
+    };
+    play_track(1);
     return 1;
 }
 
@@ -112,32 +117,14 @@ int folder_queue_skip(int direction) {
     /* Idle preserves the selection for replay. Only a single signed step
      * during non-idle playback may move it. */
     if (mp3_state() == PLAYBACK_IDLE || (direction != -1 && direction != 1)) return 0;
-    /* A signed index can represent -1 at the start of the list. The
-     * main loop also reaches this boundary check after the final song. */
-    int next = current + direction;
-    /* At either boundary leave the current song selected. Returning zero on
-     * the last track also tells main that no redraw for a skip is due. */
-    if (next < 0 || next >= length) return 0;
-    play_track(next);
+    /* Stay in display coordinates here. Zero would move before the first
+     * track. Passing count would move beyond the end of the folder. */
+    int next = app_state.queue.position + direction;
+    if (next < 1 || next > app_state.queue.count) return 0;
+
+    /* Commit only a valid neighbor. A successful skip starts playback
+     * and updates the displayed track, leaving the browser cursor alone. */
+    app_state.queue.position = next;
+    play_track(1);
     return 1;
-}
-
-/**
- * @brief Convert the zero-based selection to the number a listener sees.
- * @return Track number starting at 1, or 0 when current is -1.
- */
-int folder_queue_position(void) {
-    /* Adding one maps the no-selection sentinel -1 to display position
-     * zero. */
-    return current + 1;
-}
-
-/**
- * @brief Read the length of the saved order independently of browser
- *        navigation.
- * @return Number of queued MP3 files, including the selection.
- */
-int folder_queue_count(void) {
-    /* This count stays unchanged while the user browses another folder. */
-    return length;
 }

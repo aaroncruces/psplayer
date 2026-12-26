@@ -5,6 +5,13 @@ to decide what belongs in the first release. Check off a task once its
 behavior has been verified. The [prototype plan](general_plan.md) records
 earlier work.
 
+## Active work on the existing player
+
+Follow the [MVP alignment tracker](specs/004-mvp-alignment.md) for the
+ordered implementation steps, acceptance checks and open hardware tests.
+Choosing an architecture below records a decision. Implementation status
+lives in the tracker.
+
 ## First release
 
 Use the [roadmap](specs/roadmap.md) to prioritize playable improvements.
@@ -40,10 +47,15 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 ### Architecture and input
 
+- [x] Share [one main-thread application state](specs/architecture.md#application-state) and test queue selection, Stop and replay in [C](specs/functions/app-state-test.md).
+
 - [x] Document the [PSP-1000 baseline and PSP-3000 development hardware](specs/architecture.md).
 - [x] Choose [GPU rendering through libGU](specs/architecture.md#gpu-rendering) for the interface.
 - [x] Choose [native MP3 decoding and audio output](specs/architecture.md#audio-playback) behind a shared decoder interface.
 - [x] Define [main, audio, and worker thread responsibilities](specs/architecture.md#threading) alongside the exit callback.
+- [x] Use [PSP events for pause, cancellation and completion](specs/004-mvp-alignment.md#step-4-evidence). Keep Stop and track replacement free of thread joins.
+- [x] Move [folder scans, playback order and track metadata](specs/004-mvp-alignment.md#step-5-evidence) to a sleeping worker. Reject obsolete results before display.
+- [ ] Measure physical input latency and audio underruns before changing thread priorities or stack sizes.
 - [ ] Implement bounded queues, idle waits, and coordinated shutdown.
 - [ ] Tune priorities and stack sizes while testing audio, UI response, and library scanning together on hardware.
 - [x] Choose [hybrid memory management](specs/architecture.md#memory-management) for recurring work and occasional allocations.
@@ -76,11 +88,12 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 - [x] Verify [single-track playback](specs/playback-review.md), pause, resume, stop, natural completion and invalid input in PPSSPP.
 - [x] Listen on the [PSP-3000](specs/003-playback-tests.md#psp-3000-listening-check) and confirm Cross, natural completion and START shutdown with the USB demo.
-- [ ] Investigate the [Media Engine stalls at 00:05 and 00:01](specs/003-playback-tests.md#psp-3000-listening-check). Avoid PSPLink captures during playback and compare USB streaming with Memory Stick playback.
+- [ ] Investigate [Media Engine waits at startup](specs/003-playback-tests.md#decoder-retest-on-psp-3000) and [at 00:05 and 00:01](specs/003-playback-tests.md#psp-3000-listening-check). Compare USB streaming with Memory Stick playback. Keep screenshots separate from listening runs.
 - [x] Use full channel gain on every MP3 block and verify the argument in PPSSPP. Leave volume changes to the physical +/− buttons.
 - [x] Repeat the [full-gain listening check](specs/003-playback-tests.md#full-gain-listening-check). Both physical volume buttons worked. The demo still sounded quiet.
 - [ ] Compare the same MP3 in PSPlayer and the native PSP player at the same system volume and on the same output.
-- [x] Implement the C decoder interface with `sceMp3` and stream PCM to native PSP audio output.
+- [x] Separate [native MP3 decoding, playback and PSP audio output](specs/004-mvp-alignment.md#step-3-evidence). Verify that output uses the decoder's PCM address.
+- [x] Verify [silent 44.1 and 48 kHz stereo MP3 completion](specs/003-playback-tests.md#decoder-retest-on-psp-3000) on the PSP-3000. PPSSPP rejected 48 kHz during `sceMp3Init`.
 - [ ] Verify seeking and paused resume with constant and variable bit rate files.
 - [x] Skip to the previous or next track in the starting folder.
 - [ ] Seek within the current track.
@@ -105,6 +118,7 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Document the [one-song prototype and individual functions](specs/003-now-playing.md) with the [PPSSPP test evidence](specs/003-playback-tests.md).
 - [x] Check the demo on the PSP-3000 for audible output, controls and LCD presentation. The listener reported low volume.
 - [x] Show the wired jack and HOLD on Now Playing. Read system volume and mute in the [PSPLink test build](specs/003-device-status.md) and hide unsupported readings.
+- [ ] Show the actual system volume and mute state in the standard PSP player. Keep full channel gain and verify the meter without a PSPLink session.
 - [x] Verify live changes from the physical +/− buttons, HOLD and headphone insertion on the PSP-3000.
 - [x] Confirm the long-press mute indication on the PSP-3000.
 
@@ -114,7 +128,10 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 ### Themes and rendering
 
-- [ ] Reproduce the prototype screen with libGU and compare CPU time and memory on the same hardware.
+- [x] Draw the existing UI with libGU and verify [shared regions and coordinates](specs/theme-design.md#texture-pages-and-coordinates) in PPSSPP.
+- [ ] Compare CPU time and memory for the same Home screen on the same physical PSP.
+- [x] [Present once per visible update](specs/004-mvp-alignment.md#step-2-evidence) and verify idle frame counts.
+- [ ] Define the logical sizes of PSP button and playback icons and their screen anchors before packing those assets.
 - [ ] Draw text, icons, album art, controls, and overlays on the GPU using reusable textures and geometry.
 - [x] Skip unchanged frames and verify that playback and input remain responsive.
 - [ ] Create the iPod Classic-inspired default theme and document how to override individual elements.

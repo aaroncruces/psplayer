@@ -89,8 +89,8 @@ the letters was visible. Other captures showed the entire word. The
 emulator test accepts a stable frame from either buffer and can therefore
 pass even if the LCD is reading a buffer during a redraw.
 
-[`framebuffer_swap_buffers`](../../src/lib/graphics/framebuffer.c#L101)
-runs after `render_current_screen` in the main loop. The PSP reads a frame
+The original CPU version of [`framebuffer_swap_buffers`](../functions/framebuffer.md#framebuffer_swap_buffers)
+ran after `render_current_screen` in the main loop. The PSP reads a frame
 one row at a time. Vertical blank is the interval between frames.
 `PSP_DISPLAY_SETBUF_NEXTFRAME` schedules a change for the next vertical
 blank. Waiting first left the change pending when the renderer started

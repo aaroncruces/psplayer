@@ -5,10 +5,9 @@ During playback, tap left or right to play a neighboring
 track. At either boundary the button does nothing. Selecting or skipping
 starts playback even if the previous track was paused.
 
-The browser gives the UI thread a snapshot of the folder path and visible
-MP3 names. The audio worker still handles one track at a time. Only natural
-completion advances automatically. Stop cancels playback and an unreadable
-track leaves an error visible until the user acts.
+The browser and queue can share one sorted folder. Playback keeps
+that folder intact while the worker scans a different one. Only natural
+completion advances automatically. Stop preserves the selection for replay.
 
 Check in PPSSPP that a short recording advances into a known tone, that the
 cursor stays put, and that leaving the folder preserves the playing list.
@@ -17,131 +16,109 @@ Use a later increment for seeking and persistent resume.
 
 ## Function review
 
-Selecting a file builds a list once. During playback, the main loop passes
-each natural end to the same function as the Right button. The queue keeps
-one directory and up to 128 names, using 33 KiB for the stored names and directory, plus a 1,280-byte full path. No list
-allocation or directory read is needed to advance.
+Two fixed [MusicFolder buffers](../src/files/music_folder.h) hold
+the rows and playback order. A track selection pins the sorted listing
+until a different folder is selected. A second scan can reuse the other
+buffer. The [file worker](005-file-worker.md) handles enumeration and
+sorting. The UI joins the folder and filename only for the selected row.
+The [shared state](functions/startup.md#shared-application-state) holds
+the display position and count.
 
-### [`file_browser_open`](../src/screens/file_browser_screen.c#L79)
+### [`file_browser_open`](../src/screens/file_browser_screen.c#L48)
 
-Opening a directory replaces the browser rows. The 128-row cap applies before sorting and counts both folders and MP3s. The plus sign on the count warns about truncation.
+Discard the borrowed view before giving a buffer to the worker.
+Reset the cursor and keep a separate navigation path for Back.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 void file_browser_open(void) {
-    /* A new listing starts at the top and clears the previous scan's
-     * notice. */
-    count = selected = first = truncated = 0;
-    notice = NULL;
-    /* dir is a handle, with negative values for failure. Try the relative
-     * fallback only at the initial root so a failed subfolder stays
-     * visible. */
-    int dir = sceIoDopen(folder);
-    if (dir < 0 && !strcmp(folder, "ms0:/MUSIC")) {
-        /* PPSSPP and host0 can also use a MUSIC folder next to the binary. */
-        dir = sceIoDopen("MUSIC");
-        /* Remember the path that worked for later opens and track
-         * selection. */
-        if (dir >= 0) strcpy(folder, "MUSIC");
-    }
-    /* Without a handle there is nothing to close. Keep the empty list and
-     * show the notice instead of attempting to read. */
-    if (dir < 0) {
-        notice = "Cannot open this folder.";
-        return;
-    }
-
-    /* The SDK fills one reusable record. Each positive result is an entry,
-     * zero ends the scan and a negative result signals an error. */
-    SceIoDirent item = {0};
-    int result;
-    while ((result = sceIoDread(dir, &item)) > 0) {
-        /* Skip dot entries, including the parent directory. Circle handles
-         * going up without adding a special row. */
-        if (item.d_name[0] == '.') continue;
-        /* Accept either directory indicator. Keep directories regardless of
-         * extension and require a final .mp3 suffix for every file. */
-        int is_folder = FIO_S_ISDIR(item.d_stat.st_mode) || FIO_SO_ISDIR(item.d_stat.st_attr);
-        const char *ext = strrchr(item.d_name, '.');
-        if (!is_folder && (!ext || strcasecmp(ext, ".mp3"))) continue;
-        /* Apply the limit while scanning. The plus sign in the header
-         * means there were more entries than this in-memory list holds. */
-        if (count == FOLDER_CAPACITY) {
-            truncated = 1;
-            break;
-        }
-        /* Post-increment takes the next free slot before increasing count.
-         * Force termination even when the source filled the whole field. */
-        Entry *entry = &entries[count++];
-        entry->folder = is_folder;
-        memcpy(entry->name, item.d_name, sizeof(entry->name));
-        entry->name[sizeof(entry->name) - 1] = 0;
-    }
-    /* Closing here covers both natural completion and the capacity break.
-     * On a read error, sort the rows already obtained and show a warning. */
-    sceIoDclose(dir);
-    if (result < 0) notice = "Folder read failed.";
-    qsort(entries, count, sizeof(Entry), compare_entries);
+    /* Never retain rows while the worker may write to the same buffer.
+     * A startup failure still allows an empty, navigable error screen. */
+    listing = NULL;
+    selected = first = 0;
+    notice = file_worker_scan(folder_queue_scan_target(), folder)
+        ? NULL : "Cannot open this folder.";
 }
 ```
 
 </details>
 
-### [`compare_entries`](../src/screens/file_browser_screen.c#L65)
+### [`file_browser_accept`](../src/screens/file_browser_screen.c#L61)
 
-The comparison receives two row addresses from qsort. Folders sort first. Names are then compared without regard to case.
+A completed listing supplies the actual directory used, including any
+successful fallback. The browser borrows the rows without copying them.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-static int compare_entries(const void *a, const void *b) {
-    /* qsort passes untyped addresses. Restore the Entry type for field
-     * access. A directory on the left makes the difference negative and
-     * sorts first. */
-    const Entry *left = a, *right = b;
-    if (left->folder != right->folder) return right->folder - left->folder;
-    /* Within a group, return the name comparison directly, including ties. */
-    return strcasecmp(left->name, right->name);
+void file_browser_accept(const MusicFolder *result) {
+    /* The worker may have selected the app-relative MUSIC fallback.
+     * Circle and later requests must use that same path. */
+    listing = result;
+    strcpy(folder, listing->path);
+    notice = listing->notice;
 }
 ```
 
 </details>
 
-### [`file_browser_resume`](../src/screens/file_browser_screen.c#L51)
+### [`file_browser_ready`](../src/screens/file_browser_screen.c#L73)
 
-Returning from Now Playing preserves the cursor and first visible row when entries exist. An empty list triggers another directory read.
+During a scan the LCD keeps the last full frame. Main can still process
+input. A failed submission permits a visible error even with no rows.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+int file_browser_ready(void) {
+    /* Preserve the last presented frame during a scan. The main loop
+     * still processes input, playback and exit on each display tick. */
+    return listing != NULL || notice != NULL;
+}
+```
+
+</details>
+
+### [`file_browser_resume`](../src/screens/file_browser_screen.c#L40)
+
+Retain the cursor on a populated view. Returning from the startup demo
+can be the first time the application needs a listing.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 void file_browser_resume(void) {
-    /* A nonempty list already has a valid cursor and scroll offset.
-     * An empty list might mean the app started directly in the demo. */
-    if (!count) file_browser_open();
+    /* The demo can enter Now Playing before the first directory scan. */
+    if (!listing || !listing->count) file_browser_open();
 }
 ```
 
 </details>
 
-### [`file_browser_screen_update`](../src/screens/file_browser_screen.c#L162)
+### [`file_browser_screen_update`](../src/screens/file_browser_screen.c#L85)
 
-Circle returns before the remaining input is handled. Cross either builds a child directory path or hands the selected song to play_selection.
+Circle can cancel a pending root or request a parent before the child
+scan finishes. Movement and Cross require a published row. Selecting an
+MP3 uses its browser index directly.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-void file_browser_screen_update(unsigned int pressed) {
+int file_browser_screen_update(unsigned int pressed) {
     /* Handle Back first so the user can leave even an empty or unreadable
      * directory. Both the device root and relative MUSIC lead Home. */
     if (pressed & PSP_CTRL_CIRCLE) {
         char *slash = strrchr(folder, '/');
         if (!slash || !strcmp(folder, "ms0:/MUSIC")) {
-            setActiveScreen(HOME);
+            /* Reject a root scan that completes after leaving Files. */
+            file_worker_cancel_scan();
+            app_state.active_screen = HOME;
         } else {
             /* Replacing the last slash with a zero shortens the path in
              * place to its parent. Rebuild the rows for that parent. */
@@ -149,12 +126,14 @@ void file_browser_screen_update(unsigned int pressed) {
             file_browser_open();
         }
         /* Consume this sample so a simultaneous Cross cannot reopen a
-         * child. */
-        return;
+         * child. Both destinations replace the visible listing. */
+        return 1;
     }
-    /* With no rows there is no valid cursor. Otherwise both moves stop at
-     * the list boundaries. */
-    if (!count) return;
+    /* With no rows there is no cursor. Remember the row before applying
+     * both directions so a blocked or cancelled move costs no redraw. */
+    if (!listing || !listing->count) return 0;
+    int count = listing->count;
+    int previous = selected;
     if ((pressed & PSP_CTRL_UP) && selected > 0) selected--;
     if ((pressed & PSP_CTRL_DOWN) && selected + 1 < count) selected++;
     /* Keep the cursor inside [first, first + ROWS). Scrolling down places
@@ -164,15 +143,19 @@ void file_browser_screen_update(unsigned int pressed) {
     /* Cross acts on the row after movement. Play a file and return before
      * the directory path logic can run. */
     if (pressed & PSP_CTRL_CROSS) {
-        Entry *entry = &entries[selected];
+        const MusicEntry *entry = &listing->entries[selected];
         if (!entry->folder) {
-            play_selection();
-            return;
+            /* A new file can change the summary even when the previous
+             * and new songs both report Playing in the same second. */
+            notice = folder_queue_start(listing, selected) ? NULL : "Path too long.";
+            return 1;
         }
         /* Build a candidate separately. snprintf counts the bytes it would
          * have written, so equality with capacity already means truncation. */
         char path[sizeof(folder)];
         if (snprintf(path, sizeof(path), "%s/%s", folder, entry->name) >= (int)sizeof(path)) {
+            /* Repeating the same rejected open changes only a moved cursor. */
+            if (notice && !strcmp(notice, "Path too long.")) return selected != previous;
             notice = "Path too long.";
         } else {
             /* Only a complete path replaces the current one. Opening it
@@ -180,43 +163,21 @@ void file_browser_screen_update(unsigned int pressed) {
             strcpy(folder, path);
             file_browser_open();
         }
+        /* A new directory or a new warning replaces visible content. */
+        return 1;
     }
+    /* Moving the highlight also covers any corresponding scroll. */
+    return selected != previous;
 }
 ```
 
 </details>
 
-### [`play_selection`](../src/screens/file_browser_screen.c#L140)
+### [`file_browser_screen_render`](../src/screens/file_browser_screen.c#L149)
 
-The row index includes folders. Count only files when calculating the track index. The temporary array holds pointers into the rows, so the queue must copy the names before the browser reads another directory.
-
-<details>
-<summary>Read the full function</summary>
-
-```c
-static void play_selection(void) {
-    /* names holds borrowed pointers. tracks is the next free file slot and
-     * index stays -1 until the selected MP3 is found. */
-    const char *names[FOLDER_CAPACITY];
-    int tracks = 0;
-    int index = -1;
-    /* Skip folders without consuming a slot. Record the selected index
-     * before incrementing the file count. */
-    for (int i = 0; i < count; ++i) {
-        if (entries[i].folder) continue;
-        if (i == selected) index = tracks;
-        names[tracks++] = entries[i].name;
-    }
-    /* Clear a stale notice only if the queue accepted the selection. */
-    notice = folder_queue_start(folder, names, tracks, index) ? NULL : "Path too long.";
-}
-```
-
-</details>
-
-### [`file_browser_screen_render`](../src/screens/file_browser_screen.c#L214)
-
-The blue highlight follows the cursor. The strip uses the queue position and player filename. Selecting the next song automatically can change the strip while the highlight stays put.
+Only published rows are visible. The upper limit of eight drawn rows
+is independent of the 128 stored entries. A notice can replace the
+playback summary without changing playback.
 
 <details>
 <summary>Read the full function</summary>
@@ -226,6 +187,9 @@ void file_browser_screen_render(void) {
     /* Reuse this scratch line after each draw. The limits below leave room
      * for labels and the terminating zero within 66 bytes. */
     char line[66];
+    /* If the worker could not start, render an empty list and the notice. */
+    int count = listing ? listing->count : 0;
+    int truncated = listing && listing->truncated;
     framebuffer_clear(WHITE);
     framebuffer_fill_rect(0, 0, 480, 30, 0xffeeeae7);
     framebuffer_text(12, 11, "Music", INK);
@@ -246,15 +210,15 @@ void file_browser_screen_render(void) {
         /* Only the selected row gets a blue background and white text. The
          * prefix distinguishes folders from playable rows. */
         if (selected == i) framebuffer_fill_rect(0, y, 480, 22, BLUE);
-        snprintf(line, sizeof(line), "%s  %.58s", entries[i].folder ? "DIR" : "MP3", entries[i].name);
+        snprintf(line, sizeof(line), "%s  %.58s", listing->entries[i].folder ? "DIR" : "MP3", listing->entries[i].name);
         framebuffer_text(12, y + 7, line, selected == i ? WHITE : INK);
     }
 
-    /* These labels follow the numeric order of PlaybackState. Read whole
-     * seconds separately for the clock in the footer. */
-    PlaybackState status = mp3_state();
+    /* Use the same status and clock sample that requested this frame.
+     * The label order follows the numeric values of PlaybackState. */
+    PlaybackState status = app_state.playback;
     const char *labels[] = {"Ready", "Opening", "Playing", "Paused", "Finished", "Cannot play"};
-    unsigned int elapsed = mp3_seconds();
+    unsigned int elapsed = app_state.elapsed;
     framebuffer_fill_rect(0, 213, 480, 59, 0xfff4f2ef);
     /* Idle shows just its label. An active or completed attempt also shows
      * the saved queue position and filename, independent of the cursor. */
@@ -262,7 +226,7 @@ void file_browser_screen_render(void) {
         snprintf(line, sizeof(line), "%s", labels[status]);
     } else {
         snprintf(line, sizeof(line), "%s  %d/%d  %.32s", labels[status],
-                 folder_queue_position(), folder_queue_count(), mp3_name());
+                 app_state.queue.position, app_state.queue.count, mp3_name());
     }
     /* A directory notice temporarily replaces the playback summary. */
     framebuffer_text(12, 226, notice ? notice : line, INK);
@@ -278,60 +242,92 @@ void file_browser_screen_render(void) {
 
 </details>
 
-### [`folder_queue_start`](../src/audio/folder_queue.c#L83)
+### [`folder_queue_scan_target`](../src/audio/folder_queue.c#L33)
 
-Validate every length before replacing anything. The arrays reserve 128 × 256 bytes for names and 1,024 bytes for the shared directory. A successful selection means playback was requested. The decoder reports errors independently.
+The queue pointer protects one static buffer. If the listener keeps
+browsing without choosing another song, the worker can reuse the other
+buffer on every scan.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-int folder_queue_start(const char *folder, const char *const names[], int count, int selected) {
-    /* Reject empty or oversized lists and any selection outside the
-     * proposed list. No old queue data has been overwritten yet. */
-    if (count > FOLDER_CAPACITY || selected < 0 || selected >= count) return 0;
-    /* Check the directory once, then each filename. The strict upper bound
-     * reserves a byte for the final zero in every destination. */
-    if (strlen(folder) >= MUSIC_PATH_SIZE) return 0;
-    for (int i = 0; i < count; ++i) {
-        if (strlen(names[i]) >= TRACK_NAME_SIZE) return 0;
-    }
+MusicFolder *folder_queue_scan_target(void) {
+    /* Selecting a row pins its entire sorted listing. Until another
+     * selection is made, all subsequent scans reuse the other listing. */
+    return order == &folders[0] ? &folders[1] : &folders[0];
+}
+```
 
-    /* Validate every name before the first write. Copying just the
-     * pointers would leave the queue referring to reused browser rows. */
-    strcpy(directory, folder);
-    for (int i = 0; i < count; ++i) strcpy(tracks[i], names[i]);
-    /* Publish the length only after all names are ours. Success here says
-     * the request was accepted, even if decoding later fails. */
-    length = count;
-    play_track(selected);
+</details>
+
+### [`folder_queue_start`](../src/audio/folder_queue.c#L92)
+
+With two directories, row 2 becomes song 1. Only the suffix of MP3
+rows contributes to the count. Retaining a pointer makes this constant
+work even in a full directory.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+int folder_queue_start(const MusicFolder *folder, int selected) {
+    /* Never retain stack storage. Subtract the directory prefix only
+     * after validating the bounds, including an all-directory listing. */
+    if (folder != &folders[0] && folder != &folders[1]) return 0;
+    if (folder->directories < 0 || folder->count > FOLDER_CAPACITY ||
+        selected < folder->directories || selected >= folder->count) return 0;
+
+    /* Sorting already placed the MP3s together. No loop or filename
+     * copy is needed to adopt this playback order. */
+    order = folder;
+    app_state.queue = (QueueSelection){
+        .position = selected - folder->directories + 1,
+        .count = folder->count - folder->directories
+    };
+    play_track(1);
     return 1;
 }
 ```
 
 </details>
 
-### [`play_track`](../src/audio/folder_queue.c#L66)
+### [`play_track`](../src/audio/folder_queue.c#L59)
 
-Build a full path for just the current song. The UI starts the audio worker, then loads display data using a separate file handle. Opening and decoding artwork can briefly delay input during selection.
+The inverse conversion adds the number of directories to a zero-based
+song index. Both workers receive their own path. The UI clears old artwork
+and sets immediate filename labels before a metadata request. Replay
+leaves the current metadata alone.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-static void play_track(int index) {
-    current = index;
-    snprintf(path, sizeof(path), "%s/%s", directory, tracks[index]);
-    folder_queue_play();
-    track_info_load(directory, path);
+static void play_track(int refresh_info) {
+    /* The queue is nonempty here. Convert its display position to a
+     * zero-based index only when accessing the private filename table. */
+    int index = order->directories + app_state.queue.position - 1;
+    char path[MP3_PATH_SIZE];
+    /* The compile-time size check and validated names guarantee space.
+     * mp3_play copies the path before the audio worker can outlive it. */
+    snprintf(path, sizeof(path), "%s/%s", order->path, order->entries[index].name);
+    mp3_play(path);
+
+    /* The previous GE frame is complete. Drop its borrowed cover before
+     * the worker can reuse the pixels. Replay keeps the current request. */
+    if (refresh_info) {
+        track_info_defaults(&app_state.track, order->path, path);
+        file_worker_track(path);
+    }
 }
 ```
 
 </details>
 
-### [`folder_queue_skip`](../src/audio/folder_queue.c#L111)
+### [`folder_queue_skip`](../src/audio/folder_queue.c#L116)
 
-A signed index lets the first track test for a previous position of −1. A natural end uses the same next-track check as Right. When the last track ends, the selection and Finished status remain visible.
+An ordinary skip and an automatic advance use the same bounds checks.
+A rejected step preserves the old selection and never wraps.
 
 <details>
 <summary>Read the full function</summary>
@@ -341,47 +337,16 @@ int folder_queue_skip(int direction) {
     /* Idle preserves the selection for replay. Only a single signed step
      * during non-idle playback may move it. */
     if (mp3_state() == PLAYBACK_IDLE || (direction != -1 && direction != 1)) return 0;
-    /* A signed index can represent -1 at the start of the list. The
-     * main loop also reaches this boundary check after the final song. */
-    int next = current + direction;
-    /* At either boundary leave the current song selected. Returning zero on
-     * the last track also tells main that no redraw for a skip is due. */
-    if (next < 0 || next >= length) return 0;
-    play_track(next);
+    /* Stay in display coordinates here. Zero would move before the first
+     * track. Passing count would move beyond the end of the folder. */
+    int next = app_state.queue.position + direction;
+    if (next < 1 || next > app_state.queue.count) return 0;
+
+    /* Commit only a valid neighbor. A successful skip starts playback
+     * and updates the displayed track, leaving the browser cursor alone. */
+    app_state.queue.position = next;
+    play_track(1);
     return 1;
-}
-```
-
-</details>
-
-### [`folder_queue_position`](../src/audio/folder_queue.c#L129)
-
-The array starts at index zero. Adding one turns that index into a display number and turns the initial sentinel of −1 into zero.
-
-<details>
-<summary>Read the full function</summary>
-
-```c
-int folder_queue_position(void) {
-    /* Adding one maps the no-selection sentinel -1 to display position
-     * zero. */
-    return current + 1;
-}
-```
-
-</details>
-
-### [`folder_queue_count`](../src/audio/folder_queue.c#L140)
-
-The queue size includes the selected song. Stop leaves the list in memory, so the UI can return to it.
-
-<details>
-<summary>Read the full function</summary>
-
-```c
-int folder_queue_count(void) {
-    /* This count stays unchanged while the user browses another folder. */
-    return length;
 }
 ```
 
