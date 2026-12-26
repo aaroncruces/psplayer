@@ -35,6 +35,16 @@ int decoder_open(const char *path);
  * count lets you read that many pairs at block. Use them before the next
  * read or close. Never free the pointer. Zero and -1 both leave block empty.
  *
+ * @verbatim
+ *   block[0]  block[1]  block[2]  block[3]  ...
+ *     left      right     left      right
+ *   └── frame 0 ─────┘  └── frame 1 ─────┘
+ *        4 bytes             4 bytes
+ * @endverbatim
+ *
+ * A result of 1,152 means 2,304 samples or 4,608 bytes. Pass 1,152
+ * to audio_output_write(), which also counts stereo frames.
+ *
  * @param[out] samples Address of a pointer that will receive the start of
  *        the sound, or NULL if there is no sound.
  * @return Number of stereo frames available, 0 at the end, or -1 on failure.

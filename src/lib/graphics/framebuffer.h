@@ -7,6 +7,23 @@
  * room for 512 pixels. We keep the Classic icons in those last 32
  * places. Always use the visible width to position text on screen.
  *
+ * @verbatim
+ *             Screen (RGB565)                Icons (RGBA4444)
+ *          0                         479 480             511
+ *          ┌────────────────────────────┬──────────────────┐
+ *   y = 0  │                            │ 32 × 256 sheet   │
+ *          │     LCD sees 480 × 272     │ A holds keys     │
+ *          │                            │ B holds symbols  │
+ *     256  │                            ├──────────────────┤
+ *     271  │                            │ 16 unused rows   │
+ *          └────────────────────────────┴──────────────────┘
+ * @endverbatim
+ *
+ * Each row uses 960 bytes for the screen and 64 for its margin.
+ * Row 256 is the first unused row in each margin. A and B name
+ * physical locations. Front and back describe their
+ * current jobs. A swap changes the jobs while both sheets stay put.
+ *
  * Initialize the graphics system once. For a changed screen, begin a frame,
  * draw the background, add images and text, then swap the two screen
  * buffers. Keep image memory valid until the swap finishes. Main handles the
@@ -41,6 +58,16 @@ typedef enum theme_icon {
  * margins. On a missing theme the renderer uses a short key name or
  * leaves a decorative symbol out. There is no file access during drawing.
  *
+ * @verbatim
+ *   framebuffer_icon(ICON_CROSS, 21, 255)
+ *        subtract half the cell size (16, 10)
+ *                 ↓
+ *     (5,245) ┌───────────────┐
+ *             │   (21,255)    │ 20 rows
+ *             └───────────────┘ (37,265) just outside
+ *                 32 columns
+ * @endverbatim
+ *
  * @param icon Name from the Classic layout. Invalid numbers draw nothing.
  * @param x Horizontal center in screen pixels.
  * @param y Vertical center in screen pixels.
@@ -52,7 +79,8 @@ void framebuffer_icon(ThemeIcon icon, int x, int y);
  *
  * Each argument ranges from 0 to 255. For example, framebuffer_rgb(255, 255,
  * 255) makes white. Pass the result to any drawing function that takes a
- * color.
+ * color. Keep all eight bits per channel in this command. The GE
+ * writes the final RGB565 value to the screen after drawing.
  *
  * @param red Red intensity from 0 to 255.
  * @param green Green intensity from 0 to 255.
@@ -67,6 +95,12 @@ unsigned int framebuffer_rgb(unsigned char red, unsigned char green, unsigned ch
  * Call once on the main thread before the first frame. This sets up the
  * screen, prepares the font and loads Classic into the two margins.
  * Keep the graphics system running while any screen may still draw.
+ *
+ * @verbatim
+ *   Reserve A and B → paint all 512 columns black
+ *                  → limit drawing to the 480 visible columns
+ *                  → put icons in the margins → turn on display
+ * @endverbatim
  */
 void framebuffer_init(void);
 
@@ -82,8 +116,9 @@ void framebuffer_begin_frame(void);
 /**
  * @brief Close the graphics library after the last picture is complete.
  *
- * Use once at application exit, between frames. Release the theme images
- * afterwards. A screen change should keep the graphics system running.
+ * Use once at application exit, between frames. Classic's temporary
+ * upload buffer was freed at startup. Its icons share the framebuffers
+ * and need no separate release. Keep graphics running across tab changes.
  */
 void framebuffer_shutdown(void);
 
@@ -93,6 +128,13 @@ void framebuffer_shutdown(void);
  * Call after all screen elements have been drawn. The graphics chip has
  * finished reading this frame's textures by the time this returns. The
  * previous display area can take the next drawing.
+ *
+ * @verbatim
+ *                  Before swap     After the next vertical blank
+ *   LCD reads           B                       A
+ *   GE draws into       A                       B
+ *   Keys / symbols     A / B                   A / B
+ * @endverbatim
  */
 void framebuffer_swap_buffers(void);
 
@@ -128,6 +170,14 @@ void framebuffer_fill_rect(int x, int y, int width, int height, unsigned int col
  * Keep the page and its pixel array alive until the frame has finished.
  * Missing or invalid regions draw nothing, which also handles a missing
  * optional theme panel.
+ *
+ * @verbatim
+ *   Source in a page           Destination on the LCD
+ *   (u, v) ┌────────┐          (x, y) ┌────────┐
+ *          │ region │ ──────────────→ │ pixels │
+ *          └────────┘                 └────────┘
+ *   u and v choose the picture. x and y place its top left.
+ * @endverbatim
  *
  * @param x Left LCD coordinate in pixels.
  * @param y Top LCD coordinate in pixels.

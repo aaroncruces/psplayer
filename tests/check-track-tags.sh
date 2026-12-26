@@ -51,5 +51,5 @@ PY
 # Compare with the reviewed original Ready screen, including the clock.
 # The exit test also confirms that decoding starts after the large tag.
 bash scripts/ppsspp-test.sh --exit "$work/EBOOT.PBP" | tee "$work/run.log"
-grep -qx 'ready ec8c5378bb0e8567ed486c2c86ed05c33ea0c10776a2c523ec75c0aa68a0be94' "$work/run.log"
+grep -qx 'ready 7c207aaaa4b246d5d88db75defa9da67b8c969f04585df1ba16ef3fd88ee3310' "$work/run.log"
 echo "PASS UTF-16 labels, artist precedence, large picture skip and playback"

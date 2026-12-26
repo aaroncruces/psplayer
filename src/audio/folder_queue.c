@@ -98,6 +98,20 @@ void folder_queue_prepare_demo(const TrackInfo *info) {
  * @param change Whether we are replaying, staying in this folder or leaving it.
  */
 static void play_track(enum track_change change) {
+    /* With two folders before the music, selecting the second song
+     * gives index = 2 + 2 - 1 = 3. Both workers need the same name.
+     *
+     *   row in order      0        1        2        3        4
+     *                   [Live]  [Bonus]  [A.mp3]  [B.mp3]  [C.mp3]
+     *   song number                         1        2        3
+     *                                                ↓
+     *                                      folder/B.mp3
+     *                                    ↙              ↘
+     *                          audio request           file request
+     *                          play samples            read tags and art
+     *
+     * On replay we only take the left path. Browsing another folder
+     * can change the highlighted row without changing this list. */
     /* Convert the song number to a row only here, when we need a
      * filename. The arrow reads the directories field in the list that
      * order points to. */

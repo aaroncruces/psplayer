@@ -41,10 +41,10 @@ for variant in "${variants[@]}" large_baseline large_progressive jpeg_suffix jpe
             expected=7B7D7B ;;
         oversized)
             magick -size 513x2 xc:blue "png24:$album/cover.png"
-            expected=DFE4E8 ;;
+            expected=DEE7EF ;;
         invalid)
             printf 'broken PNG' > "$album/cover.png"
-            expected=DFE4E8 ;;
+            expected=DEE7EF ;;
         crop|adam7)
             # The middle 168 columns must survive. If the crop starts at
             # x=0, a green strip will be visible at the left. Compare the

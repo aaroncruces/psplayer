@@ -16,7 +16,7 @@ case ${1:-} in
     --exit) mode=exit; shift ;;
 esac
 eboot=$(realpath "${1:-release/EBOOT.PBP}")
-atlas="$(dirname "$eboot")/themes/classic/icons.rgba8888"
+atlas="$(dirname "$eboot")/themes/classic/icons.rgba4444"
 test -f "$eboot" || { echo "Build PSPlayer before testing." >&2; exit 1; }
 for tool in ffmpeg unshare ip ppsspp-headless node magick timeout; do
     command -v "$tool" >/dev/null || { echo "Missing test dependency: $tool" >&2; exit 1; }

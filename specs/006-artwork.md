@@ -2,6 +2,33 @@
 
 [Function index](functions/README.md) · [Measured costs](004-mvp-alignment.md#step-6-evidence) · [Playback tests](003-playback-tests.md#folder-artwork)
 
+## When do we decode again?
+
+Follow a song in a folder with a 1200 × 1200 JPEG. The file worker
+owns one finished picture and the name of the folder it belongs to.
+The GE draws that picture on demand without opening the JPEG.
+
+```mermaid
+flowchart TB
+    request["Song opens and tags are read"] --> hit{"Finished picture for this folder?"}
+    hit -->|Yes| use["Reuse the same picture address"]
+    hit -->|No| clear["Forget the previous folder name"]
+    clear --> candidate{"Usable cover file?"}
+    candidate -->|"JPEG example"| reduce["1200 × 1200 → 300 × 300 during decode"]
+    candidate -->|"PNG up to 512 per side"| sample["Sample the center into 168 × 168 pixels"]
+    reduce --> sample
+    sample --> store["Publish one 256 × 256 RGB565 page in RAM"]
+    store --> use
+    use --> draw["GE draws at LCD position 19, 47"]
+    candidate -->|"All candidates failed"| fallback["Show the placeholder and keep playback running"]
+```
+
+The arrows describe a request that stays current. A cancelled request
+can finish reading, but main discards its reply. A folder change can
+replace the single cached picture. Restarting the player loses the cache.
+The planned disk cache belongs under the application directory. No
+generated files go into the music folder.
+
 ## Read this path first
 
 How can the old cover stay visible while the player starts making a
@@ -77,7 +104,7 @@ The folder name is a cache key. Editing the image in place requires a
 different folder selection or a restart to see the change.
 
 ## Functions in reading order
-### [`cover_load`](../src/audio/cover.c#L519)
+### [`cover_load`](../src/audio/cover.c#L552)
 
 The folder name written in cover_folder is our promise that every visible
 pixel belongs to that folder. Suppose we start replacing album A with B and
@@ -99,8 +126,13 @@ const TextureRegion *cover_load(const char *folder, const atomic_uint *cancelled
      * wrong request. We need only the cancellation number itself, so an
      * atomic read with memory_order_relaxed is sufficient. */
     if (atomic_load_explicit(cancelled, memory_order_relaxed)) return NULL;
-    /* The current folder can reuse the complete page. Invalidate its key
-     * before any other decoder can overwrite even one pixel. */
+    /* A successful decode is the only way to publish a folder name.
+     *
+     *   Song 2 in A → key A → reuse the finished pixels
+     *   Song 1 in B → key A → clear key → try B → publish B on success
+     *                                           → leave empty on failure
+     *
+     * With no key, partial rows from a failed attempt cannot be a hit. */
     if (!strcmp(folder, cover_folder)) return &cover_region;
     cover_folder[0] = 0;
     /* In const char *const, the first const protects the letters, and the
@@ -168,7 +200,7 @@ const TextureRegion *cover_load(const char *folder, const atomic_uint *cancelled
 
 </details>
 
-### [`prepare_crop`](../src/audio/cover.c#L91)
+### [`prepare_crop`](../src/audio/cover.c#L100)
 
 Imagine a 240 by 168 photo. The largest square we can take is 168 pixels
 wide. That leaves 72 columns to remove. Taking 36 off each side keeps the
@@ -184,6 +216,18 @@ pixel.
 
 ```c
 static void prepare_crop(Crop *crop, unsigned int width, unsigned int height) {
+    /* Here width and height describe what the decoder returns. For
+     * 240 × 168 there is no vertical margin. Right edges are exclusive.
+     *
+     *     0     36                   204    240
+     *     ┌──────┬────────────────────┬──────┐
+     *     │ skip │  keep 168 columns  │ skip │
+     *     │  36  │    36 ... 203      │  36  │
+     *     └──────┴────────────────────┴──────┘
+     *            ↓                    ↓
+     *         output 0          stop before 168
+     *
+     * A tall cover has the same margins above and below instead. */
     /* Choose the shorter side so the square never reaches past either
      * edge. Integer division drops a fraction. If we need to remove an
      * odd number of columns, the extra one comes off the right. */
@@ -203,7 +247,7 @@ static void prepare_crop(Crop *crop, unsigned int width, unsigned int height) {
 
 </details>
 
-### [`sample_row`](../src/audio/cover.c#L164)
+### [`sample_row`](../src/audio/cover.c#L185)
 
 Suppose the source is only two pixels tall. To fill 168 rows, the screen
 needs the first source row 84 times. A single if would fill only one. The
@@ -252,7 +296,7 @@ static void sample_row(Crop *crop, const unsigned char *row, unsigned int y,
 
 </details>
 
-### [`cover_pixel`](../src/audio/cover.c#L124)
+### [`cover_pixel`](../src/audio/cover.c#L145)
 
 A PNG can say how much of the background shows through a pixel. That fourth
 value is called alpha. Our final picture has room for only red, green and
@@ -291,7 +335,7 @@ static unsigned short cover_pixel(const unsigned char *p, int channels) {
 
 </details>
 
-### [`jpeg_progress`](../src/audio/cover.c#L231)
+### [`jpeg_progress`](../src/audio/cover.c#L252)
 
 Suppose you switch albums while the file worker is still reading the
 first picture. A progressive JPEG may need several passes before the
@@ -314,7 +358,7 @@ static void jpeg_progress(j_common_ptr codec) {
 
 </details>
 
-### [`decode_jpeg`](../src/audio/cover.c#L291)
+### [`decode_jpeg`](../src/audio/cover.c#L312)
 
 Check the original dimensions, estimate the extra storage for multi-scan
 images and select the smallest reduction that fits the row buffer.
@@ -372,6 +416,18 @@ static int decode_jpeg(FILE *file, const atomic_uint *cancelled) {
     /* Start with a scale of 1/1 so smaller files keep their original rows. */
     jpeg.scale_num = 1;
     jpeg.scale_denom = 1;
+    /* Trace a 1200 × 1200 cover through the row decoder.
+     *
+     *   divisor 1      2       4
+     *   width 1200 → 600 → 300     fits the 512-pixel limit
+     *                        ↓
+     *                  one row at a time
+     *                        ↓
+     *                  168 × 168 crop → 256 × 256 page in RAM
+     *
+     * These are candidate widths. Only the chosen size is decoded.
+     * Reducing the output does not remove the separate working space
+     * a progressive image needed in the check above. */
     /* Double the divisor until both edges fit. For 1200, dividing by
      * two still gives 600. Four gives 300. Compare before division so
      * a 513-pixel edge never rounds down to the allowed 512. */
@@ -436,7 +492,7 @@ failed:
 
 </details>
 
-### [`jpeg_error`](../src/audio/cover.c#L212)
+### [`jpeg_error`](../src/audio/cover.c#L233)
 
 The JPEG library calls this function when it cannot continue. Its usual
 response would end the program, stopping the music because of a broken
@@ -458,7 +514,7 @@ static void jpeg_error(j_common_ptr codec) {
 
 </details>
 
-### [`cmyk_to_rgb`](../src/audio/cover.c#L256)
+### [`cmyk_to_rgb`](../src/audio/cover.c#L277)
 
 Some JPEGs describe ink on paper. Their four numbers represent cyan,
 magenta, yellow and black (CMYK). Cyan takes away red light, magenta takes
@@ -494,7 +550,7 @@ static void cmyk_to_rgb(unsigned char *row, unsigned int width, int inverted) {
 
 </details>
 
-### [`decode_png`](../src/audio/cover.c#L414)
+### [`decode_png`](../src/audio/cover.c#L447)
 
 A black and white PNG might store just a brightness. Another might store a
 number that means "look up this color in a table". We ask libpng to turn

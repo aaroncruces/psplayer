@@ -92,7 +92,7 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 - [x] Verify [single-track playback](specs/playback-review.md), pause, resume, stop, natural completion and invalid input in PPSSPP.
 - [x] Listen on the [PSP-3000](specs/003-playback-tests.md#psp-3000-listening-check) and confirm Cross, natural completion and START shutdown with the USB demo.
-- [ ] Investigate [Media Engine waits at startup](specs/003-playback-tests.md#decoder-retest-on-psp-3000) and [at 00:05 and 00:01](specs/003-playback-tests.md#psp-3000-listening-check). Compare USB streaming with Memory Stick playback. Keep screenshots separate from listening runs.
+- [ ] Investigate [Media Engine waits at startup](specs/003-playback-tests.md#decoder-retest-on-psp-3000) and [at 00:05 and 00:01](specs/003-playback-tests.md#psp-3000-listening-check). The [Kaizin run](specs/003-playback-tests.md#kaizin-startup-wait) also stalled on Memory Stick playback during MP3 setup. Keep screenshots separate from listening runs.
 - [x] Use full channel gain on every MP3 block and verify the argument in PPSSPP. Leave volume changes to the physical +/− buttons.
 - [x] Repeat the [full-gain listening check](specs/003-playback-tests.md#full-gain-listening-check). Both physical volume buttons worked. The demo still sounded quiet.
 - [ ] Compare the same MP3 in PSPlayer and the native PSP player at the same system volume and on the same output.
@@ -133,6 +133,7 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Read UTF-16 ID3v2.3 and v2.4 text, prefer TPE1 over TPE2, and skip embedded pictures to reach later text. The user confirmed metadata on the PSP.
 - [ ] Investigate [Japanese song titles](specs/theme-design.md#japanese-song-titles) in Now Playing and Browse. Check the user's YOASOBI songs on their PSP.
 - [x] Confirm [large folder JPEGs](specs/006-artwork.md#large-folder-jpegs) and a steady cover between songs on the user's PSP with the Eve collection.
+- [x] Confirm the [steady Pause label](specs/003-playback-tests.md#keeping-the-center-button-still) when skipping tracks on the PSP.
 - [x] Keep labels and artwork together while skipping within an album. The user confirmed the [transition on their PSP](specs/003-playback-tests.md#keeping-a-cover-steady-between-songs).
 
 ### Themes and rendering
@@ -143,6 +144,8 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Define [32 × 20 icon cells and screen anchors](specs/theme-design.md#texture-pages-and-coordinates) for Classic.
 - [x] Pack 21 PNG or BMP sources into two sheets. [Load them into the framebuffer margins](specs/functions/framebuffer.md#load_icons) once and verify both sheets and unused rows in PPSSPP.
 - [x] Review the Classic icons on the user's PSP-3000. The user approved the appearance and chose to keep it.
+- [x] Verify [RGB565 buffers with RGBA4444 icons](specs/003-playback-tests.md#rgb565-screen-and-rgba4444-icons) on the PSP-3000. Both Kaizin tracks played after a reset. The listener requested sharper outlines.
+- [x] Check the [sharp Classic outlines](specs/003-playback-tests.md#sharp-classic-outlines) on the PSP-3000.
 - [ ] Draw text, icons, album art, controls, and overlays on the GPU using reusable textures and geometry.
 - [x] Skip unchanged frames and verify that playback and input remain responsive.
 - [ ] Create the iPod Classic-inspired default theme and document how to override individual elements. Review [Browse and Now Playing](specs/theme-design.md#current-visual-baseline) together.

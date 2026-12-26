@@ -44,6 +44,8 @@ int now_playing_update(InputAction action);
  *
  * Call inside a drawing frame after main accepts any new song details or
  * playback state. Missing information has a visible fallback. Drawing never
- * waits for an MP3 or picture to finish loading.
+ * waits for an MP3 or picture to finish loading. During a skip the
+ * header may show Loading while the center label stays on Pause.
+ * If opening fails, the next draw offers Play so the listener can retry.
  */
 void now_playing_render(void);

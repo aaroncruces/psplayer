@@ -218,6 +218,25 @@ int file_browser_screen_update(unsigned int actions) {
  * belong to a completely different album.
  */
 void file_browser_screen_render(void) {
+    /* Follow the y coordinates from the tabs to the bottom hints.
+     * The list occupies the same space even when only one row is live.
+     *
+     *     0 ┌───────────────────────┬───────────────────────┐
+     *       │      Browse           │  Now Playing    L  R  │
+     *    27 ├───────────────────────┴───────────────────────┤
+     *       │  Folder                         Up Down  6/12 │
+     *    51 ├───────────────────────────────────────────────┤
+     *       │  slot 0 = entries[first]                      │
+     *    71 │  slot 1                 each row is 20 high   │
+     *       │   ...                                         │
+     *   191 │  slot 7 ends at y = 210                       │
+     *   213 ├───────────────────────────────────────────────┤
+     *   226 │  Current song                           00:47 │
+     *   255 │  Open    Up    Pause    Stop    Skip    Exit  │
+     *   271 └───────────────────────────────────────────────┘
+     *
+     * The counter follows the highlighted row. The bottom song comes
+     * from the playing list even when the two lists are different. */
     /* line is a temporary string. The drawing code reads it immediately
      * and saves the letters' positions. We can therefore reuse the same
      * 66 bytes for the next row. */

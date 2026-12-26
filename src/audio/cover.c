@@ -59,7 +59,16 @@ static char cover_folder[MUSIC_PATH_SIZE];
 static unsigned short pixels[COVER_TEXTURE_SIZE * COVER_TEXTURE_SIZE] __attribute__((aligned(64)));
 /* cover_page tells the graphics chip where the whole array lives.
  * cover_region picks the square at its top left. The drawing code
- * separately chooses where that square appears on the LCD. */
+ * separately chooses where that square appears on the LCD.
+ *
+ *   pixels[]      |<────── 256 stored colors per row ──────>|
+ *   row 0         [168 sampled colors       ][88 unused     ]
+ *   row 1         [168 sampled colors       ][88 unused     ]
+ *   ...           ...
+ *   row 167       [168 sampled colors       ][88 unused     ]
+ *
+ * Row 1 begins at pixels[256], byte 512. Using pixels[168] there
+ * would make the second row start in the blank end of the first. */
 static const TexturePage cover_page = {
     pixels, COVER_TEXTURE_SIZE, COVER_TEXTURE_SIZE, COVER_TEXTURE_SIZE, TEXTURE_RGB565
 };
@@ -89,6 +98,18 @@ typedef struct crop {
  * @param height Validated source height in pixels.
  */
 static void prepare_crop(Crop *crop, unsigned int width, unsigned int height) {
+    /* Here width and height describe what the decoder returns. For
+     * 240 × 168 there is no vertical margin. Right edges are exclusive.
+     *
+     *     0     36                   204    240
+     *     ┌──────┬────────────────────┬──────┐
+     *     │ skip │  keep 168 columns  │ skip │
+     *     │  36  │    36 ... 203      │  36  │
+     *     └──────┴────────────────────┴──────┘
+     *            ↓                    ↓
+     *         output 0          stop before 168
+     *
+     * A tall cover has the same margins above and below instead. */
     /* Choose the shorter side so the square never reaches past either
      * edge. Integer division drops a fraction. If we need to remove an
      * odd number of columns, the extra one comes off the right. */
@@ -332,6 +353,18 @@ static int decode_jpeg(FILE *file, const atomic_uint *cancelled) {
     /* Start with a scale of 1/1 so smaller files keep their original rows. */
     jpeg.scale_num = 1;
     jpeg.scale_denom = 1;
+    /* Trace a 1200 × 1200 cover through the row decoder.
+     *
+     *   divisor 1      2       4
+     *   width 1200 → 600 → 300     fits the 512-pixel limit
+     *                        ↓
+     *                  one row at a time
+     *                        ↓
+     *                  168 × 168 crop → 256 × 256 page in RAM
+     *
+     * These are candidate widths. Only the chosen size is decoded.
+     * Reducing the output does not remove the separate working space
+     * a progressive image needed in the check above. */
     /* Double the divisor until both edges fit. For 1200, dividing by
      * two still gives 600. Four gives 300. Compare before division so
      * a 513-pixel edge never rounds down to the allowed 512. */
@@ -521,8 +554,13 @@ const TextureRegion *cover_load(const char *folder, const atomic_uint *cancelled
      * wrong request. We need only the cancellation number itself, so an
      * atomic read with memory_order_relaxed is sufficient. */
     if (atomic_load_explicit(cancelled, memory_order_relaxed)) return NULL;
-    /* The current folder can reuse the complete page. Invalidate its key
-     * before any other decoder can overwrite even one pixel. */
+    /* A successful decode is the only way to publish a folder name.
+     *
+     *   Song 2 in A → key A → reuse the finished pixels
+     *   Song 1 in B → key A → clear key → try B → publish B on success
+     *                                           → leave empty on failure
+     *
+     * With no key, partial rows from a failed attempt cannot be a hit. */
     if (!strcmp(folder, cover_folder)) return &cover_region;
     cover_folder[0] = 0;
     /* In const char *const, the first const protects the letters, and the

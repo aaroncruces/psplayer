@@ -12,6 +12,22 @@ song saved.
 
 ## Native audio
 
+```mermaid
+flowchart LR
+    song["MP3 file"] -->|"refill"| ring["16 KiB compressed input"]
+    ring --> codec["PSP MP3 decoder"]
+    codec --> pcm["9 KiB decoded audio capacity"]
+    pcm -->|"one block at a time"| channel["PSP stereo output"]
+    channel -->|"frames submitted"| time["Elapsed seconds"]
+```
+
+In [decoder_open](#decoder_open) follow the two arrays in the setup
+record. A full decoded block holds 1,152 left and right pairs. In
+[decoder_read](#decoder_read) follow the address of that block to
+[audio_output_write](#audio_output_write). The player counts each
+pair once after successful submission. At 44,100 pairs per second,
+one full block represents about 26 milliseconds of music.
+
 Take a song recorded at 44,100 stereo frames per second. Each frame is a
 left and right sample taken at the same instant. Each sample uses two
 bytes, so a block of 1,152 frames occupies 4,608 bytes and lasts about
@@ -249,10 +265,20 @@ int decoder_open(const char *path) {
     if (sceMp3InitResource() < 0) goto failed;
     stage = POOL_READY;
 
-    /* A name after a dot tells C which field to fill. The first pair
-     * marks the part of the file to play. The next two pairs give each
-     * array's starting address and size in bytes. sizeof reads the full
-     * array size here. */
+    /* Each name following a dot selects a field in the PSP's setup
+     * record. The first two values are byte positions in the file.
+     * The remaining pairs give the PSP addresses and capacities in RAM.
+     *
+     *   MP3 file     [optional ID3 tag][compressed stream ... )
+     *                                  start                 end
+     *                                    ↓ refill as requested
+     *   input        [16 KiB of compressed bytes, reused in a ring]
+     *                                    ↓ PSP decoder
+     *   pcm          [4,608 bytes of sound][4,608 bytes of sound]
+     *
+     * The last line shows capacity for two full stereo blocks. A read
+     * can return fewer frames. Always use the actual result. sizeof
+     * gives the full capacity here because input and pcm are arrays. */
     SceMp3InitArg config = {
         .mp3StreamStart = start, .mp3StreamEnd = end,
         .mp3Buf = input, .mp3BufSize = sizeof(input),
@@ -383,7 +409,7 @@ static int refill(int fd, int handle) {
 
 </details>
 
-### [`decoder_read`](../src/audio/decoder.c#L273)
+### [`decoder_read`](../src/audio/decoder.c#L283)
 
 This function has two answers. Its return value tells us how many stereo
 frames we got. The argument samples lets us put the address of the sound in

@@ -13,11 +13,11 @@ cp -R tmp/themes/classic "$work/themes/"
 # Reference RGB crops from the reviewed PPSSPP frames. The preview shows
 # muted speakers, headphones at 18 and speakers at 30 with HOLD engaged.
 preview=(
-    82b249bb2899cd68cb81c9608991e8a06f6b13ab189448723bc97d64b6021a26
-    a9adbf23b2b0e665704fba25724001cb0b48cfbff04708d7930ff222e514179c
-    70151b9f249e869c3c93633df710bad7bcab8102d23f4ebb0ed8182cc22202a1
+    dfe373fadecfb315f951c97a96383f542e8cb225593fc43cbb970252937c763e
+    43b882d8c3f319d0091147aafc789fd692c90c837281ac95a4a7cdba25c37ff3
+    5d68232fec18ad6cd3008cf1f8cade5e67e82bcaa113db77de6b070c58b4b294
 )
-speakers=1fd0352612021dbf8b603717a45be0446e75fca5dc1b0e944d515a95b96f9d3b
+speakers=1af657b9fbf10893c885a1e74ed7e5e938dd2a68498d4c32df2ec07e55ca0588
 for app in psplayer psplayer-preview; do
     # Place each PRX alongside the demo so both get the same music.
     cp "tmp/$app.prx" "$work/"

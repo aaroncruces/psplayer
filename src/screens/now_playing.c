@@ -148,6 +148,16 @@ int now_playing_update(InputAction action) {
  *        chip draws it.
  */
 static void draw_cover(const TrackInfo *track) {
+    /* The three layers share a corner area. Draw the largest first.
+     * Each end below is just outside the rectangle.
+     *
+     *   layer         start       size        end
+     *   shadow       (18,47)    172 × 172   (190,219)
+     *     border     (18,46)    170 × 170   (188,216)
+     *       picture  (19,47)    168 × 168   (187,215)
+     *
+     * At x = 187 you see the right border. At x = 188 and 189 the
+     * shadow is still visible. The placeholder fits the picture area. */
     /* Paint the larger shadow first, then a narrower border behind the
      * square image. All dimensions here are screen pixels. */
     framebuffer_fill_rect(COVER_X - 1, COVER_Y, COVER_SIZE + 4, COVER_SIZE + 4, 0xffd7d2cc);
@@ -194,6 +204,16 @@ static void draw_progress(unsigned int duration, unsigned int elapsed) {
      * the bar at 348 if the song outlasts its tag. Multiply before
      * dividing so integer division does not turn 47/94 into zero. */
     int width = duration ? (elapsed >= duration ? 348 : (int)(348 * elapsed / duration)) : 0;
+    /* Inside the border we paint the entire track gray, then cover
+     * the played part with blue. The last fill lightens its top 3 rows.
+     *
+     *    00:47    66                240                414    01:34
+     *             ┌──────────────────┬──────────────────┐
+     *             │ 174 blue pixels  │ 174 gray pixels  │
+     *             └──────────────────┴──────────────────┘
+     *
+     * For an unknown duration, both blue fills have zero width.
+     * The renderer skips them and leaves the whole bar gray. */
     framebuffer_fill_rect(65, 230, 350, 10, 0xffb9aea6);
     framebuffer_fill_rect(66, 231, 348, 8, 0xffe7e4e1);
     framebuffer_fill_rect(66, 231, width, 8, BLUE);
@@ -209,6 +229,16 @@ static void draw_progress(unsigned int duration, unsigned int elapsed) {
  * outcomes, an empty meter and no meter.
  */
 static void draw_device_status(void) {
+    /* Read across the strip at y = 209. Coordinates are horizontal
+     * centers for icons and left edges for text or bars.
+     *
+     *   216  230          312  323   364  390           450  456
+     *    |    |            |    |     |    [60 pixels    )    |
+     *   jack Headphones   lock HOLD  Vol   [blue  | gray )   15
+     *                                    or mute + Muted
+     *
+     * At step 15, blue stops just before x = 420. At step zero
+     * the empty meter is still meaningful. Unknown volume hides it. */
     /* A disconnected wired jack normally means the built-in speakers.
      * Leave unknown readings blank. HOLD is visible only while engaged. */
     if (device.headphones == 1) {
@@ -257,15 +287,36 @@ static void draw_device_status(void) {
  *        frame.
  *
  * Follow the calls from top to bottom as if looking at the screen. The
- * heading says what is happening now. The button label says what Cross will
- * do next. For example, when the heading says Playing the button should say
- * Pause.
+ * heading reports the current state. The blue button names the next
+ * available action. During a skip the heading can say Loading, but the
+ * next action is still Pause once the new song starts. Cross remains
+ * inactive while the audio thread is opening the song.
  *
  * The main loop has already gathered the information for this frame. All the
  * drawing calls use those same values so a song change cannot put the new
  * title next to the old artist.
  */
 void now_playing_render(void) {
+    /* Map the drawing calls below to a single 480 × 272 frame.
+     * Numbers down the left are y coordinates. The gaps are intentional.
+     *
+     *     0 ┌───────────────────────────────────────────────────┐
+     *       │  Playing             Now Playing          2 of 8  │
+     *    30 ├───────────────────────────────────────────────────┤
+     *    47 │  ┌──────────────────┐    text begins at x = 208   │
+     *    72 │  │                  │    Title                    │
+     *    95 │  │   168 × 168      │    Artist                   │
+     *   114 │  │   at (19,47)     │    Album                    │
+     *   159 │  │                  │    Prev   [ X Pause ]  Next │
+     *   209 │  │                  │    Output    HOLD    Volume │
+     *   215 │  └──────────────────┘                             │
+     *   230 │  00:47   [==============              ]    01:34  │
+     *   250 ├───────────────────────────────────────────────────┤
+     *   261 │  Files                Stop                   Exit │
+     *   271 └───────────────────────────────────────────────────┘
+     *
+     * Clear first. Later draws can cover earlier ones, just as the
+     * Cross key and its label cover part of the blue rectangle. */
     /* Borrow the selected record and the playback sample that triggered
      * this frame. The audio thread can continue while we draw. */
     const TrackInfo *track = &app_state.track;
@@ -321,14 +372,35 @@ void now_playing_render(void) {
     framebuffer_icon(ICON_NEXT, 421, 174);
     framebuffer_fill_rect(279, 159, 108, 30, BLUE);
     framebuffer_fill_rect(280, 160, 106, 1, 0xfff6bc71);
-    /* Pick the words that describe the next press. The first matching
-     * question mark wins. Loading also shows Play, but the button handler
-     * ignores that press until opening finishes. */
-    const char *action = state == PLAYBACK_PLAYING ? "Pause" :
-                         state == PLAYBACK_PAUSED ? "Resume" :
-                         state == PLAYBACK_FINISHED ? "Replay" : "Play";
+    /* A skip goes through Playing → Loading → Playing. Using Play in
+     * the middle would move Cross three pixels right for a frame and
+     * then back again. Keep Pause in both states, including repeated
+     * skips. The header still reports Loading until sound starts.
+     *
+     * Each line below pairs a state with the next available action.
+     * Stop returns to Idle. A failed open allows a retry with Play. */
+    static const char *const actions[] = {
+        [PLAYBACK_IDLE]     = "Play",
+        [PLAYBACK_LOADING]  = "Pause",
+        [PLAYBACK_PLAYING]  = "Pause",
+        [PLAYBACK_PAUSED]   = "Resume",
+        [PLAYBACK_FINISHED] = "Replay",
+        [PLAYBACK_ERROR]    = "Play"
+    };
+    const char *action = actions[state];
     /* Center the pair at x = 333, allowing 26 pixels for the key and gap. */
     int left = 333 - (26 + 7 * (int)strlen(action)) / 2;
+    /* For Pause, 26 + 5 × 7 = 61 pixels. Integer division gives a
+     * left edge of 333 - 30 = 303. The label starts at 329.
+     *
+     *   279             313       329                 387
+     *    ┌───────────────┬─────────┬───────────────────┐
+     *    │               X         Pause               │
+     *    └─────────────────────────────────────────────┘
+     *                    ↑         ↑
+     *               icon center   first letter
+     *
+     * Resume has an extra letter. Recompute both positions together. */
     framebuffer_icon(ICON_CROSS, left + 10, 174);
     framebuffer_text(left + 26, 170, action, WHITE);
     draw_device_status();

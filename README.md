@@ -8,6 +8,10 @@ The [function index](specs/functions/README.md) links each function to its
 explanation, full code and source location. To follow one button press,
 start with [what happens when you press Cross](specs/functions/README.md#what-happens-when-i-press-cross).
 
+Prefer pictures? Follow [one button from its file to the LCD](specs/functions/framebuffer.md#where-circle-lives).
+Each source diagram is readable in a text editor. The walkthroughs also
+include Mermaid diagrams for Markdown preview.
+
 The [MVP alignment tracker](specs/004-mvp-alignment.md) records the
 current architecture work. The [renderer walkthrough](specs/functions/framebuffer.md)
 shows how the PSP draws the existing screens with libGU. The
@@ -73,7 +77,10 @@ moving any files when there is no `MUSIC/` at the Memory Stick root.
 
 The [Classic theme](specs/theme-design.md#classic-icons) draws the key
 shapes and playback symbols from two small sheets in the hidden edges of
-the screen buffers. Edit [one icon](src/themes/classic/icons), then run
+the RGB565 screen buffers. The two RGBA4444 sheets share a 32 KiB
+file named `icons.rgba4444`. Update it together with the EBOOT.
+Edit [one icon](src/themes/classic/icons) or choose [sharp or smooth
+edges](specs/theme-design.md#choose-icon-edges) in Classic’s theme.ini, then run
 `./scripts/prepare-theme-assets.sh`. Copy `release/themes/classic/` beside
 the other installed themes and restart the player. If the sheet is missing,
 the buttons have short text hints. The legacy backgrounds are unnecessary.
@@ -95,7 +102,7 @@ python3 -B -m unittest discover -s tests
 python3 -B tests/check-c-docs.py
 bash scripts/ppsspp-test.sh        # One-song demo with the existing EBOOT
 bash scripts/ppsspp-test.sh --folders  # Separate queue and error checks
-bash tests/check-folder-art.sh    # Seven cover cases with MP3 playback
+bash tests/check-folder-art.sh    # 17 cover cases with MP3 playback
 ```
 
 Read the [Now Playing walkthrough](specs/003-now-playing.md), the
@@ -402,6 +409,12 @@ On a PSP Go internal storage setup, use `ef0:` instead of `ms0:`.
 For listening checks, leave the debugger idle from launch through Finished.
 Take Ready screenshots in a separate run. Two [PSP-3000 tests](specs/003-playback-tests.md#decoder-retest-on-psp-3000)
 stalled on Loading after a Ready capture.
+
+If Browse stays on Opening even for a known working album, finish the
+listening test before sending debug commands. A [Kaizin test](specs/003-playback-tests.md#kaizin-startup-wait)
+recovered after a PSPLink reset and relaunch of the same build.
+A reset unloads every test module. Wait for USB to reconnect and confirm
+the previous player is gone before loading the volume reader and player again.
 
 The easiest path is VS Code's Run and Debug panel:
 

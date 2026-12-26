@@ -13,6 +13,21 @@
  * copy. If there is no usable picture, the screen can draw the empty cover
  * instead. The worker tries cover.jpg, cover.jpeg and cover.png in order.
  * Album files stay untouched. The only cached copy lives in RAM.
+ *
+ * @verbatim
+ *   In RAM, 2 bytes per color            On Now Playing
+ *       0          168      256
+ *     0 ┌────────────┬────────┐           (19,47)
+ *       │   cover    │        │              ┌────────────┐
+ *       │ 168 × 168  │ unused │ ── GE ────→  │ 168 × 168  │
+ *   168 ├────────────┘        │              └────────────┘
+ *       │     unused          │                       (187,215)
+ *   256 └─────────────────────┘
+ * @endverbatim
+ *
+ * The numbers on the far edges mark where drawing stops. The last
+ * picture pixel on the LCD is at (186, 214). Even when the source
+ * JPEG is large, this one page occupies 128 KiB between songs.
  */
 #pragma once
 

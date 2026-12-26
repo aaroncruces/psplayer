@@ -154,7 +154,7 @@ int now_playing_poll(int hold) {
 
 </details>
 
-### [`draw_device_status`](../src/screens/now_playing.c#L211)
+### [`draw_device_status`](../src/screens/now_playing.c#L231)
 
 Think of a PSP muted at volume 15. The saved number is still 15, but drawing
 a half-full bar would hide the reason you hear nothing. We show Muted
@@ -171,6 +171,16 @@ separate padlock lets the listener see HOLD with either output. The
 
 ```c
 static void draw_device_status(void) {
+    /* Read across the strip at y = 209. Coordinates are horizontal
+     * centers for icons and left edges for text or bars.
+     *
+     *   216  230          312  323   364  390           450  456
+     *    |    |            |    |     |    [60 pixels    )    |
+     *   jack Headphones   lock HOLD  Vol   [blue  | gray )   15
+     *                                    or mute + Muted
+     *
+     * At step 15, blue stops just before x = 420. At step zero
+     * the empty meter is still meaningful. Unknown volume hides it. */
     /* A disconnected wired jack normally means the built-in speakers.
      * Leave unknown readings blank. HOLD is visible only while engaged. */
     if (device.headphones == 1) {

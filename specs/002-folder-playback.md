@@ -269,6 +269,25 @@ Resume when the song is paused.
 
 ```c
 void file_browser_screen_render(void) {
+    /* Follow the y coordinates from the tabs to the bottom hints.
+     * The list occupies the same space even when only one row is live.
+     *
+     *     0 ┌───────────────────────┬───────────────────────┐
+     *       │      Browse           │  Now Playing    L  R  │
+     *    27 ├───────────────────────┴───────────────────────┤
+     *       │  Folder                         Up Down  6/12 │
+     *    51 ├───────────────────────────────────────────────┤
+     *       │  slot 0 = entries[first]                      │
+     *    71 │  slot 1                 each row is 20 high   │
+     *       │   ...                                         │
+     *   191 │  slot 7 ends at y = 210                       │
+     *   213 ├───────────────────────────────────────────────┤
+     *   226 │  Current song                           00:47 │
+     *   255 │  Open    Up    Pause    Stop    Skip    Exit  │
+     *   271 └───────────────────────────────────────────────┘
+     *
+     * The counter follows the highlighted row. The bottom song comes
+     * from the playing list even when the two lists are different. */
     /* line is a temporary string. The drawing code reads it immediately
      * and saves the letters' positions. We can therefore reuse the same
      * 66 bytes for the next row. */
@@ -404,7 +423,7 @@ MusicFolder *folder_queue_scan_target(void) {
 
 </details>
 
-### [`folder_queue_start`](../src/audio/folder_queue.c#L152)
+### [`folder_queue_start`](../src/audio/folder_queue.c#L166)
 
 In a list with two folders and five songs, tapping row 4 selects song 3 of
 5. We keep the address of the entire list. Copying just the chosen name
@@ -484,6 +503,20 @@ inspects the moment before that reply.
 
 ```c
 static void play_track(enum track_change change) {
+    /* With two folders before the music, selecting the second song
+     * gives index = 2 + 2 - 1 = 3. Both workers need the same name.
+     *
+     *   row in order      0        1        2        3        4
+     *                   [Live]  [Bonus]  [A.mp3]  [B.mp3]  [C.mp3]
+     *   song number                         1        2        3
+     *                                                ↓
+     *                                      folder/B.mp3
+     *                                    ↙              ↘
+     *                          audio request           file request
+     *                          play samples            read tags and art
+     *
+     * On replay we only take the left path. Browsing another folder
+     * can change the highlighted row without changing this list. */
     /* Convert the song number to a row only here, when we need a
      * filename. The arrow reads the directories field in the list that
      * order points to. */
@@ -513,7 +546,7 @@ static void play_track(enum track_change change) {
 
 </details>
 
-### [`folder_queue_skip`](../src/audio/folder_queue.c#L195)
+### [`folder_queue_skip`](../src/audio/folder_queue.c#L209)
 
 Calculate the proposed song number before changing anything. At 8 of 8,
 adding one gives 9. Rejecting 9 leaves the screen at 8 of 8 and lets

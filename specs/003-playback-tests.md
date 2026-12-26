@@ -28,7 +28,7 @@ stages the [piano recording and cover](../tests/fixtures/README.md).
 | Visual check | The saved frames showed the cover and title, playback in progress and completion at 01:34. The demo captures do not enforce reference hashes. |
 | Still open | The test prints the peak, channel differences and block count without asserting their values. See the [hardware listening check](#psp-3000-listening-check) for the separate audio result. |
 
-### [`checkDecoder`](../tests/ppsspp-navigation.mjs#L202)
+### [`checkDecoder`](../tests/ppsspp-navigation.mjs#L215)
 
 The launcher retains decoder, output and worker events. Each playable
 track initializes the MP3 pool, reserves one output channel and releases
@@ -70,7 +70,7 @@ function checkDecoder(tracks) {
 
 </details>
 
-### [`checkFileWorker`](../tests/ppsspp-navigation.mjs#L233)
+### [`checkFileWorker`](../tests/ppsspp-navigation.mjs#L246)
 
 The file event and thread IDs differ from the audio worker IDs. One
 startup probe runs in the demo. The folder scenario includes the probe,
@@ -108,7 +108,7 @@ function checkFileWorker(text) {
 
 </details>
 
-### [`checkWorker`](../tests/ppsspp-navigation.mjs#L260)
+### [`checkWorker`](../tests/ppsspp-navigation.mjs#L273)
 
 The launcher retains kernel transitions. Each audio event flag identifies
 one worker lifetime. Only an explicit cancellation may leave the final
@@ -152,7 +152,7 @@ function checkWorker(job) {
 
 </details>
 
-### [`checkExit`](../tests/ppsspp-navigation.mjs#L294)
+### [`checkExit`](../tests/ppsspp-navigation.mjs#L307)
 
 Run `bash scripts/ppsspp-test.sh --exit` to press START during active
 output. Check that audio continues, then press SELECT. The test follows
@@ -189,7 +189,7 @@ async function checkExit() {
 
 </details>
 
-### [`checkAlbum`](../tests/ppsspp-navigation.mjs#L322)
+### [`checkAlbum`](../tests/ppsspp-navigation.mjs#L335)
 
 The client verifies silence at startup by counting logged calls, presses Cross and samples one output buffer. A channel release alone cannot establish audible sound or an exact duration.
 The clock test counts full 1,152-frame stereo blocks at 44.1 kHz. The
@@ -378,9 +378,104 @@ The debugger timed out reading a late folder frame once. Repeating the
 same run with unchanged images passed. The [hardware indicators](003-device-status.md)
 in the preview use simulated values.
 
-The user tried Classic on the PSP-3000, approved the appearance and
+The user tried the original 32-bit Classic on the PSP-3000, approved the appearance and
 asked to keep it. They did not report separate results for HOLD or
 headphones during this icon test.
+
+### RGB565 screen and RGBA4444 icons
+
+**Automated checks.** The fresh build decoded the packed Cross and Play
+pixels into four channels and compared each with the top four bits of
+its source. The red BMP replacement produced `0f f0` per pixel. PPSSPP
+passed the folder run, all six device status captures, UTF-16 tags,
+17 cover cases and playback with missing and truncated sheets. Both
+the normal and preview demo reached 01:34 with 3,609 output blocks.
+The [memory map](functions/framebuffer.md#where-circle-lives) explains
+why both addresses and the expected screen hashes changed.
+
+**PSP-3000.** The first hands-on run showed “Cannot play” for track
+1 of 14, `01 - Kaizin.mp3`. The requested capture identified buffer
+B at `0x04044000`, stride 512 and pixel format 0 (RGB565). The
+Browse footer showed the physical buttons from sheet A. The capture
+alone cannot identify the playback failure.
+After playback recovered, the listener liked the rest of the display
+and requested sharper button edges under theme author control.
+
+### Sharp Classic outlines
+
+The [packer](functions/asset-tools.md#texture) now gives all 21 icons
+hard silhouettes. The disposable build switched from sharp to smooth
+and back, checked that RGB stayed unchanged in all 16,384 pixels and
+verified that the original sharp file returned. A separate comparison
+confirmed that omitting the setting reproduced the previous smooth
+sheets byte for byte. A misspelled style failed before installation.
+One folder reference capture timed out on a debugger memory read.
+The replay completed without changes. The player binaries matched
+the smooth test byte for byte.
+
+**PSP-3000.** The listener confirmed playback and approved the sharp
+appearance. They saw the center caption flash from Pause to Play and
+back during a song change.
+
+### Keeping the center button still
+
+The regular screenshot check waits for a stable picture, so a short
+flash can escape it. A host probe called the real
+[now_playing_render](003-now-playing.md#now_playing_render) with
+Playing, Loading twice and Playing again. It recorded the Cross key
+center and the x coordinate of the text drawn at y = 170. Before the
+fix these went from (313, 329) to (316, 332) during Loading, then
+back. The corrected renderer drew Pause at (313, 329) on all four
+calls. Ready and Error still gave Play. Paused gave Resume, and the
+end of the album gave Replay.
+
+**PPSSPP.** The folder playback, status indicator and metadata checks
+passed with the sharp theme references unchanged.
+
+**PSP-3000.** The listener accepted the fix after checking the center
+button during skips. After SELECT, the PSP reconnected and the module
+list confirmed the player and reader had unloaded. The project bridge
+was closed.
+
+### Kaizin startup wait
+
+The listener reported “Cannot play” on track 1 before any screenshot.
+After the requested capture, track 2 stayed on “Opening”. The two
+observations have different amounts of evidence. The first worker had
+already exited and the player keeps no detailed record of its error.
+
+For the second attempt the audio thread still existed. Three thread
+readings showed 9,449 run clocks and 93 releases. Its wait ID belonged
+to `SceMediaEngineRpcWait`, with one waiter. The player's own audio
+event had RUN set and no waiter, so Pause could not explain the wait.
+
+In this particular volume build, PSPLink reported a text base of
+`0x08804000`. The matching ELF put the decoder's `stage` variable at
+offset `0x000b64c0`. Reading their sum, `0x088ba4c0`, gave 3.
+Derive both addresses again for a new build. In
+[decoder_open](playback-review.md#decoder_open), stage 3 means both
+modules have loaded. The next step is `sceMp3InitResource()`. The
+worker had yet to report success for that call, reserve a handle or
+supply the first compressed bytes. A stage value alone cannot prove
+the exact instruction, since cleanup also keeps the stage until it ends.
+
+The reset command timed out while USB reconnected. A fresh PSPLink
+prompt and module list confirmed both the old player and reader had
+unloaded before we launched the same two binaries again.
+
+**Listening result.** With the debugger idle the listener confirmed
+that both tracks now played. After SELECT the player and volume reader
+were absent from the module list. The project bridge was stopped.
+Keep the intermittent wait open. A successful retry rules out a
+permanent inability to play either file, but does not explain why
+the first attempt failed or prove that a screenshot caused the second.
+
+**If it recurs.** Check which message the listener saw. A completed
+failure needs the original SDK result, which this build does not retain.
+For a confirmed stall, inspect the worker and its wait object only once
+the listening test has ended. A pending Media Engine call still owns
+its resources. Avoid forcing that thread to exit or starting a second
+decoder alongside it. A fresh PSPLink session recovered both tracks here.
 
 ## Folder artwork
 
@@ -398,8 +493,8 @@ border and the placeholder text.
 | Broken JPEG and a half-opaque red PNG | Pink `FF7D7B` |
 | Broken JPEG and a grayscale PNG | Gray `848284` |
 | Broken JPEG and a half-opaque black grayscale PNG | Gray `7B7D7B` |
-| Broken JPEG and a 513 × 2 PNG | Placeholder `DFE4E8` |
-| Both files broken | Placeholder `DFE4E8` |
+| Broken JPEG and a 513 × 2 PNG | Placeholder `DEE7EF` |
+| Both files broken | Placeholder `DEE7EF` |
 | 240 × 168 indexed PNG with green side margins | Red left half and blue right half |
 | Same indexed PNG using Adam7 interlacing | Identical centered square |
 | Progressive 512 × 512 JPEG | Red `FF0000` |
@@ -455,7 +550,7 @@ Both layouts passed the direct launch and playback checks. PPSSPP's
 debugger timed out reading a frame on the first PSP/MUSIC run. A repeat
 with unchanged checks passed.
 
-### [`checkFolders`](../tests/ppsspp-navigation.mjs#L370)
+### [`checkFolders`](../tests/ppsspp-navigation.mjs#L383)
 
 Count the displayed frames as well as checking their contents. Browse
 should be the first frame and the album the second. An extra menu at
@@ -551,7 +646,7 @@ async function checkFolders() {
     await capture('stopped');
     await press('circle');
     // Stop keeps the queue for replay. The root now shows the L/R shortcut.
-    await capture('parent', '66c77e4e88c8c2462bb1a6060fb9677204c726022b1e48bc4b86da84804f83ce');
+    await capture('parent', 'a69bdb193279bc9d3c90c511ec217270067a5cbae695b01ae5d339c1e813d25e');
     // No parent exists here. Keep the selection available for replay.
     const stoppedRoot = displayStats();
     await press('circle');
@@ -567,7 +662,7 @@ async function checkFolders() {
 
 </details>
 
-### [`checkTone`](../tests/ppsspp-navigation.mjs#L158)
+### [`checkTone`](../tests/ppsspp-navigation.mjs#L171)
 
 At 44,100 samples per second a 1,152-frame buffer contains about 11.5 cycles of a 440 Hz tone. Counting upward zero crossings checks the left channel for that known signal.
 
@@ -649,10 +744,13 @@ Use the most recent display selection to read a single VRAM buffer. The
 other can legitimately contain a different screen. Compare each hidden row
 to the corresponding physical sheet before masking the margin. This catches
 a clear that damages a key even if the current screen never draws that key.
-Expect opaque black in the last 16 rows and throughout both margins on a
+Expect all zero bits in the last 16 rows and throughout both margins on a
 missing or short file. Compare two visible samples after masking the
-changing clock or progress area. Save the original
-unmasked crop. A missing display selection fails the check instead of
+changing clock or progress area. The raw hash uses two bytes per
+pixel. To save a PNG, read the unmasked buffer and expand the five,
+six and five color bits to eight bits each. For example, the red value
+in `0x001f` is five ones. Repeat the top three ones to get eight ones,
+or 255, in the PNG. A missing display selection fails the check instead of
 guessing which buffer is current.
 
 <details>
@@ -673,24 +771,24 @@ async function capture(name, expected, dynamic = false) {
         assert.equal(original.length, size);
         // Compare copies so neither clock mask alters the saved screenshot.
         const frame = Buffer.from(original);
-        // Each margin row is 128 bytes. After row 255 the last 16
+        // Each margin row is 64 bytes. After row 255 the last 16
         // rows should still have the opaque black from initialization.
         const page = address === 0x04000000 ? 0 : 1;
         for (let y = 0; y < 272; y++) {
-            const start = (y * 512 + 480) * 4;
+            const start = (y * 512 + 480) * 2;
             const offset = (page * 256 + y) * black.length;
-            const row = atlas?.length === 65536 && y < 256
+            const row = atlas?.length === 32768 && y < 256
                 ? atlas.subarray(offset, offset + black.length) : black;
             assert.ok(frame.subarray(start, start + black.length).equals(row),
                       `Unexpected VRAM margin in buffer ${page}, row ${y} on ${name}`);
             frame.fill(0, start, start + black.length);
         }
         if (dynamic === 'progress') {
-            frame.fill(0, 226 * 512 * 4, 244 * 512 * 4);
+            frame.fill(0, 226 * 512 * 2, 244 * 512 * 2);
         } else if (dynamic) {
             // Ignore the elapsed clock while selecting a stable browser frame.
             for (let y = 226; y < 234; y++) {
-                frame.fill(255, (y * 512 + 416) * 4, (y * 512 + 475) * 4);
+                frame.fill(255, (y * 512 + 416) * 2, (y * 512 + 475) * 2);
             }
         }
         if (!previous || !previous.equals(frame)) {
@@ -700,9 +798,22 @@ async function capture(name, expected, dynamic = false) {
         // Compare the masked copy, then save the original unmasked pixels.
         const digest = createHash('sha256').update(frame).digest('hex');
         if (expected && digest !== expected && attempt < 9) continue;
-        execFileSync('magick', ['-size', '512x272', '-depth', '8', 'rgba:-',
-            '-crop', '480x272+0+0', '+repage', process.argv[2] + '/' + name + '.png'],
-            { input: original });
+        // Convert only the visible pixels to RGB for inspection. The PSP
+        // puts red in the low five bits. Repeat the high bits to fill
+        // eight bits, so full red (31) becomes 255 instead of 248.
+        const rgb = Buffer.alloc(480 * 272 * 3);
+        let out = 0;
+        for (let y = 0; y < 272; y++) {
+            for (let x = 0; x < 480; x++) {
+                const word = original.readUInt16LE((y * 512 + x) * 2);
+                const r = word & 31, g = (word >> 5) & 63, b = word >> 11;
+                rgb[out++] = (r << 3) | (r >> 2);
+                rgb[out++] = (g << 2) | (g >> 4);
+                rgb[out++] = (b << 3) | (b >> 2);
+            }
+        }
+        execFileSync('magick', ['-size', '480x272', '-depth', '8', 'rgb:-',
+            process.argv[2] + '/' + name + '.png'], { input: rgb });
         if (expected) assert.equal(digest, expected, 'Unexpected screen: ' + name);
         console.log(name,digest);
         return digest;
@@ -713,7 +824,7 @@ async function capture(name, expected, dynamic = false) {
 
 </details>
 
-### [`press`](../tests/ppsspp-navigation.mjs#L126)
+### [`press`](../tests/ppsspp-navigation.mjs#L139)
 
 Send both edges of a button press. A finally block attempts release even when the delay is interrupted.
 
@@ -734,7 +845,7 @@ async function press(button) {
 
 </details>
 
-### [`log`](../tests/ppsspp-navigation.mjs#L137)
+### [`log`](../tests/ppsspp-navigation.mjs#L150)
 
 Read the current filtered log from the test directory passed on the command line.
 
@@ -747,7 +858,7 @@ const log = () => readFileSync(process.argv[2] + '/ppsspp.log', 'utf8');
 
 </details>
 
-### [`outputs`](../tests/ppsspp-navigation.mjs#L143)
+### [`outputs`](../tests/ppsspp-navigation.mjs#L156)
 
 The first pass checks the gain argument of every logged submission in the
 snapshot. A quieter block would otherwise disappear from the second pass,
@@ -772,7 +883,7 @@ function outputs() {
 
 </details>
 
-### [`releases`](../tests/ppsspp-navigation.mjs#L182)
+### [`releases`](../tests/ppsspp-navigation.mjs#L195)
 
 Count successful channel releases. A failed call or SDK import line must not count as a completed release.
 

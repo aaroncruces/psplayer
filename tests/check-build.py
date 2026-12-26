@@ -37,16 +37,43 @@ with tempfile.TemporaryDirectory() as folder:
     tmp, release = root / "tmp", root / "release"
     assert (release / "EBOOT.PBP").is_file() and (tmp / "psplayer.elf").is_file()
     assets = files(release / "themes")
-    sheet = Path("classic/icons.rgba8888")
+    sheet = Path("classic/icons.rgba4444")
     assert set(assets) == {sheet} and assets == files(tmp / "themes")
-    assert len(assets[sheet]) == 2 * 32 * 256 * 4
+    assert len(assets[sheet]) == 2 * 32 * 256 * 2
     # The first icon in each margin must match its own source. Catch
     # swapped sheets, accidental padding and changes in channel order.
     for page, name in enumerate(("cross", "play")):
         icon = root / f"src/themes/classic/icons/{name}.png"
         pixels = subprocess.check_output(["magick", icon, "-depth", "8", "rgba:-"])
-        start = page * 32 * 256 * 4
-        assert any(pixels) and assets[sheet][start:start + len(pixels)] == pixels
+        start = page * 32 * 256 * 2
+        # Classic keeps the RGB channels and gives each edge pixel
+        # either zero or full opacity. Half coverage rounds up.
+        assert any(pixels)
+        for i in range(32 * 20):
+            pos = start + i * 2
+            word = int.from_bytes(assets[sheet][pos:pos + 2], "little")
+            for channel in range(3):
+                assert (word >> (4 * channel)) & 15 == pixels[4 * i + channel] >> 4
+            assert word >> 12 == (15 if pixels[4 * i + 3] >= 128 else 0)
+    assert all(byte >> 4 in (0, 15) for byte in assets[sheet][1::2])
+    # Switching styles must refresh both installations. The same art
+    # should recover its original partial opacity and unchanged RGB.
+    settings = root / "src/themes/classic/theme.ini"
+    original = settings.read_text()
+    settings.write_text("[icons]\nedges = smooth\n")
+    make()
+    smooth = (tmp / "themes" / sheet).read_bytes()
+    assert smooth == (release / "themes" / sheet).read_bytes()
+    assert any(0 < byte >> 4 < 15 for byte in smooth[1::2])
+    assert len(smooth) == len(assets[sheet])
+    for i in range(0, len(smooth), 2):
+        word = int.from_bytes(smooth[i:i + 2], "little")
+        sharp = int.from_bytes(assets[sheet][i:i + 2], "little")
+        assert (word & 0xfff) == (sharp & 0xfff)
+        assert sharp >> 12 == (15 if word >> 12 >= 8 else 0)
+    settings.write_text(original)
+    make()
+    assert assets == files(tmp / "themes") == files(release / "themes")
     assert (tmp / "store/settings.ini").read_bytes() == (release / "store/settings.ini").read_bytes()
     assert not list((root / "src").rglob("*.rgb565"))
     print("PASS fresh build and matching runtime assets", flush=True)
@@ -87,7 +114,7 @@ with tempfile.TemporaryDirectory() as folder:
         assert (output / "store/settings.ini").read_text() == "custom"
         assert (output / "themes/local/cover.bin").read_bytes() == b"local"
     updated = (tmp / "themes" / sheet).read_bytes()
-    assert updated[:32768] == assets[sheet][:32768]
-    assert updated[32768:32768 + 32 * 20 * 4] == bytes([255, 0, 0, 255]) * 640
+    assert updated[:16384] == assets[sheet][:16384]
+    assert updated[16384:16384 + 32 * 20 * 2] == bytes([0x0f, 0xf0]) * 640
     assert (release / "themes" / sheet).read_bytes() == b"edited"
     print("PASS clean rebuild packed a BMP replacement and preserved local edits")

@@ -8,6 +8,35 @@ This records the existing prototype. The [first release](first-release.md)
 also calls for features that are still pending, including saved playback
 position, embedded artwork and a persistent cover cache.
 
+## Two requests for one song
+
+Press Right on song 2 of a folder. You can see the number change to 3
+before the title changes. Sound and labels take different paths.
+
+```mermaid
+flowchart TB
+    choice["Right • choose song 3"] --> queue["Queue builds the filename"]
+    queue --> audio["Audio thread • native MP3 decoder"]
+    queue --> reader["File thread • read tags and find folder art"]
+    audio --> output["Stereo samples to the PSP"]
+    audio -->|"state and elapsed seconds"| main["Main updates app_state"]
+    reader -->|"latest completed reply"| main
+    main --> browse["Browse • queue filename and clock"]
+    main --> player["Now Playing • title, artist, album and cover"]
+```
+
+[play_track](002-folder-playback.md#play_track) keeps the previous
+labels together until [file_worker_poll](005-file-worker.md#file_worker_poll)
+returns the new record. Clearing it on every skip caused a one-frame
+flash of the filename, “Unknown artist” and the placeholder. On a
+folder change, the old cover must be released before the file thread
+can write new colors. A rejected file request falls back to the new
+filename immediately because there will be no reply.
+
+See the [Now Playing layout](#now_playing_render),
+[Browse row positions](002-folder-playback.md#file_browser_screen_render)
+and [how one frame reaches the LCD](functions/framebuffer.md#one-frame-from-pause-to-the-lcd).
+
 ## Follow one button press
 
 | Moment | What changes | Owner |
@@ -79,8 +108,17 @@ int main(void) {
 	sceCtrlSetSamplingCycle(0);
 	sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
 
-	/* Prepare the display and preserve the user's settings. Browse needs
-	 * only the shared font and colored rectangles to draw its first frame. */
+	/* Both screens share the same resources. Initialization prepares
+	 * the font and loads Classic once before either screen draws.
+	 *
+	 *    Main RAM                         VRAM
+	 *    32 KiB font                      A and B, 272 KiB each
+	 *    32 KiB command list              including both icon sheets
+	 *    32 KiB icon copy ── upload ────→ 16 KiB keys + 16 KiB symbols
+	 *          ↓
+	 *    free the temporary copy before opening the demo or Browse
+	 *
+	 * Missing icons leave short key labels. The player still opens. */
 	framebuffer_init();
 	initSettingsState();
 
@@ -165,11 +203,18 @@ int main(void) {
 			 * only when its rows are visible. */
 			if (app_state.active_screen == FILE_BROWSER) redraw = 1;
 		} else if (files) {
-			/* The remaining kind of reply describes a song. Assignment copies the
-			 * letters of the title and artist into app_state. For the picture it
-			 * copies just an address. The actual picture stays in the file
-			 * thread's memory. Save the reply now because the next poll can reuse
-			 * it. */
+			/* A song reply replaces all the labels in one assignment. On a
+			 * skip within an album, this is the first time the new labels
+			 * become visible. The next poll can reuse the reply.
+			 *
+			 *    FileResult.track             app_state.track
+			 *    title, artist, album ─copy─→ title, artist, album
+			 *    duration             ─copy─→ duration
+			 *    cover address        ─copy─→ cover address
+			 *          └──────────→ one RGB565 page ←─────┘
+			 *
+			 * The file worker owns the pixels. A missing cover copies
+			 * a NULL address, which asks Now Playing for a placeholder. */
 			app_state.track = files->track;
 			/* A title arriving in the background should not wake a screen
 			 * that never displays it. */
@@ -197,9 +242,16 @@ int main(void) {
 		 * wait for complete rows or an error message. Leave redraw set while it
 		 * waits. */
 		if (redraw && (app_state.active_screen != FILE_BROWSER || file_browser_ready())) {
-			/* Draw into the image the LCD is not showing. Swap the two images only
-			 * once the new one is complete. Clear redraw so an unchanged screen
-			 * takes no drawing work next time. */
+			/* Follow a press of Pause through these three calls.
+			 *
+			 *   begin     CPU starts a list in RAM
+			 *   render    CPU adds rectangles and text → GE draws Paused
+			 *   swap      wait for GE → queue switch → wait for VBlank
+			 *                                                  ↓
+			 *                                      LCD now shows Paused
+			 *
+			 * The CPU never copies a whole canvas to VRAM. The GE draws
+			 * there directly. Clear redraw so a quiet turn can sleep. */
 			framebuffer_begin_frame();
 			render_current_screen();
 			framebuffer_swap_buffers();
@@ -402,7 +454,7 @@ int now_playing_update(InputAction action) {
 
 </details>
 
-### [`folder_queue_play`](../src/audio/folder_queue.c#L134)
+### [`folder_queue_play`](../src/audio/folder_queue.c#L148)
 
 Stop leaves the position unchanged, so Cross can use the same name again.
 Pass `REPLAY_TRACK` to keep the current title and cover. Position zero
@@ -722,11 +774,26 @@ static void render_current_screen(void) {
 
 </details>
 
-### [`now_playing_render`](../src/screens/now_playing.c#L268)
+### [`now_playing_render`](../src/screens/now_playing.c#L299)
 
 Follow the calls from top to bottom as if looking at the screen. The heading
-says what is happening now. The button label says what Cross will do next.
-For example, when the heading says Playing the button should say Pause.
+reports the current state. The blue button names the next available
+action. Try Right while a song is playing. The header can change to
+Loading for a moment. Cross will be available again when the song
+starts or fails to open. The label stays on Pause while we wait.
+
+The action table uses names from PlaybackState as array indexes. For
+example, `[PLAYBACK_LOADING] = "Pause"` makes the same five letters
+appear during Loading and Playing. With the same text width, both the
+key and the caption stay put. This uses the playback state main already
+sampled. There is no second state to update on a rapid skip.
+
+| Header | Button | Cross center x | Label x |
+| --- | --- | ---: | ---: |
+| Ready or Cannot play | Play | 316 | 332 |
+| Loading or Playing | Pause | 313 | 329 |
+| Paused | Resume | 309 | 325 |
+| Finished | Replay | 309 | 325 |
 
 Press Cross and follow the icons. The header changes from a blue play
 triangle to pause bars. The physical Cross key stays on the blue button
@@ -752,6 +819,26 @@ latest cached device snapshot just below the playback controls.
 
 ```c
 void now_playing_render(void) {
+    /* Map the drawing calls below to a single 480 × 272 frame.
+     * Numbers down the left are y coordinates. The gaps are intentional.
+     *
+     *     0 ┌───────────────────────────────────────────────────┐
+     *       │  Playing             Now Playing          2 of 8  │
+     *    30 ├───────────────────────────────────────────────────┤
+     *    47 │  ┌──────────────────┐    text begins at x = 208   │
+     *    72 │  │                  │    Title                    │
+     *    95 │  │   168 × 168      │    Artist                   │
+     *   114 │  │   at (19,47)     │    Album                    │
+     *   159 │  │                  │    Prev   [ X Pause ]  Next │
+     *   209 │  │                  │    Output    HOLD    Volume │
+     *   215 │  └──────────────────┘                             │
+     *   230 │  00:47   [==============              ]    01:34  │
+     *   250 ├───────────────────────────────────────────────────┤
+     *   261 │  Files                Stop                   Exit │
+     *   271 └───────────────────────────────────────────────────┘
+     *
+     * Clear first. Later draws can cover earlier ones, just as the
+     * Cross key and its label cover part of the blue rectangle. */
     /* Borrow the selected record and the playback sample that triggered
      * this frame. The audio thread can continue while we draw. */
     const TrackInfo *track = &app_state.track;
@@ -807,14 +894,35 @@ void now_playing_render(void) {
     framebuffer_icon(ICON_NEXT, 421, 174);
     framebuffer_fill_rect(279, 159, 108, 30, BLUE);
     framebuffer_fill_rect(280, 160, 106, 1, 0xfff6bc71);
-    /* Pick the words that describe the next press. The first matching
-     * question mark wins. Loading also shows Play, but the button handler
-     * ignores that press until opening finishes. */
-    const char *action = state == PLAYBACK_PLAYING ? "Pause" :
-                         state == PLAYBACK_PAUSED ? "Resume" :
-                         state == PLAYBACK_FINISHED ? "Replay" : "Play";
+    /* A skip goes through Playing → Loading → Playing. Using Play in
+     * the middle would move Cross three pixels right for a frame and
+     * then back again. Keep Pause in both states, including repeated
+     * skips. The header still reports Loading until sound starts.
+     *
+     * Each line below pairs a state with the next available action.
+     * Stop returns to Idle. A failed open allows a retry with Play. */
+    static const char *const actions[] = {
+        [PLAYBACK_IDLE]     = "Play",
+        [PLAYBACK_LOADING]  = "Pause",
+        [PLAYBACK_PLAYING]  = "Pause",
+        [PLAYBACK_PAUSED]   = "Resume",
+        [PLAYBACK_FINISHED] = "Replay",
+        [PLAYBACK_ERROR]    = "Play"
+    };
+    const char *action = actions[state];
     /* Center the pair at x = 333, allowing 26 pixels for the key and gap. */
     int left = 333 - (26 + 7 * (int)strlen(action)) / 2;
+    /* For Pause, 26 + 5 × 7 = 61 pixels. Integer division gives a
+     * left edge of 333 - 30 = 303. The label starts at 329.
+     *
+     *   279             313       329                 387
+     *    ┌───────────────┬─────────┬───────────────────┐
+     *    │               X         Pause               │
+     *    └─────────────────────────────────────────────┘
+     *                    ↑         ↑
+     *               icon center   first letter
+     *
+     * Resume has an extra letter. Recompute both positions together. */
     framebuffer_icon(ICON_CROSS, left + 10, 174);
     framebuffer_text(left + 26, 170, action, WHITE);
     draw_device_status();
@@ -844,6 +952,16 @@ the rest of the layout stays still.
 
 ```c
 static void draw_cover(const TrackInfo *track) {
+    /* The three layers share a corner area. Draw the largest first.
+     * Each end below is just outside the rectangle.
+     *
+     *   layer         start       size        end
+     *   shadow       (18,47)    172 × 172   (190,219)
+     *     border     (18,46)    170 × 170   (188,216)
+     *       picture  (19,47)    168 × 168   (187,215)
+     *
+     * At x = 187 you see the right border. At x = 188 and 189 the
+     * shadow is still visible. The placeholder fits the picture area. */
     /* Paint the larger shadow first, then a narrower border behind the
      * square image. All dimensions here are screen pixels. */
     framebuffer_fill_rect(COVER_X - 1, COVER_Y, COVER_SIZE + 4, COVER_SIZE + 4, 0xffd7d2cc);
@@ -863,7 +981,7 @@ static void draw_cover(const TrackInfo *track) {
 
 </details>
 
-### [`draw_progress`](../src/screens/now_playing.c#L178)
+### [`draw_progress`](../src/screens/now_playing.c#L188)
 
 The audio thread knows how many seconds it has sent to the PSP. The total
 length is a separate piece of text inside some MP3s. We can always show
@@ -893,6 +1011,16 @@ static void draw_progress(unsigned int duration, unsigned int elapsed) {
      * the bar at 348 if the song outlasts its tag. Multiply before
      * dividing so integer division does not turn 47/94 into zero. */
     int width = duration ? (elapsed >= duration ? 348 : (int)(348 * elapsed / duration)) : 0;
+    /* Inside the border we paint the entire track gray, then cover
+     * the played part with blue. The last fill lightens its top 3 rows.
+     *
+     *    00:47    66                240                414    01:34
+     *             ┌──────────────────┬──────────────────┐
+     *             │ 174 blue pixels  │ 174 gray pixels  │
+     *             └──────────────────┴──────────────────┘
+     *
+     * For an unknown duration, both blue fills have zero width.
+     * The renderer skips them and leaves the whole bar gray. */
     framebuffer_fill_rect(65, 230, 350, 10, 0xffb9aea6);
     framebuffer_fill_rect(66, 231, 348, 8, 0xffe7e4e1);
     framebuffer_fill_rect(66, 231, width, 8, BLUE);

@@ -31,14 +31,14 @@ async function request(event, fields = {}) {
     }
 }
 
-// One framebuffer has 272 rows of 512 packed four-byte pixels.
-const size = 512 * 272 * 4;
+// One framebuffer has 272 rows of 512 two-byte RGB565 pixels.
+const size = 512 * 272 * 2;
 // The two physical buffers keep different icons when they swap roles.
 // Compare those bytes separately so a screen has the same visual hash
 // regardless of which buffer the emulator happened to present.
-const atlasFile = process.argv[2] + '/themes/classic/icons.rgba8888';
+const atlasFile = process.argv[2] + '/themes/classic/icons.rgba4444';
 const atlas = existsSync(atlasFile) ? readFileSync(atlasFile) : null;
-const black = Buffer.alloc(32 * 4, Buffer.from([0, 0, 0, 255]));
+const black = Buffer.alloc(32 * 2);
 
 /**
  * Read PPSSPP's display selections and GE submissions from one log snapshot.
@@ -80,24 +80,24 @@ async function capture(name, expected, dynamic = false) {
         assert.equal(original.length, size);
         // Compare copies so neither clock mask alters the saved screenshot.
         const frame = Buffer.from(original);
-        // Each margin row is 128 bytes. After row 255 the last 16
+        // Each margin row is 64 bytes. After row 255 the last 16
         // rows should still have the opaque black from initialization.
         const page = address === 0x04000000 ? 0 : 1;
         for (let y = 0; y < 272; y++) {
-            const start = (y * 512 + 480) * 4;
+            const start = (y * 512 + 480) * 2;
             const offset = (page * 256 + y) * black.length;
-            const row = atlas?.length === 65536 && y < 256
+            const row = atlas?.length === 32768 && y < 256
                 ? atlas.subarray(offset, offset + black.length) : black;
             assert.ok(frame.subarray(start, start + black.length).equals(row),
                       `Unexpected VRAM margin in buffer ${page}, row ${y} on ${name}`);
             frame.fill(0, start, start + black.length);
         }
         if (dynamic === 'progress') {
-            frame.fill(0, 226 * 512 * 4, 244 * 512 * 4);
+            frame.fill(0, 226 * 512 * 2, 244 * 512 * 2);
         } else if (dynamic) {
             // Ignore the elapsed clock while selecting a stable browser frame.
             for (let y = 226; y < 234; y++) {
-                frame.fill(255, (y * 512 + 416) * 4, (y * 512 + 475) * 4);
+                frame.fill(255, (y * 512 + 416) * 2, (y * 512 + 475) * 2);
             }
         }
         if (!previous || !previous.equals(frame)) {
@@ -107,9 +107,22 @@ async function capture(name, expected, dynamic = false) {
         // Compare the masked copy, then save the original unmasked pixels.
         const digest = createHash('sha256').update(frame).digest('hex');
         if (expected && digest !== expected && attempt < 9) continue;
-        execFileSync('magick', ['-size', '512x272', '-depth', '8', 'rgba:-',
-            '-crop', '480x272+0+0', '+repage', process.argv[2] + '/' + name + '.png'],
-            { input: original });
+        // Convert only the visible pixels to RGB for inspection. The PSP
+        // puts red in the low five bits. Repeat the high bits to fill
+        // eight bits, so full red (31) becomes 255 instead of 248.
+        const rgb = Buffer.alloc(480 * 272 * 3);
+        let out = 0;
+        for (let y = 0; y < 272; y++) {
+            for (let x = 0; x < 480; x++) {
+                const word = original.readUInt16LE((y * 512 + x) * 2);
+                const r = word & 31, g = (word >> 5) & 63, b = word >> 11;
+                rgb[out++] = (r << 3) | (r >> 2);
+                rgb[out++] = (g << 2) | (g >> 4);
+                rgb[out++] = (b << 3) | (b >> 2);
+            }
+        }
+        execFileSync('magick', ['-size', '480x272', '-depth', '8', 'rgb:-',
+            process.argv[2] + '/' + name + '.png'], { input: rgb });
         if (expected) assert.equal(digest, expected, 'Unexpected screen: ' + name);
         console.log(name,digest);
         return digest;
@@ -170,13 +183,13 @@ async function checkTone() {
 
 // The first frame must be Browse itself. Check the visible display
 // buffer so a startup menu or a stale row also fails the comparison.
-const albumView = '3681fadd2f0d7c9c16e9379cb1542211329629959abe7c13d645c2c440f6d0cb';
-const files = '76bafcf06e28bc5dacfd21d05668903ea9d4f91a7891f7fc7d6241d0945e5bd7';
-const browsing = 'cb3d770192d493c5acbf32267b89bf8ced81075825655ccd5c905a58a5bd035e';
-const finished = 'fe32dffd0424b6ffab7c9a4c7bf43621fdd41db1ba51d6efe5dcc01b2f95c0a2';
-const replaced = '734d76bf0e0c215d2d368d5ae9c0bc0aada5712c870e5c62ccdca95d8e1ddc3a';
-const unsupported = '201a00303f14e71176c8477ca98b3773d5eb0e423b1437c582921ee736d2223b';
-const invalid = '3963f4d6c54c9d80956e9b6d639af083abd1525ed10b59c4dac5b07578676fb0';
+const albumView = '0e1621beda644c501f16bd5aff6769f232fcdd97cfd5cf37680c927a137a09ce';
+const files = '4d1f8674015bbcde3413a512c1314582768bf3d0a610f09aa2f8cf60c116ff64';
+const browsing = '4630d6561f0b52028456c880b33a630437ba031c3f75957fb499e36ac84f2639';
+const finished = '7959bd8904e61d1f5cfad0e34032869749b28ce190d2e469635d03b996e3e762';
+const replaced = '7571d15129b09acfda8e87e330930a3008ec998496f15129503b68c124611609';
+const unsupported = '61bc20d8f3de62d65d92dbc459ccc57bf4c76432f8456a1b1f6cd7c4984a24f4';
+const invalid = 'ea341369b18671d5ebcf8ec63263be5a8c17efa70364122e398525a849ade18e';
 
 /** @returns {number} Successful audio channel releases so far, or zero before the first. */
 const releases = () => log().match(/00000000=sceAudioSRCChRelease/g)?.length ?? 0;
@@ -450,7 +463,7 @@ async function checkFolders() {
     await capture('stopped');
     await press('circle');
     // Stop keeps the queue for replay. The root now shows the L/R shortcut.
-    await capture('parent', '66c77e4e88c8c2462bb1a6060fb9677204c726022b1e48bc4b86da84804f83ce');
+    await capture('parent', 'a69bdb193279bc9d3c90c511ec217270067a5cbae695b01ae5d339c1e813d25e');
     // No parent exists here. Keep the selection available for replay.
     const stoppedRoot = displayStats();
     await press('circle');

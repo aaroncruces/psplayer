@@ -156,8 +156,17 @@ int main(void) {
 	sceCtrlSetSamplingCycle(0);
 	sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
 
-	/* Prepare the display and preserve the user's settings. Browse needs
-	 * only the shared font and colored rectangles to draw its first frame. */
+	/* Both screens share the same resources. Initialization prepares
+	 * the font and loads Classic once before either screen draws.
+	 *
+	 *    Main RAM                         VRAM
+	 *    32 KiB font                      A and B, 272 KiB each
+	 *    32 KiB command list              including both icon sheets
+	 *    32 KiB icon copy ── upload ────→ 16 KiB keys + 16 KiB symbols
+	 *          ↓
+	 *    free the temporary copy before opening the demo or Browse
+	 *
+	 * Missing icons leave short key labels. The player still opens. */
 	framebuffer_init();
 	initSettingsState();
 
@@ -242,11 +251,18 @@ int main(void) {
 			 * only when its rows are visible. */
 			if (app_state.active_screen == FILE_BROWSER) redraw = 1;
 		} else if (files) {
-			/* The remaining kind of reply describes a song. Assignment copies the
-			 * letters of the title and artist into app_state. For the picture it
-			 * copies just an address. The actual picture stays in the file
-			 * thread's memory. Save the reply now because the next poll can reuse
-			 * it. */
+			/* A song reply replaces all the labels in one assignment. On a
+			 * skip within an album, this is the first time the new labels
+			 * become visible. The next poll can reuse the reply.
+			 *
+			 *    FileResult.track             app_state.track
+			 *    title, artist, album ─copy─→ title, artist, album
+			 *    duration             ─copy─→ duration
+			 *    cover address        ─copy─→ cover address
+			 *          └──────────→ one RGB565 page ←─────┘
+			 *
+			 * The file worker owns the pixels. A missing cover copies
+			 * a NULL address, which asks Now Playing for a placeholder. */
 			app_state.track = files->track;
 			/* A title arriving in the background should not wake a screen
 			 * that never displays it. */
@@ -274,9 +290,16 @@ int main(void) {
 		 * wait for complete rows or an error message. Leave redraw set while it
 		 * waits. */
 		if (redraw && (app_state.active_screen != FILE_BROWSER || file_browser_ready())) {
-			/* Draw into the image the LCD is not showing. Swap the two images only
-			 * once the new one is complete. Clear redraw so an unchanged screen
-			 * takes no drawing work next time. */
+			/* Follow a press of Pause through these three calls.
+			 *
+			 *   begin     CPU starts a list in RAM
+			 *   render    CPU adds rectangles and text → GE draws Paused
+			 *   swap      wait for GE → queue switch → wait for VBlank
+			 *                                                  ↓
+			 *                                      LCD now shows Paused
+			 *
+			 * The CPU never copies a whole canvas to VRAM. The GE draws
+			 * there directly. Clear redraw so a quiet turn can sleep. */
 			framebuffer_begin_frame();
 			render_current_screen();
 			framebuffer_swap_buffers();

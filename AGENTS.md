@@ -75,7 +75,10 @@ them as much time as they need. Silence never counts as acceptance.
 
 After the user gives their verdict, check the USB device, bridge,
 PSPLink prompt and loaded modules yourself before asking about exit.
-If the player has unloaded, continue without a separate confirmation.
+SELECT can briefly disconnect USB. If the first check still sees the
+player or misses the device, allow time for the USB reconnect and repeat
+the checks before asking. Do not turn a single reading into an exit
+question. If the player has unloaded, continue without a separate confirmation.
 If they say they are still listening, keep the debugger idle. Never
 reset or close a running hands-on test to make room for the next build.
 

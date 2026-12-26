@@ -24,15 +24,16 @@ The existing layout, colors and controls still belong to the screens.
 1. Open [the editable images](../src/themes/classic/icons). Keep the
    name and the 32 × 20 canvas, including the transparent margins.
    For example, replace `play.png` with your own PNG or remove it
-   and use `play.bmp`. Use PNG for smooth transparent edges. Supply
+   and use `play.bmp`. Use PNG for transparency. Supply
    exactly one file per name.
 2. Run `./scripts/prepare-theme-assets.sh`. A normal build also runs
    [the packer](functions/asset-tools.md#prepare). It checks the sizes
    and packs the same two sheets for the emulator and PSPLink.
-3. Copy `release/themes/classic/icons.rgba8888` to the same relative
+3. Copy `release/themes/classic/icons.rgba4444` to the same relative
    location under the application directory and restart. On this
    prototype only Classic loads. The installed file contains raw color
-   bytes. Do not copy the source images or the old Home backgrounds.
+   bytes. Update the executable and the sheets together. An older
+   `icons.rgba8888` file alone leaves text hints on the new build.
 
 The [shared map](../src/themes/classic/icons.def) determines where each
 icon goes. Read `ICON(CIRCLE, 0, 1, "O")` as sheet zero, slot one and
@@ -41,19 +42,48 @@ Each sheet has room for twelve complete cells. The first has eleven
 physical keys and the second has ten playback and hardware symbols.
 Unused cells stay transparent.
 
+### Choose icon edges
+
+In [Classic’s theme.ini](../src/themes/classic/theme.ini), set the outline
+style once for all 21 icons. Run `./scripts/prepare-theme-assets.sh` and
+restart the player with the rebuilt `icons.rgba4444`.
+
+```ini
+[icons]
+edges = sharp
+```
+
+| Setting | What happens to a partly transparent edge |
+| --- | --- |
+| `sharp` (Classic) | Opacity 0–127 becomes clear. At 128–255 the pixel completely covers the background. |
+| `smooth` | Preserve the top four bits of opacity for 16 possible levels. |
+
+With no setting the converter uses `smooth`. Other values stop the build
+with a message. This setting changes only transparency. Shading inside
+an opaque key comes from the source picture. To change its lettering,
+edit the PNG. The PSP samples one stored pixel per screen pixel in
+both styles and never reads the INI. The file currently controls only
+this choice. Other theme properties below describe planned work.
+
 ### Where the images live
 
-The LCD uses columns 0 through 479. Each 32-bit framebuffer row has
+The LCD uses columns 0 through 479. Each RGB565 framebuffer row has
 another 32 pixels, from 480 through 511. Both margins together occupy
-68 KiB of the 1,088 KiB already reserved for the screen buffers.
+34 KiB of the 544 KiB already reserved for the screen buffers.
 The GE can use 256 of the 272 rows as a power-of-two texture, giving
-two 32 × 256 RGBA8888 pages. The last 16 rows in each margin stay
-black. This leaves 4 KiB outside the two sheets.
+two 32 × 256 RGBA4444 pages. The last 16 rows in each margin stay
+black. Those spare rows account for 2 KiB inside the buffers.
+
+Each row has 960 visible bytes and 64 hidden bytes. The
+[desktop converter](functions/asset-tools.md#texture) stores four bits
+per channel so the icon still has opacity. The GE mixes the key into
+the background and stores just the resulting red, green and blue.
+See the [byte map and comparison](functions/framebuffer.md#moving-classic-to-16-bits).
 
 [Startup](functions/framebuffer.md#load_icons) clears both full buffers
 and clips subsequent drawing to 480 columns. The GE copies each sheet
 from temporary main RAM, advancing 32 pixels in the source and 512 in
-the destination per row. Main releases the 64 KiB file copy once the
+the destination per row. Main releases the 32 KiB file copy once the
 GE finishes. A swap changes which screen is visible. The pages keep
 their original addresses. The font and album cover remain in main RAM.
 
@@ -146,10 +176,10 @@ The right and bottom edges are exclusive.
 | --- | --- | --- | --- | --- |
 | Current cover | 256 × 256 RGB565 | (0, 0) | 168 × 168 | (19, 47) |
 | SDK glyph with byte code n | 128 × 128 RGBA4444 | (8 × (n % 16), 8 × floor(n / 16)) | 8 × 8 | Line origin plus 7 pixels per preceding byte |
-| Cross in Browse | 32 × 256 RGBA8888, buffer 0 | (0, 0) | 32 × 20 | (5, 245) |
-| Circle in Now Playing | 32 × 256 RGBA8888, buffer 0 | (0, 20) | 32 × 20 | (7, 251) |
-| Play in the header | 32 × 256 RGBA8888, buffer 1 | (0, 0) | 32 × 20 | (4, 5) |
-| Headphones | 32 × 256 RGBA8888, buffer 1 | (0, 120) | 32 × 20 | (200, 199) |
+| Cross in Browse | 32 × 256 RGBA4444, buffer 0 | (0, 0) | 32 × 20 | (5, 245) |
+| Circle in Now Playing | 32 × 256 RGBA4444, buffer 0 | (0, 20) | 32 × 20 | (7, 251) |
+| Play in the header | 32 × 256 RGBA4444, buffer 1 | (0, 0) | 32 × 20 | (4, 5) |
+| Headphones | 32 × 256 RGBA4444, buffer 1 | (0, 120) | 32 × 20 | (200, 199) |
 
 The [cover loader](../src/audio/track_info.c)
 keeps the cover page separate so changing songs cannot invalidate theme

@@ -197,6 +197,18 @@ immediately in that case.
 
 ```c
 const FileResult *file_worker_poll(void) {
+    /* There is one reply area. For a skip from song A to song B, the
+     * order below prevents a late A from replacing B's details.
+     *
+     *   Main thread                        File thread
+     *   send A ─────────── WORK ─────────→ read A
+     *   save B, cancel A                   finish or abandon A
+     *   release A's slot ← DONE ────────── stop writing the reply
+     *   discard A, send B ── WORK ───────→ read B
+     *   accept B         ← DONE ────────── stop writing the reply
+     *
+     * If DONE is absent, return to the controls. A cancellation asks
+     * for an early stop. Only DONE gives the reply area back to main. */
     /* A failed startup leaves no event to poll. Main already has its
      * fallback state. */
     if (thread < 0) return NULL;
@@ -455,7 +467,7 @@ static int compare_entries(const void *a, const void *b) {
 
 </details>
 
-### [`file_worker_shutdown`](../src/files/file_worker.c#L438)
+### [`file_worker_shutdown`](../src/files/file_worker.c#L450)
 
 A busy worker needs to see cancellation. A sleeping worker needs a signal to
 wake up. Send both, then give the PSP up to half a second to confirm the

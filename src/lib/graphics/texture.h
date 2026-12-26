@@ -14,6 +14,17 @@
  * consecutive rows. The visible width of a page can be much smaller.
  * A button page uses just 32 columns of a 512-pixel framebuffer row.
  *
+ * @verbatim
+ *   Page          Where     Width × height   Stride   One row step
+ *   Classic key   VRAM         32 × 256       512      1,024 bytes
+ *   Cover         RAM         256 × 256       256        512 bytes
+ *   Font          RAM         128 × 128       128        256 bytes
+ * @endverbatim
+ *
+ * Follow the key sheet's first two rows. Starting at its first pixel,
+ * read 32 colors. A further 480 colors belong to the visible part of
+ * the next screen row. Skipping those brings you to the next key row.
+ *
  * A region holds an address, so anyone using that region still needs the
  * original picture. Keep it in memory until the graphics chip has finished
  * drawing.
@@ -23,11 +34,21 @@
 /** Two formats fit a color into 16 bits. RGB565 assigns five bits to
  * red, six to green and five to blue. RGBA4444 gives four bits to each
  * and uses the last four for how much of the background shows through.
- * RGBA8888 uses four bytes so each icon pixel fits one framebuffer slot. */
+ * A value of 0 hides the icon pixel and 15 covers the background fully.
+ *
+ * @verbatim
+ *   Bits in one stored value, most significant on the left
+ *   RGB565       BBBBB GGGGGG RRRRR           2 bytes, opaque
+ *   RGBA4444     AAAA BBBB GGGG RRRR          2 bytes, font and icons
+ * @endverbatim
+ *
+ * The GE reads the source according to this field. The destination
+ * format is set separately in framebuffer_init(). For example, the
+ * GE reads a key as RGBA4444, blends its edges with the background
+ * and writes the result into the visible RGB565 area. */
 typedef enum texture_format {
 	TEXTURE_RGB565,
-	TEXTURE_RGBA4444,
-	TEXTURE_RGBA8888
+	TEXTURE_RGBA4444
 } TextureFormat;
 
 /** For example, a 168-pixel cover sits in a 256-pixel row. To find its

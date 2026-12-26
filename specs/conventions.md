@@ -81,6 +81,22 @@ safely. Use a consistent Doxygen structure so readers can find details quickly.
 - Update explanations when behavior changes. Link to the relevant specification
   for design decisions that span multiple modules.
 
+### Draw sizes and regions where they are used
+
+For a new buffer, texture, screen region or handoff, include a small
+diagram beside the declaration or call where the reader needs it.
+Use a fixed-width text drawing in C. Wrap diagrams inside Doxygen
+comments in `@verbatim` and `@endverbatim` so spaces survive formatting.
+Keep the units and the first excluded edge clear. For example, drawing
+32 columns from x = 480 ends at column 511. A stride of 512 counts
+pixels between rows. At two bytes per color that is 1,024 bytes.
+
+Use Mermaid in the linked Markdown walkthrough for a sequence or a
+decision that crosses functions. Follow the [Circle key](functions/framebuffer.md#where-circle-lives)
+for an example. Keep the explanation readable when only plain text is
+available. When a size changes, check the diagrams, comments, worked
+arithmetic and full source excerpts together.
+
 ### Check an explanation by hand
 
 Start with one action the reader knows. For instance, hold Cross on an album
@@ -141,8 +157,9 @@ it affects the calculation.
 ```c
 /*
  * Stride counts stored pixels per row, including padding. For example,
- * a 480-pixel image with a stride of 512 has 32 padding pixels per row.
+ * our 480-pixel display with a stride of 512 has 32 hidden pixels per row.
  * At two bytes per pixel, the next row starts 1,024 bytes later.
- * Advancing by the visible width would start it 64 bytes too early.
+ * Advancing by the visible width would start it 64 bytes too early,
+ * right at the first pixel of a Classic icon row.
  */
 ```

@@ -249,9 +249,9 @@ is to leave CPU time available for audio, input, and library operations.
   plays unattended, redraw when the displayed time or progress bar changes.
   Keep playback and input processing independent of frame submission.
 
-The [current implementation](functions/framebuffer.md) uses two 8888
+The [current implementation](functions/framebuffer.md) uses two RGB565
 buffers, a reusable command list, a glyph atlas and separately owned image
-pages. Two [Classic icon pages](theme-design.md#classic-icons) occupy the
+pages. Two RGBA4444 [Classic icon pages](theme-design.md#classic-icons) occupy the
 last 32 columns of the framebuffers. After the initial clear, keep all
 draws and clears inside the visible 480 columns. A change to stride,
 format or buffer count needs a new check of the icon addresses.

@@ -1,5 +1,6 @@
 """Pack Classic icons outside src/ and preserve user-edited files."""
 
+import configparser
 import fcntl
 import hashlib
 import json
@@ -20,12 +21,14 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def texture(source):
-    """Turn one transparent 32 × 20 button into 640 pixels of four color bytes.
+def texture(source, edges):
+    """Turn one transparent 32 × 20 button into 640 two-byte RGBA4444 pixels.
 
     Ask ImageMagick for the dimensions before accepting the raw pixels.
     A 16 × 40 picture has the same byte count but would wrap into the
     wrong rows on the PSP. A second frame is also an error.
+    The designer can choose sharp outlines without changing any colors
+    inside the key. Smooth edges keep all 16 available opacity levels.
     """
     size = subprocess.check_output(["magick", "identify", "-format", "%wx%h", source])
     if size != b"32x20":
@@ -34,7 +37,19 @@ def texture(source):
                                       "-alpha", "on", "-depth", "8", "rgba:-"])
     if len(pixels) != 32 * 20 * 4:
         raise ValueError(f"Incomplete RGBA conversion of {source}")
-    return pixels
+    # Keep the high four bits of each channel. The PSP reads the low
+    # byte first. In smooth mode, RGBA 12 34 56 78 in hex becomes 31 75.
+    # That gives 0x7531. Sharp drops opacity 7 to zero, giving 0x0531.
+    packed = bytearray()
+    for i in range(0, len(pixels), 4):
+        red, green, blue, alpha = pixels[i:i + 4]
+        # A pixel at least half covered belongs to the silhouette.
+        # Make that decision once here so the PSP needs no extra work.
+        if edges == "sharp":
+            alpha = 255 if alpha >= 128 else 0
+        packed.append((red >> 4) | (green & 0xf0))
+        packed.append((blue >> 4) | (alpha & 0xf0))
+    return packed
 
 
 def prepare():
@@ -47,8 +62,20 @@ def prepare():
     """
     theme = THEMES / "classic"
     layout = theme / "icons.def"
+    # This choice belongs to the theme author. Older designs without
+    # an edge setting keep the opacity supplied by their PNGs.
+    settings = theme / "theme.ini"
+    config = configparser.ConfigParser(interpolation=None)
+    if settings.exists():
+        config.read_string(settings.read_text(), source=str(settings))
+    edges = config.get("icons", "edges", fallback="smooth")
+    if edges not in ("sharp", "smooth"):
+        raise ValueError(f"{settings}: [icons] edges must be sharp or smooth")
     inputs = {}
     key = hashlib.sha256(layout.read_bytes() + Path(__file__).read_bytes())
+    # Switching edge style changes the packed bytes even when every
+    # source image stays the same. Give each style its own cached sheet.
+    key.update(edges.encode())
     for line in layout.read_text().splitlines():
         if not line.startswith("ICON("):
             continue
@@ -65,19 +92,19 @@ def prepare():
         key.update(digest(found[0]).encode())
     if not inputs:
         raise ValueError(f"No icons in {layout}")
-    atlas = CACHE / (key.hexdigest() + ".rgba8888")
+    atlas = CACHE / (key.hexdigest() + ".rgba4444")
     if not atlas.exists():
-        # Leave unused rows transparent. Each pixel has four bytes, in
-        # red, green, blue, alpha order on the little-endian PSP.
-        pixels = bytearray(2 * 256 * 32 * 4)
+        # Leave unused rows transparent. One 32-pixel row takes 64
+        # bytes in the file and one full sheet takes 16 KiB.
+        pixels = bytearray(2 * 256 * 32 * 2)
         for (page, row), source in inputs.items():
-            start = (page * 256 + row * 20) * 32 * 4
-            pixels[start:start + 20 * 32 * 4] = texture(source)
+            start = (page * 256 + row * 20) * 32 * 2
+            pixels[start:start + 20 * 32 * 2] = texture(source, edges)
         with tempfile.TemporaryDirectory(dir=CACHE) as temp:
-            packed = Path(temp) / "icons.rgba8888"
+            packed = Path(temp) / "icons.rgba4444"
             packed.write_bytes(pixels)
             packed.replace(atlas)
-    return {Path("classic/icons.rgba8888"): atlas}
+    return {Path("classic/icons.rgba4444"): atlas}
 
 
 def install(assets, destination):

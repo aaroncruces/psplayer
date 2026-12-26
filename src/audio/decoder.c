@@ -216,10 +216,20 @@ int decoder_open(const char *path) {
     if (sceMp3InitResource() < 0) goto failed;
     stage = POOL_READY;
 
-    /* A name after a dot tells C which field to fill. The first pair
-     * marks the part of the file to play. The next two pairs give each
-     * array's starting address and size in bytes. sizeof reads the full
-     * array size here. */
+    /* Each name following a dot selects a field in the PSP's setup
+     * record. The first two values are byte positions in the file.
+     * The remaining pairs give the PSP addresses and capacities in RAM.
+     *
+     *   MP3 file     [optional ID3 tag][compressed stream ... )
+     *                                  start                 end
+     *                                    ↓ refill as requested
+     *   input        [16 KiB of compressed bytes, reused in a ring]
+     *                                    ↓ PSP decoder
+     *   pcm          [4,608 bytes of sound][4,608 bytes of sound]
+     *
+     * The last line shows capacity for two full stereo blocks. A read
+     * can return fewer frames. Always use the actual result. sizeof
+     * gives the full capacity here because input and pcm are arrays. */
     SceMp3InitArg config = {
         .mp3StreamStart = start, .mp3StreamEnd = end,
         .mp3Buf = input, .mp3BufSize = sizeof(input),
