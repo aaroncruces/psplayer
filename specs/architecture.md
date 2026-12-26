@@ -173,6 +173,18 @@ copy ordinary MP3s and covers directly to the PSP.
 
 ### Discovery and refresh
 
+#### Large folder covers
+
+The worker [decodes smaller JPEG rows](006-artwork.md#large-folder-jpegs)
+while loading the selected song. It keeps a single reusable texture in
+RAM. It opens album files for reading only. The album directory and its
+parents must stay free of generated textures, hidden files, temporary
+writes and cache indexes. Keep any future artwork cache entirely under
+`cache/artwork/` in the application folder. If that location is unavailable,
+continue with the in-memory texture alone.
+
+#### Planned cache behavior
+
 - Follow the [folder-first lookup order](first-release.md#album-artwork)
   before processing embedded images. With a usable folder cover, store one
   artwork reference on the album. Read song metadata as usual but skip ID3
@@ -239,7 +251,11 @@ is to leave CPU time available for audio, input, and library operations.
 
 The [current implementation](functions/framebuffer.md) uses two 8888
 buffers, a reusable command list, a glyph atlas and separately owned image
-pages. The [coordinate table](theme-design.md#texture-pages-and-coordinates)
+pages. Two [Classic icon pages](theme-design.md#classic-icons) occupy the
+last 32 columns of the framebuffers. After the initial clear, keep all
+draws and clears inside the visible 480 columns. A change to stride,
+format or buffer count needs a new check of the icon addresses.
+The [coordinate table](theme-design.md#texture-pages-and-coordinates)
 documents how the GE selects a rectangle from a page. The [main loop](003-now-playing.md#main)
 combines visible changes into one redraw request. Every screen repaints
 the whole visible area before presenting. The old front buffer may keep

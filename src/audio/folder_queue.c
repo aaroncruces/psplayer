@@ -11,7 +11,9 @@
  * order is the address of the list we are playing. app_state.queue holds
  * just the two numbers you see on screen, such as 2/8. To see how these
  * numbers identify a filename, start at folder_queue_start() and follow
- * play_track().
+ * play_track(). Within a folder, keep the last complete set of song
+ * details on screen until the file thread sends the new set. Choosing a
+ * different folder releases the old cover before its pixels can change.
  */
 #include "folder_queue.h"
 #include "mp3_player.h"
@@ -26,6 +28,14 @@
  * different one at the same time. order tells us which one to protect. */
 static MusicFolder folders[2];
 static const MusicFolder *order;
+
+/* These three actions all start sound. They differ in what the listener
+ * should see while the new song opens. */
+enum track_change {
+    REPLAY_TRACK,   /* Keep the current details without requesting them again. */
+    SAME_FOLDER,    /* Keep them until main receives the next complete set. */
+    NEW_FOLDER      /* Release the old picture and show the new filename. */
+};
 
 /* Each array size already includes one final zero. Joining a directory
  * and a name replaces the directory's zero with a slash. The filename
@@ -79,12 +89,15 @@ void folder_queue_prepare_demo(const TrackInfo *info) {
  * add the two folders and subtract one because the display counts songs from
  * one. Now we can join that row's name to the saved directory.
  *
- * Changing songs starts a separate request for the labels and picture.
- * Replaying the same selection can keep the ones already on screen.
+ * When moving from song 2 to 3, start the sound request immediately.
+ * The file thread builds song 3's labels separately. Leave song 2's
+ * labels together until main replaces them in one assignment. Otherwise
+ * the listener briefly sees a filename and "Unknown artist" between
+ * two perfectly good titles.
  *
- * @param refresh_info Nonzero on selection or skip. Replay reuses the labels.
+ * @param change Whether we are replaying, staying in this folder or leaving it.
  */
-static void play_track(int refresh_info) {
+static void play_track(enum track_change change) {
     /* Convert the song number to a row only here, when we need a
      * filename. The arrow reads the directories field in the list that
      * order points to. */
@@ -96,13 +109,18 @@ static void play_track(int refresh_info) {
     snprintf(path, sizeof(path), "%s/%s", order->path, order->entries[index].name);
     mp3_play(path);
 
-    /* The PSP graphics chip has finished drawing the old cover. Clear the
-     * screen's address for that picture before another thread changes any
-     * pixels. When refresh_info is zero the song is the same, so leave
-     * its details in place. */
-    if (refresh_info) {
+    /* Replay needs no second read. An outstanding reply for this same
+     * selection can still arrive after Stop and Cross. */
+    if (change == REPLAY_TRACK) return;
+
+    /* This call only saves the path. Main will hand it to the worker
+     * later in file_worker_poll(), after we have decided what to show. */
+    int queued = file_worker_track(path);
+    /* Release the picture before a different folder can reuse its pixels.
+     * A rejected request also needs the filename now because no reply can
+     * replace the old title. Otherwise keep the whole record together. */
+    if (change == NEW_FOLDER || !queued) {
         track_info_defaults(&app_state.track, order->path, path);
-        file_worker_track(path);
     }
 }
 
@@ -110,13 +128,13 @@ static void play_track(int refresh_info) {
  * @brief Start the selected song again from the beginning.
  *
  * Stop leaves the position unchanged, so Cross can use the same name again.
- * Pass zero to play_track() to keep the current title and cover. Position
+ * Pass REPLAY_TRACK to keep the current title and cover. Position
  * zero is different. It means there is no song to replay.
  */
 void folder_queue_play(void) {
     /* Position zero means no selection. Avoid indexing before row zero. */
     if (app_state.queue.position == 0) return;
-    play_track(0);
+    play_track(REPLAY_TRACK);
 }
 
 /**
@@ -141,6 +159,12 @@ int folder_queue_start(const MusicFolder *folder, int selected) {
     if (folder->directories < 0 || folder->count > FOLDER_CAPACITY ||
         selected < folder->directories || selected >= folder->count) return 0;
 
+    /* Reopening Piano can put the same folder in the other list. Compare
+     * paths before replacing order. The first selection has no previous
+     * list, so && skips the comparison and we start a new folder. */
+    enum track_change change = order && strcmp(order->path, folder->path) == 0
+        ? SAME_FOLDER : NEW_FOLDER;
+
     /* Save the list by address. The expression (QueueSelection){...}
      * builds both display numbers together. Removing the folder rows
      * gives the number of songs. Add one to the position because the
@@ -150,7 +174,7 @@ int folder_queue_start(const MusicFolder *folder, int selected) {
         .position = selected - folder->directories + 1,
         .count = folder->count - folder->directories
     };
-    play_track(1);
+    play_track(change);
     /* The request was queued. Sound starts asynchronously, so this value
      * only confirms the selection. */
     return 1;
@@ -179,10 +203,10 @@ int folder_queue_skip(int direction) {
      * occurs at either boundary. */
     if (next < 1 || next > app_state.queue.count) return 0;
 
-    /* Commit only a valid neighbor. A successful skip starts playback
-     * and updates the displayed track, leaving the browser cursor alone. */
+    /* A valid neighbor always shares this folder. Start the new song
+     * without moving the browser cursor or clearing the display labels. */
     app_state.queue.position = next;
-    play_track(1);
+    play_track(SAME_FOLDER);
     /* Main can redraw the new position now, even if its tags are still
      * loading. */
     return 1;

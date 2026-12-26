@@ -22,7 +22,7 @@ elif [[ "$1" == make ]]; then
     done
     for goal in "${goals[@]:-all}"; do
         case "$goal" in
-            all|rebuild|usb-input|runtime_theme_assets|*/EBOOT.PBP)
+            all|rebuild|usb-input|volume-test|volume-preview|runtime_theme_assets|*/EBOOT.PBP)
                 ./scripts/prepare-theme-assets.sh "$build" "$release"
                 break ;;
         esac

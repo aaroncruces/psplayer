@@ -60,6 +60,30 @@ reader can try and mention any behavior you could not verify.
    questions before starting another increment. If the user asks for
    documentation only, keep implementation and runtime behavior unchanged.
 
+## Personal testing on the user's PSP
+
+After every implementation, iteration and fix, give the user a turn with
+the changed build on their own PSP. Automated tests, screenshots and USB
+button presses establish technical results only. Keep the change pending
+until the user has tried it and given their verdict.
+
+Check the connection as described below. Launch the build with physical
+controls and give a short suggestion for what to try. Leave the player and
+bridge running and wait for the user to finish. Do not send buttons, take
+screenshots, reset, reload or close the session during their turn. Give
+them as much time as they need. Silence never counts as acceptance.
+
+After the user gives their verdict, check the USB device, bridge,
+PSPLink prompt and loaded modules yourself before asking about exit.
+If the player has unloaded, continue without a separate confirmation.
+If they say they are still listening, keep the debugger idle. Never
+reset or close a running hands-on test to make room for the next build.
+
+Record their feedback separately from automated checks. If the PSP is
+unavailable, mark the hands-on check pending. Offer the next build for
+another hands-on check after any fix. Only move on when the user accepts
+the result or explicitly asks to defer the check.
+
 ## Development environment
 
 Build and test in PPSSPP first. The user normally connects PSPLink during

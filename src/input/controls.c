@@ -43,9 +43,10 @@ int controls_read(InputSample *sample) {
     /* Most turns have no new press. Main can still update the indicators. */
     if (!pressed) return 1;
 
-    /* START takes priority even if Cross arrived in the same reading.
-     * Return immediately so an exit never starts a song. */
-    if (pressed & PSP_CTRL_START) {
+    /* SELECT takes priority even if Cross arrived in the same reading.
+     * Return immediately so an exit never starts a song. START stays
+     * free for a future menu and pressing it alone takes no action. */
+    if (pressed & PSP_CTRL_SELECT) {
         sample->actions = ACTION_EXIT;
         return 1;
     }
@@ -71,7 +72,7 @@ int controls_read(InputSample *sample) {
         return 1;
     }
 
-    /* Home and Files can return to a song only after one was selected.
+    /* Browse can return to a song only after one was selected.
      * With an empty queue a simultaneous Cross must still work. */
     if ((pressed & shoulders) && app_state.queue.count) {
         sample->actions = ACTION_SHOW_PLAYER;
@@ -88,17 +89,14 @@ int controls_read(InputSample *sample) {
     /* Right by itself moves forward one song. */
     else if (pressed & PSP_CTRL_RIGHT) sample->actions |= ACTION_NEXT;
 
-    /* Only Files has a parent folder and a cursor. Its handler processes
-     * Back before movement and movement before Confirm. */
-    if (app_state.active_screen == FILE_BROWSER) {
-        /* Back also works while the file worker is still looking for rows. */
-        if (pressed & PSP_CTRL_CIRCLE) sample->actions |= ACTION_BACK;
-        /* Keep both directions so Files can apply the bounds of its list. */
-        if (pressed & PSP_CTRL_UP) sample->actions |= ACTION_UP;
-        /* Down may move the highlight before a simultaneous Confirm. */
-        if (pressed & PSP_CTRL_DOWN) sample->actions |= ACTION_DOWN;
-    }
-    /* Home opens Files. Files chooses the row under the highlight. */
+    /* Now Playing returned above. In Browse, Back also works while the
+     * file worker is looking for the rows of an album. */
+    if (pressed & PSP_CTRL_CIRCLE) sample->actions |= ACTION_BACK;
+    /* Keep both directions so Browse can apply the bounds of its list. */
+    if (pressed & PSP_CTRL_UP) sample->actions |= ACTION_UP;
+    /* Down may move the highlight before a simultaneous Confirm. */
+    if (pressed & PSP_CTRL_DOWN) sample->actions |= ACTION_DOWN;
+    /* Confirm chooses the row under the highlight. */
     if (pressed & PSP_CTRL_CROSS) sample->actions |= ACTION_CONFIRM;
     /* Unassigned buttons leave the action bits clear. The switch reading
      * is still valid, just as on a turn with no button down. */

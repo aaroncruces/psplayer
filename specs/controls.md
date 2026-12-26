@@ -3,8 +3,7 @@
 ## Current player
 
 The [current button table](../README.md#try-it-in-ppsspp) describes the
-playable build. START still exits. Square pauses or resumes from Home
-and Files, and stops from Now Playing. The [input reader](functions/controls.md)
+playable build. SELECT exits PSPlayer. START currently does nothing. It is reserved for the context menu. Square pauses or resumes from Browse, and stops from Now Playing. The [input reader](functions/controls.md)
 chooses the action before the screen handles it. The buttons are fixed in
 this build. The prompts are still part of the screen layouts.
 
@@ -29,15 +28,14 @@ use the current mapping for each action.
 | Square | Play or pause | Stop |
 | Triangle | Additional action when available | Track information |
 | START | Context menu | Playback options |
-| SELECT | Reserved | Reserved |
+| SELECT | Exit | Exit |
 | L / R | Previous or next tab | Previous or next tab |
 | D-pad up / down | Move through lists | Reserved |
 | D-pad left / right, tap | Navigate options | Previous or next track |
 | D-pad left / right, hold | Fast navigation | Seek backward or forward |
 | Analog stick | Fast scrolling | Reserved |
 
-Before the first song is selected, the confirm action opens the File Browser
-from Now Playing. An open modal takes priority over the screen behind it.
+Without a saved song, open Browse directly. An open modal takes priority over the screen behind it.
 A hold used to seek must not also skip a track on release.
 
 Treat the physical HOLD switch separately from button assignments. Turning

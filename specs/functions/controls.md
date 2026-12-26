@@ -30,9 +30,13 @@ tmp/check-controls
 
 ### [`controls_read`](../../src/input/controls.c#L28)
 
+Press START alone and you get no action. Press SELECT with Cross and
+the reader returns Exit immediately. This prevents starting a song while
+closing the player. PSPLink receives control only after the app exits.
+
 Try holding Cross across two turns. On the first turn the old Cross bit is
-zero, so Confirm reaches Home. On the second turn the old bit is one, and
-the same button cannot confirm a song in Files. A failed read between those
+zero, so Confirm opens an album. On the second turn the old bit is one, and
+the same button cannot start the first song inside. A failed read between those
 turns leaves the last good bits intact.
 
 Now try two different buttons together. Down and Cross in Files produce
@@ -63,9 +67,10 @@ int controls_read(InputSample *sample) {
     /* Most turns have no new press. Main can still update the indicators. */
     if (!pressed) return 1;
 
-    /* START takes priority even if Cross arrived in the same reading.
-     * Return immediately so an exit never starts a song. */
-    if (pressed & PSP_CTRL_START) {
+    /* SELECT takes priority even if Cross arrived in the same reading.
+     * Return immediately so an exit never starts a song. START stays
+     * free for a future menu and pressing it alone takes no action. */
+    if (pressed & PSP_CTRL_SELECT) {
         sample->actions = ACTION_EXIT;
         return 1;
     }
@@ -91,7 +96,7 @@ int controls_read(InputSample *sample) {
         return 1;
     }
 
-    /* Home and Files can return to a song only after one was selected.
+    /* Browse can return to a song only after one was selected.
      * With an empty queue a simultaneous Cross must still work. */
     if ((pressed & shoulders) && app_state.queue.count) {
         sample->actions = ACTION_SHOW_PLAYER;
@@ -108,17 +113,14 @@ int controls_read(InputSample *sample) {
     /* Right by itself moves forward one song. */
     else if (pressed & PSP_CTRL_RIGHT) sample->actions |= ACTION_NEXT;
 
-    /* Only Files has a parent folder and a cursor. Its handler processes
-     * Back before movement and movement before Confirm. */
-    if (app_state.active_screen == FILE_BROWSER) {
-        /* Back also works while the file worker is still looking for rows. */
-        if (pressed & PSP_CTRL_CIRCLE) sample->actions |= ACTION_BACK;
-        /* Keep both directions so Files can apply the bounds of its list. */
-        if (pressed & PSP_CTRL_UP) sample->actions |= ACTION_UP;
-        /* Down may move the highlight before a simultaneous Confirm. */
-        if (pressed & PSP_CTRL_DOWN) sample->actions |= ACTION_DOWN;
-    }
-    /* Home opens Files. Files chooses the row under the highlight. */
+    /* Now Playing returned above. In Browse, Back also works while the
+     * file worker is looking for the rows of an album. */
+    if (pressed & PSP_CTRL_CIRCLE) sample->actions |= ACTION_BACK;
+    /* Keep both directions so Browse can apply the bounds of its list. */
+    if (pressed & PSP_CTRL_UP) sample->actions |= ACTION_UP;
+    /* Down may move the highlight before a simultaneous Confirm. */
+    if (pressed & PSP_CTRL_DOWN) sample->actions |= ACTION_DOWN;
+    /* Confirm chooses the row under the highlight. */
     if (pressed & PSP_CTRL_CROSS) sample->actions |= ACTION_CONFIRM;
     /* Unassigned buttons leave the action bits clear. The switch reading
      * is still valid, just as on a turn with no button down. */
@@ -191,10 +193,15 @@ screens actually do with them.
 
 ```c
 int main(void) {
+    /* An old habit of pressing START for a menu must never close Browse.
+     * Release SELECT here so the next test can press it independently. */
+    expect_input(PSP_CTRL_START, 0, 0);
+    expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
+    expect_input(0, 0, 0);
+
     /* With no song the shoulder has no destination. Cross still opens
-     * Files, and keeping it down must not select the first row there. */
+     * an album. Keeping it down must not start the first song inside. */
     expect_input(PSP_CTRL_LTRIGGER | PSP_CTRL_CROSS, ACTION_CONFIRM, 0);
-    app_state.active_screen = FILE_BROWSER;
     expect_input(PSP_CTRL_CROSS, 0, 0);
 
     /* Neither kind of failed read can release Cross. Use a recognizable
@@ -229,7 +236,7 @@ int main(void) {
     expect_input(0, 0, 0);
 
     /* Now Playing picks only one request. Check each priority as well as
-     * the buttons that do nothing here. START wins on every screen. */
+     * the buttons that do nothing here. SELECT wins on every screen. */
     expect_input(PSP_CTRL_CROSS, ACTION_PLAY_PAUSE, 0);
     expect_input(PSP_CTRL_TRIANGLE | PSP_CTRL_DOWN, 0, 0);
     expect_input(PSP_CTRL_SQUARE | PSP_CTRL_CROSS, ACTION_STOP, 0);
@@ -237,7 +244,9 @@ int main(void) {
     expect_input(PSP_CTRL_CIRCLE | PSP_CTRL_SQUARE, ACTION_BACK, 0);
     expect_input(PSP_CTRL_RIGHT, ACTION_NEXT, 0);
     expect_input(PSP_CTRL_LTRIGGER, ACTION_BACK, 0);
-    expect_input(PSP_CTRL_START | PSP_CTRL_CROSS, ACTION_EXIT, 0);
+    /* START must be harmless here too. SELECT still wins over Play. */
+    expect_input(PSP_CTRL_START, 0, 0);
+    expect_input(PSP_CTRL_SELECT | PSP_CTRL_CROSS, ACTION_EXIT, 0);
     /* Reaching this line means every requested action matched exactly. */
     puts("PASS screen controls, held buttons, failed reads, HOLD and simultaneous presses");
     return 0;

@@ -9,7 +9,7 @@ thread does no extra work.
 | --- | --- | --- |
 | Wired headphones | [Headphone jack query](https://pspdev.github.io/pspsdk/psphprm_8h.html) | Headphones when plugged in. Speakers when unplugged. A failed read leaves the label blank. |
 | HOLD | [Controller sample](https://pspdev.github.io/pspsdk/group__Ctrl.html) | HOLD while the console switch is engaged. The remote's own lock is separate. |
-| Volume | [System driver](https://pspdev.github.io/pspsdk/pspimpose__driver_8h.html) | The test player draws three pixels per step from 0 to 30. |
+| Volume | [System driver](https://pspdev.github.io/pspsdk/pspimpose__driver_8h.html) | Classic draws two pixels per step from 0 to 30. |
 | Mute | Same driver | Muted replaces the bar. A zero volume setting can still read 0 when mute is off. |
 
 The jack indicates a connected plug. The speaker label assumes ordinary
@@ -45,7 +45,7 @@ The hardware build for listening tests uses `PSP_APP_NAME=psplayer-volume` with
 `./scripts/psplink-run.sh`. With a test album in `tmp/demo/`, the app
 opens silently. The [launcher](001-development-tools/session-review.md#launch)
 waits for the reader to load before starting the player. Check +/−, mute,
-the headphone jack and HOLD. Release HOLD before pressing START. A PSPLink
+the headphone jack and HOLD. Release HOLD before pressing SELECT. A PSPLink
 reset unloads the reader. Keep the normal launcher for regular development.
 
 The USB button test uses `psplayer-usb.prx`. Like the normal EBOOT, it
@@ -111,7 +111,7 @@ PspStatus psp_status_read(int hold) {
 
 </details>
 
-### [`now_playing_poll`](../src/screens/now_playing.c#L51)
+### [`now_playing_poll`](../src/screens/now_playing.c#L53)
 
 These values can change without any of the navigation buttons going down. We
 check right away, then skip five calls and check on the sixth. At about 60
@@ -154,12 +154,17 @@ int now_playing_poll(int hold) {
 
 </details>
 
-### [`draw_device_status`](../src/screens/now_playing.c#L209)
+### [`draw_device_status`](../src/screens/now_playing.c#L211)
 
 Think of a PSP muted at volume 15. The saved number is still 15, but drawing
 a half-full bar would hide the reason you hear nothing. We show Muted
 instead. A level of zero and an unavailable reading have their own outcomes,
 an empty meter and no meter.
+
+The speaker and headphone symbols share a center at (216, 209). A
+separate padlock lets the listener see HOLD with either output. The
+60-pixel meter leaves room for both symbols and their labels. Volume
+15 fills 30 pixels. This changes only the display.
 
 <details>
 <summary>Read the full function</summary>
@@ -168,17 +173,27 @@ an empty meter and no meter.
 static void draw_device_status(void) {
     /* A disconnected wired jack normally means the built-in speakers.
      * Leave unknown readings blank. HOLD is visible only while engaged. */
-    if (device.headphones == 1) framebuffer_text(208, 205, "Headphones", GRAY);
+    if (device.headphones == 1) {
+        framebuffer_icon(ICON_HEADPHONES, 216, 209);
+        framebuffer_text(230, 205, "Headphones", GRAY);
+    }
     /* Only a confirmed disconnected jack implies speakers. An error code
      * must leave both labels absent. */
-    else if (device.headphones == 0) framebuffer_text(208, 205, "Speakers", GRAY);
+    else if (device.headphones == 0) {
+        framebuffer_icon(ICON_SPEAKER, 216, 209);
+        framebuffer_text(230, 205, "Speakers", GRAY);
+    }
     /* HOLD can accompany either output device. Test it independently of
      * the jack label. */
-    if (device.hold) framebuffer_text(291, 205, "HOLD", BLUE);
+    if (device.hold) {
+        framebuffer_icon(ICON_LOCK, 312, 209);
+        framebuffer_text(323, 205, "HOLD", BLUE);
+    }
 
     /* Mute is a system flag, distinct from a volume setting of zero.
      * Neither mute nor a missing reading should draw a misleading level. */
     if (device.volume == PSP_VOLUME_MUTED) {
+        framebuffer_icon(ICON_MUTE, 410, 209);
         framebuffer_text(423, 205, "Muted", BLUE);
         /* Muted already describes the output. Leave before the numeric
          * meter can overwrite that message. */
@@ -188,14 +203,14 @@ static void draw_device_status(void) {
      * width. */
     if (device.volume < 0 || device.volume > PSP_VOLUME_STEPS) return;
 
-    /* At level 15 the filled width is 15 times 3, or 45 of 90 pixels. %2d
-     * reserves room for two digits. The array needs one more byte for the
-     * zero that ends the text. */
+    /* Use two pixels per volume step so the lock and output name fit
+     * together. At 15, half the 60-pixel bar is blue. %2d reserves
+     * two digits and the final zero needs one more byte. */
     char level[3];
     snprintf(level, sizeof(level), "%2d", device.volume);
-    framebuffer_text(336, 205, "Vol", GRAY);
-    framebuffer_fill_rect(362, 206, PSP_VOLUME_STEPS * 3, 5, 0xffe7e4e1);
-    framebuffer_fill_rect(362, 206, device.volume * 3, 5, BLUE);
+    framebuffer_text(364, 205, "Vol", GRAY);
+    framebuffer_fill_rect(390, 206, PSP_VOLUME_STEPS * 2, 5, 0xffe7e4e1);
+    framebuffer_fill_rect(390, 206, device.volume * 2, 5, BLUE);
     framebuffer_text(456, 205, level, INK);
 }
 ```

@@ -21,7 +21,7 @@ its file through the crop and into a reusable PSP texture.
 1. Put an MP3 in `MUSIC/` at the root of PPSSPP's Memory Stick. Subfolders work.
 2. In VS Code, choose **Run and Debug → PPSSPP: Run psplayer**. Alternatively,
    run `./pspdev.sh make` and open `release/EBOOT.PBP` in PPSSPP.
-3. Press **×** to browse and **×** again on a file to hear it.
+3. Browse opens directly. Press **×** on a folder to open it or on a song to play it.
 
 PSPlayer sends audio at 100% channel gain. Use the PSP's physical **+/−**
 buttons to set the listening volume.
@@ -30,35 +30,53 @@ Now Playing checks the headphone jack and HOLD switch. The
 system volume and mute state. The standard EBOOT and USB input build
 still lack that reader and omit the bar.
 
-Place `cover.jpg` or `cover.png` beside the MP3s for album artwork.
-Keep both dimensions at or below 512 pixels. Now Playing tries JPEG first,
-then PNG, and shows a placeholder if neither loads.
+Now Playing reads ID3v2.3 and v2.4 labels, including UTF-16. It prefers
+the track artist and falls back to the album artist. The current font
+shows a question mark for characters outside printable ASCII.
+See [how labels are decoded](specs/003-now-playing.md#decode_label).
+
+Place `cover.jpg` or `cover.jpeg` beside the MP3s. PSPlayer also tries
+`cover.png` as a fallback. JPEGs can be up to 4096 pixels per side,
+with an [extra memory check](specs/006-artwork.md#large-folder-jpegs)
+for progressive files. PNGs can be up to 512 pixels per side.
+The current album's thumbnail stays in RAM. Nothing is written to
+the music folders.
 
 To try the [one-song demo](tests/fixtures/README.md) in an interactive
 emulator, place a copy of `tests/fixtures/demo/` beside the EBOOT as
 `demo/`. Open that EBOOT and press **×** on Now Playing. The demo starts
-silent. Without the demo file the app opens Home.
+silent. Without the demo file Browse opens directly.
 
-| Button | Home and Files | Now Playing |
+| Button | Browse | Now Playing |
 | --- | --- | --- |
 | ↑ / ↓ | Move the file selection | Unused |
 | ← / → | Previous or next track | Previous or next track |
-| × | Browse, open a folder or play a song | Play, pause, resume or replay |
+| × | Open a folder or play a song | Play, pause, resume or replay |
 | □ | Pause or resume | Stop and keep the selection |
 | △ | Stop | Unused |
-| ○ | Up one folder or back to Home from Files | Return to Files |
+| ○ | Up one folder, stay at the music root | Return to Files |
 | L or R | Open Now Playing with a selection | Return to Files |
-| START | Exit this build | Exit this build |
+| SELECT | Exit this build | Exit this build |
+| START | Reserved for the context menu | Reserved for playback options |
 
-The browser starts at `ms0:/MUSIC/`. If that directory cannot be opened, it
-tries `MUSIC/` beside the program. Each folder shows up to 128 entries,
+The **Browse** tab tries `ms0:/MUSIC/`, then `ms0:/PSP/MUSIC/`, then
+`MUSIC/` beside the program. The first directory that opens wins, even if
+empty. Circle stays at that directory. Each folder shows up to 128 entries,
 folders first. Playback follows the displayed order from the selected MP3
 and stops at the end. Browsing leaves that order intact. Selecting another
 file replaces the list. The browser shows the song, position and elapsed
 time. See the [folder playback review](specs/002-folder-playback.md).
 
 On a homebrew-enabled PSP, install the EBOOT, `store/` and `themes/` together
-under `PSP/GAME/PSPlayer/`. Put music in `MUSIC/` at the Memory Stick root.
+under `PSP/GAME/PSPlayer/`. Existing albums in `PSP/MUSIC/` work without
+moving any files when there is no `MUSIC/` at the Memory Stick root.
+
+The [Classic theme](specs/theme-design.md#classic-icons) draws the key
+shapes and playback symbols from two small sheets in the hidden edges of
+the screen buffers. Edit [one icon](src/themes/classic/icons), then run
+`./scripts/prepare-theme-assets.sh`. Copy `release/themes/classic/` beside
+the other installed themes and restart the player. If the sheet is missing,
+the buttons have short text hints. The legacy backgrounds are unnecessary.
 
 ## Build and test
 
@@ -125,7 +143,7 @@ file requests and results alternate on one background thread.
 The separate `--folders` run checks the playback order, skipping, switching
 folders, pause, resume, stop, the 440 Hz tone and malformed files. It also
 checks that Skip and Stop wake a paused worker. Run
-`bash scripts/ppsspp-test.sh --exit` to test START during playback.
+`bash scripts/ppsspp-test.sh --exit` to check that START keeps playing and SELECT exits.
 The [test walkthrough](specs/003-playback-tests.md) explains which
 observations require a human check.
 Screenshots and a log are saved in `tmp/ppsspp-tests/run.*/`.
@@ -153,9 +171,9 @@ that project before starting a new run here.
 
 1. Start PSPLink on the PSP and connect USB. In VS Code, choose
    **Run and Debug → PSPLink: Run with USB input**.
-2. When Home appears, choose **Terminal → Run Task → PSPLink: Press button**.
-   Pick **cross** to open the music browser. Pick **circle** to return.
-   **start** exits the app.
+2. When Browse appears, choose **Terminal → Run Task → PSPLink: Press button**.
+   Highlight a folder and pick **cross** to open it. Pick **circle** to return.
+   **select** exits the app.
 3. Check the terminal for a receipt and the LCD for the result. One tap lasts
    one controller sample. If the task times out, check the screen before
    retrying because the reply may have been lost.
@@ -192,7 +210,7 @@ stays open. Use **PSPLink: stop** for manual cleanup.
 For a first hardware breakpoint, open `src/main.c` and click the gutter next
 to `psp_setup_callbacks();`. Select **PSPLink: Debug psplayer**. The first
 stop can be inside the SDK's startup code. Press F5 to continue to your
-breakpoint. To finish, continue into the app and press START before closing
+breakpoint. To finish, continue into the app and press SELECT before closing
 the debugger.
 
 PSPLink 3.2.1 can reject GDB detach while execution is paused. If the app

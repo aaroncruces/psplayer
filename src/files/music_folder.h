@@ -15,6 +15,12 @@
  */
 #pragma once
 
+/** Try the Memory Stick's MUSIC first. Some PSPs keep albums under PSP
+ * instead. Browse uses the same two names to stop Circle at the music
+ * folder, so it can never take the listener up to the game directories. */
+#define MUSIC_ROOT "ms0:/MUSIC"
+#define PSP_MUSIC_ROOT "ms0:/PSP/MUSIC"
+
 /** Keep at most this many rows, including folders. Reserving the space up
  * front keeps a huge directory from using up memory. The first extra
  * matching item turns on the plus sign beside the count. */

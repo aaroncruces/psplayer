@@ -1,11 +1,10 @@
-"""Prepare prototype textures outside src/ and preserve user-edited files."""
+"""Pack Classic icons outside src/ and preserve user-edited files."""
 
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -13,7 +12,6 @@ import tempfile
 
 CACHE = Path(".cache/runtime")
 THEMES = Path("src/themes")
-CONVERTER = Path("scripts/transform-png-raw.sh")
 
 
 # Read a file and return its SHA-256 digest as text. Content comparisons let the
@@ -22,49 +20,64 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def texture(source, fmt):
-    """Cache by input bytes, element role, converter and output format."""
-    name = source.stem.replace(" ", "_")
-    menu = name == "home_menu_background"
-    background = source.parent.name == "backgrounds" and not menu
-    key = f"{source}-{digest(source)}-{digest(CONVERTER)}-{digest(Path(__file__))}-{fmt}"
-    folder = CACHE / hashlib.sha256(key.encode()).hexdigest()
-    if folder.exists():
-        return next(folder.glob(f"*.{fmt}"))
-    with tempfile.TemporaryDirectory(dir=CACHE) as temp:
-        visible = Path(temp) / "visible.png"
-        resize = ["-resize", "480x272^", "-gravity", "center", "-extent", "480x272"] if background else ["-resize", "512x512>"]
-        subprocess.run(["magick", source, "-auto-orient", *resize, visible], check=True)
-        size = subprocess.check_output(["magick", "identify", "-format", "%w %h", visible])
-        width, height = (1 << (int(n) - 1).bit_length() for n in size.split())
-        png = Path(temp) / f"{name}_{width}x{height}.png"
-        subprocess.run(["magick", visible, "-background", "none", "-gravity", "northwest",
-                        "-extent", f"{width}x{height}", png], check=True)
-        subprocess.run([CONVERTER, "--format", fmt, png], check=True)
-        raw = png.with_suffix("." + fmt)
-        folder.mkdir()
-        raw.replace(folder / raw.name)
-    return folder / raw.name
+def texture(source):
+    """Turn one transparent 32 × 20 button into 640 pixels of four color bytes.
+
+    Ask ImageMagick for the dimensions before accepting the raw pixels.
+    A 16 × 40 picture has the same byte count but would wrap into the
+    wrong rows on the PSP. A second frame is also an error.
+    """
+    size = subprocess.check_output(["magick", "identify", "-format", "%wx%h", source])
+    if size != b"32x20":
+        raise ValueError(f"{source} must be one 32x20 icon, got {size.decode()}")
+    pixels = subprocess.check_output(["magick", source, "-colorspace", "sRGB",
+                                      "-alpha", "on", "-depth", "8", "rgba:-"])
+    if len(pixels) != 32 * 20 * 4:
+        raise ValueError(f"Incomplete RGBA conversion of {source}")
+    return pixels
 
 
 def prepare():
-    """Ignore legacy generated previews and convert only the required formats."""
-    assets = {}
-    for source in sorted(THEMES.rglob("*")):
-        if source.suffix.lower() not in (".png", ".bmp", ".jpg", ".jpeg", ".webp"):
+    """Pack the Classic buttons and symbols into two consecutive 32 × 256 pages.
+
+    Read the same slot numbers C uses for drawing. The desktop stores rows
+    tightly. The PSP spreads them across the hidden columns at startup.
+    Changing one source image, the map or this converter invalidates the
+    cached file. The build lock keeps two callers from publishing at once.
+    """
+    theme = THEMES / "classic"
+    layout = theme / "icons.def"
+    inputs = {}
+    key = hashlib.sha256(layout.read_bytes() + Path(__file__).read_bytes())
+    for line in layout.read_text().splitlines():
+        if not line.startswith("ICON("):
             continue
-        if re.search(r"_\d+x\d+\.png$", source.name, re.I):
-            continue
-        default = "rgb565" if source.parent.name == "backgrounds" and source.stem != "home_menu_background" else "rgba4444"
-        for fmt in os.getenv("PSPLAYER_THEME_RAW_FORMATS", default).split():
-            if fmt not in ("rgb565", "rgba4444", "rgba8888"):
-                raise ValueError(f"Unsupported format {fmt}")
-            raw = texture(source, fmt)
-            dest = source.parent.relative_to(THEMES) / raw.name
-            if dest in assets:
-                raise ValueError(f"Two source images produce {dest}")
-            assets[dest] = raw
-    return assets
+        name, page, row, _ = (field.strip() for field in line[5:-1].split(","))
+        slot = int(page), int(row)
+        if slot in inputs or slot[0] not in (0, 1) or not 0 <= slot[1] < 12:
+            raise ValueError(f"Invalid or repeated icon slot in {line}")
+        base = theme / "icons" / name.lower()
+        choices = [base.with_suffix(ext) for ext in (".png", ".bmp")]
+        found = [path for path in choices if path.is_file()]
+        if len(found) != 1:
+            raise ValueError(f"Supply exactly one {base}.png or .bmp")
+        inputs[slot] = found[0]
+        key.update(digest(found[0]).encode())
+    if not inputs:
+        raise ValueError(f"No icons in {layout}")
+    atlas = CACHE / (key.hexdigest() + ".rgba8888")
+    if not atlas.exists():
+        # Leave unused rows transparent. Each pixel has four bytes, in
+        # red, green, blue, alpha order on the little-endian PSP.
+        pixels = bytearray(2 * 256 * 32 * 4)
+        for (page, row), source in inputs.items():
+            start = (page * 256 + row * 20) * 32 * 4
+            pixels[start:start + 20 * 32 * 4] = texture(source)
+        with tempfile.TemporaryDirectory(dir=CACHE) as temp:
+            packed = Path(temp) / "icons.rgba8888"
+            packed.write_bytes(pixels)
+            packed.replace(atlas)
+    return {Path("classic/icons.rgba8888"): atlas}
 
 
 def install(assets, destination):
@@ -74,6 +87,10 @@ def install(assets, destination):
     old = json.loads(manifest.read_text()) if manifest.exists() else {}
     current = {}
     for path in set(assets) | set(map(Path, old)):
+        # Previous builds installed backgrounds here. Leave any old
+        # copies alone when the Classic packer takes over the manifest.
+        if path.parts[0] in ("default", "temporal"):
+            continue
         target = destination / path
         if path.is_absolute() or ".." in path.parts or target.resolve() != destination.resolve() / path:
             raise ValueError(f"Unsafe asset path {target}")

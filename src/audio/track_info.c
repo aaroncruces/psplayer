@@ -5,7 +5,9 @@
  * For MUSIC/Piano/01.mp3 we can immediately show 01.mp3 as the title and
  * Piano as the album. Later the file thread may find a better title, the
  * artist and the length stored inside the file. That information is called a
- * tag. The picture comes from cover.c, which checks the song's folder.
+ * tag. Read text a frame at a time so labels after large embedded pictures
+ * are reachable. UTF-16 names are converted for the current font.
+ * The picture comes from cover.c, which checks the song's folder.
  *
  * This code opens the MP3 separately from the sound decoder. Each open file
  * keeps its own place. Reading the title at the beginning here cannot send
@@ -48,103 +50,141 @@ static unsigned int read_size(const unsigned char *bytes, int bits) {
 }
 
 /**
- * @brief Look for the title, artist, album and playing time near the start
- *        of an MP3.
+ * @brief Turn one ID3 text field into letters the current font can draw.
  *
- * An ID3 tag is a group of small records called frames. Here a frame means a
- * named piece of information, such as the title. Each starts with a ten-byte
- * header that tells us its name and how much data follows.
+ * An Eve artist field can start with 01 FF FE 45 00 76 00 65 00. The
+ * first byte selects UTF-16. FF FE means the low byte comes first. Read
+ * 45 00 together to get E. Treating that zero as the end of the name
+ * would lose the v and e. A pair of zeros really does end the name.
  *
- * Imagine reading a title with five bytes of data. If its header starts at
- * byte 10, the data begins at 20 and the next header begins at 25. Follow
- * pos through the loop to see those two moves. We move past a frame even if
- * we cannot display its contents, so the following artist or album can still
- * be read.
- *
- * @param[in,out] info Selected track whose fallback labels can be replaced.
- * @param file File positioned at the start. The caller closes it.
+ * @param text Destination for one screen label, used immediately by the caller.
+ * @param capacity Bytes available including the final zero. At least one.
+ * @param data Frame payload including the first byte that names the encoding.
+ * @param size Available payload bytes, at least one.
  */
-static void read_tags(TrackInfo *info, FILE *file) {
-    /* Keep just the first 4,096 bytes in reusable memory. A field that
-     * starts farther into a large tag will be missing here. The audio
-     * decoder can still skip the entire tag to reach the music. */
-    static unsigned char tag[4096];
-    /* Only the bytes returned by fread belong to this track. Require a full
-     * header, ID3 signature and supported major version before indexing it. */
-    size_t bytes = fread(tag, 1, sizeof(tag), file);
-    /* Test the length first. A short read must never reach the version byte
-     * at tag[3]. Only ID3v2.3 and v2.4 use the frame layouts below. */
-    if (bytes < 10 || memcmp(tag, "ID3", 3) || (tag[3] != 3 && tag[3] != 4)) return;
-    /* The mask 0xc0 picks out the two top bits of the tag's flags. Either
-     * flag changes the way we would have to read the tag. Keep the
-     * filename as the title instead of guessing where a field begins. */
-    if (tag[5] & 0xc0) return;
-    /* end is the first byte outside the tag. Clamp it to the bytes actually
-     * read so a large tag cannot expose stale scratch data. */
-    size_t end = 10 + read_size(tag + 6, 7);
-    /* Clamp to this read. Bytes beyond it can still hold the previous
-     * track's tag because the scratch array is static. */
-    if (end > bytes) end = bytes;
-    /* pos starts after the ten-byte tag header. There is no increment in
-     * the for statement because each frame has a different byte length.
-     * Stop when another complete frame header cannot fit. */
-    for (size_t pos = 10; pos + 10 <= end;) {
-        /* frame points at this field's four-letter name. The next four
-         * bytes hold the length. Version 4 gives us seven useful bits per
-         * byte and version 3 gives us eight. Move pos past all ten header
-         * bytes. */
-        const unsigned char *frame = tag + pos;
-        unsigned int size = read_size(frame + 4, tag[3] == 4 ? 7 : 8);
-        pos += 10;
-        /* A size of zero can mark unused space. A size larger than the
-         * bytes remaining means we do not have the complete field. Stop
-         * here in either case to avoid reading outside the array. */
-        if (!size || size > end - pos) break;
-        /* Keep data pointing at the field while moving pos on to the next
-         * header. A continue below jumps straight back to the loop test.
-         * Without this move we could read the same unsupported field
-         * forever. */
-        const unsigned char *data = tag + pos;
-        pos += size;
-        /* We need at least an encoding byte and one character. Skip
-         * special frame formats and text in unsupported encodings. The
-         * size test comes before data[0] so C never reads a missing byte.
-         * Values 0 and 3 indicate Latin-1 and UTF-8. */
-        if (frame[9] || size < 2 || (data[0] != 0 && data[0] != 3)) continue;
-        /* text is temporary space for this one field. n counts how many
-         * bytes have already been placed in it. Keep one place for the
-         * zero that ends a C string. */
-        char text[96];
-        unsigned int n = 0;
-        /* n counts accepted characters. The source starts one byte later
-         * because data[0] describes the encoding. Stop at the terminator
-         * or either limit. */
-        while (n + 1 < size && n + 1 < sizeof(text) && data[n + 1]) {
-            /* Keep bytes 32 through 126, the printable ASCII range. Show
-             * a question mark for any other byte. A single accented
-             * letter stored in several bytes may therefore show up as
-             * several question marks. The ++ moves to the next output
-             * position after writing this one. */
-            unsigned char ch = data[n + 1];
-            text[n++] = ch >= 32 && ch < 127 ? ch : '?';
+static void decode_label(char *text, size_t capacity, const unsigned char *data, size_t size) {
+    /* Start empty so a broken field cannot erase the filename or folder
+     * fallback. IDs 0 and 3 mean Latin-1 and UTF-8, 1 and 2 mean UTF-16. */
+    text[0] = 0;
+    unsigned int encoding = data[0];
+    /* A new encoding needs its own rules. Never guess at the byte order. */
+    if (encoding > 3) return;
+
+    size_t pos = 1;
+    int little = 0;
+    /* Encoding 1 stores a two-byte order mark. Encoding 2 always puts
+     * the high byte first and starts the letters right after the ID. */
+    if (encoding == 1) {
+        /* Without both bytes the mark cannot tell us how to read a pair. */
+        if (size < 3) return;
+        little = data[1] == 0xff && data[2] == 0xfe;
+        /* FE FF is the only other valid order mark. */
+        if (!little && !(data[1] == 0xfe && data[2] == 0xff)) return;
+        pos += 2;
+    }
+
+    /* Encodings 1 and 2 use two bytes at a time. Start with zero letters. */
+    size_t step = encoding == 1 || encoding == 2 ? 2 : 1;
+    size_t n = 0;
+    /* Move pos forward by step even when skipping part of a character.
+     * Stop before an incomplete pair or when only the terminator fits. */
+    for (; pos + step <= size && n + 1 < capacity; pos += step) {
+        unsigned int ch = data[pos];
+        /* Multiply the high byte by 256 to move it above the low byte.
+         * Combining them by hand also works at odd addresses on the PSP. */
+        if (step == 2) {
+            ch = little ? ch | (data[pos + 1] << 8) : (ch << 8) | data[pos + 1];
+            /* A second UTF-16 surrogate belongs to the same symbol as
+             * the first. One question mark is enough for the pair. */
+            if (ch >= 0xdc00 && ch <= 0xdfff) continue;
+        } else if (encoding == 3 && (ch & 0xc0) == 0x80) {
+            /* UTF-8 continuation bytes start with binary 10. The first
+             * byte already produced a placeholder for this character. */
+            continue;
         }
-        /* Reserve the last byte for a terminator. Each destination in
-         * TrackInfo has the same 96-byte capacity as this scratch string. */
-        text[n] = 0;
-        /* Empty fields preserve defaults. Compare exactly four bytes
-         * because these frame IDs have no C string terminator. */
-        if (!n) continue;
-        /* TIT2 means song title. memcmp returns zero when the four bytes
-         * match, so ! turns a match into true. We use four bytes exactly
-         * because no zero separates the name from its length. */
-        if (!memcmp(frame, "TIT2", 4)) strcpy(info->title, text);
-        /* TPE1 names the performing artist. */
-        else if (!memcmp(frame, "TPE1", 4)) strcpy(info->artist, text);
-        /* TALB supplies an album label in place of the folder name. */
-        else if (!memcmp(frame, "TALB", 4)) strcpy(info->album, text);
-        /* TLEN stores milliseconds as decimal text. The demo's 94200
-         * becomes 94 whole seconds, displayed as 01:34. */
-        else if (!memcmp(frame, "TLEN", 4)) info->duration = strtoul(text, NULL, 10) / 1000;
+        /* Some tags contain multiple names. Display the first one only. */
+        if (!ch) break;
+        /* The current font supports printable ASCII. Keep one visible
+         * placeholder for other characters until a wider font is ready. */
+        text[n++] = ch >= 32 && ch <= 126 ? (char)ch : '?';
+    }
+    /* All paths that produce text leave room for this final zero. */
+    text[n] = 0;
+}
+
+/**
+ * @brief Find the title, performing artist, album and duration in an MP3.
+ *
+ * Each ID3 frame has a ten-byte header giving its name and length. Read
+ * those headers in order. An embedded picture can take hundreds of KiB.
+ * Seek straight past it so artist text after the picture is still reachable
+ * without holding an entire tag in memory. The audio decoder uses its own
+ * file handle and never sees these changes of position.
+ *
+ * @param[in,out] info Selected track with fallback labels already in place.
+ * @param file Stream at byte zero, opened and closed by track_info_load().
+ * @param cancelled File worker flag set when another track takes priority.
+ */
+static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled) {
+    /* The tag and its frame headers are both ten bytes. Keep the version
+     * and remaining byte count before reusing this space for a frame. */
+    unsigned char header[10];
+    /* Missing tags and unsupported versions leave the initial labels alone.
+     * The two high flag bits signal altered bytes or an extended header
+     * that this reader does not interpret. */
+    if (fread(header, 1, sizeof(header), file) != sizeof(header) ||
+        memcmp(header, "ID3", 3) || (header[3] != 3 && header[3] != 4) ||
+        (header[5] & 0xc0)) return;
+    int bits = header[3] == 4 ? 7 : 8;
+    unsigned int left = read_size(header + 6, 7);
+
+    /* Only inspect complete headers. Limit the number of reads even if a
+     * corrupt tag claims millions of tiny frames. Each turn consumes one
+     * header and its payload, or ends the scan on a short read. */
+    for (int i = 0; i < 128 && left >= sizeof(header); ++i) {
+        /* A new selection makes any more file work for this song useless. */
+        if (atomic_load_explicit(cancelled, memory_order_relaxed)) break;
+        /* Stop on a read failure or the zero padding after the last frame. */
+        if (fread(header, 1, sizeof(header), file) != sizeof(header) || !header[0]) break;
+        left -= sizeof(header);
+        unsigned int size = read_size(header + 4, bits);
+        /* Check before subtracting. A malformed length must never wrap
+         * the unsigned counter around or carry us past the tag. */
+        if (!size || size > left) break;
+        left -= size;
+
+        /* Frame names occupy exactly four bytes with no terminating zero.
+         * Skip pictures and special formats such as compressed text. */
+        char text[sizeof(info->title)];
+        unsigned char data[4 * sizeof(text)];
+        size_t take = 0;
+        /* Four bytes per character cover the longest UTF-8 spelling.
+         * Read only what could contribute to a label on the LCD. */
+        if (header[0] == 'T' && !header[9]) {
+            take = size < sizeof(data) ? size : sizeof(data);
+            /* Never display text from a partial file read. */
+            if (fread(data, 1, take, file) != take) break;
+        }
+        /* Move beyond the unread tail, including the whole picture if we
+         * took zero bytes. A failed seek leaves no reliable next header. */
+        if (size > take && fseek(file, (long)(size - take), SEEK_CUR)) break;
+        /* Non-text frames are now behind us. Read the next header. */
+        if (!take) continue;
+        decode_label(text, sizeof(text), data, take);
+        /* An empty field should not erase a useful fallback. */
+        if (!text[0]) continue;
+
+        /* All three labels have the same capacity as text. A zero result
+         * from memcmp means that all four frame-name bytes matched. */
+        if (!memcmp(header, "TIT2", 4)) strcpy(info->title, text);
+        /* Prefer the track artist even when the album artist came first. */
+        else if (!memcmp(header, "TPE1", 4)) strcpy(info->artist, text);
+        /* Some albums only name the band or album artist in TPE2. */
+        else if (!memcmp(header, "TPE2", 4) && !info->artist[0]) strcpy(info->artist, text);
+        /* An album name replaces the folder name on Now Playing. */
+        else if (!memcmp(header, "TALB", 4)) strcpy(info->album, text);
+        /* TLEN uses decimal milliseconds. 94200 means 94 whole seconds. */
+        else if (!memcmp(header, "TLEN", 4)) info->duration = strtoul(text, NULL, 10) / 1000;
     }
 }
 
@@ -199,7 +239,7 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     /* A NULL handle cannot be read or closed. Return zero to the startup
      * probe with the path-based defaults intact. */
     if (!file) return 0;
-    read_tags(info, file);
+    read_tags(info, file, cancelled);
     fclose(file);
     /* A new selection can arrive during tag parsing. Pass the same
      * cancellation word into the decoder so it can also stop between

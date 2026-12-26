@@ -83,7 +83,7 @@ static int isSafeThemeName(const char *themeName) {
  *
  * Suppose the installed file says active=../blue. We could read the file,
  * so we must leave it alone. The name contains a slash, so we keep looking
- * for a usable setting. If no other copy supplies one, Home uses default.
+ * for a usable setting. If no copy supplies one, keep the default name.
  * Only a search that could not open any file calls for a new template.
  */
 void initSettingsState(void) {

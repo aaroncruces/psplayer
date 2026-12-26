@@ -3,7 +3,7 @@
  * @brief Tell the player what the listener wants to do on this screen.
  *
  * Main asks for one reading per turn, before changing screens. For example,
- * Cross gives Home a Confirm action. Keep holding Cross as Files opens and
+ * Cross gives Browse a Confirm action. Hold it as an album opens and
  * the next reading has no new action. The highlighted song stays silent.
  *
  * The caller supplies a small record for this turn. Screens use the actions
@@ -19,7 +19,7 @@ typedef enum input_action {
     ACTION_BACK        = 1u << 0, /**< Leave the player or go up a folder. */
     ACTION_UP          = 1u << 1, /**< Move to the preceding row. */
     ACTION_DOWN        = 1u << 2, /**< Move to the following row. */
-    ACTION_CONFIRM     = 1u << 3, /**< Open Files or choose its highlighted row. */
+    ACTION_CONFIRM     = 1u << 3, /**< Choose the highlighted folder or song. */
     ACTION_SHOW_PLAYER = 1u << 4, /**< Return to the selected song if one exists. */
     ACTION_PLAY_PAUSE  = 1u << 5, /**< Toggle pause. Now Playing can also start a song. */
     ACTION_STOP        = 1u << 6, /**< Stop and keep the selection for replay. */

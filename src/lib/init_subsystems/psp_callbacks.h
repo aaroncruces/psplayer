@@ -4,7 +4,7 @@
  *
  * Call psp_setup_callbacks() during startup. Then check psp_exit_requested()
  * even on turns when no buttons were pressed. When it becomes true, leave
- * the loop and follow the same cleanup path as START. The request stays true
+ * the loop and follow the same cleanup path as SELECT. The request stays true
  * until the program ends.
  */
 #pragma once

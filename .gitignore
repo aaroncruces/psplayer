@@ -32,3 +32,6 @@ PARAM.SFO
 *.mp3
 !tests/fixtures/demo/track.mp3
 !tests/fixtures/demo/cover.jpg
+
+# Editable PSP button and playback artwork for the Classic theme.
+!src/themes/classic/icons/*.png

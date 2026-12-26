@@ -1,47 +1,30 @@
 #!/usr/bin/env bash
 # Run the MP3 player in a private Linux network namespace. PPSSPP's
 # debugger listens on every interface, so expose only a private loopback.
-# Usage: bash scripts/ppsspp-test.sh [--folders|--exit|--home] [path/to/EBOOT.PBP]
+# Usage: bash scripts/ppsspp-test.sh [--folders|--psp-music|--exit] [path/to/EBOOT.PBP]
 # The default uses the one-song demo. The optional folder test creates
 # several files to exercise queue behavior. See specs/003-playback-tests.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=demo
+music_path=MUSIC
 # Exit uses the same album but requests shutdown during active output.
 case ${1:-} in
     --folders) mode=folders; shift ;;
+    # Run the same playback and Back checks with only PSP/MUSIC present.
+    --psp-music) mode=folders; music_path=PSP/MUSIC; shift ;;
     --exit) mode=exit; shift ;;
-    --home) mode=home; shift ;;
 esac
 eboot=$(realpath "${1:-release/EBOOT.PBP}")
+atlas="$(dirname "$eboot")/themes/classic/icons.rgba8888"
 test -f "$eboot" || { echo "Build PSPlayer before testing." >&2; exit 1; }
 for tool in ffmpeg unshare ip ppsspp-headless node magick timeout; do
     command -v "$tool" >/dev/null || { echo "Missing test dependency: $tool" >&2; exit 1; }
 done
 mkdir -p tmp/ppsspp-tests
 out=$(mktemp -d "$PWD/tmp/ppsspp-tests/run.XXXXXXXX")
-mkdir -p "$out/.ppsspp/MUSIC"
-if [[ "$mode" == home ]]; then
-    # Keep the user's theme and demo out of this test. Both images change
-    # color on every row so a missing or repeated row leaves a visible seam.
-    cp "$eboot" "$out/EBOOT.PBP"
-    eboot="$out/EBOOT.PBP"
-    python3 - "$out/themes/default/images/backgrounds" <<'PY'
-from pathlib import Path
-import struct
-import sys
-
-folder = Path(sys.argv[1])
-folder.mkdir(parents=True)
-for name, rows in (("generic_screen_background_512x512.rgb565", 512),
-                   ("home_menu_background_512x256.rgba4444", 256)):
-    # Pack one 16-bit color per pixel in PSP byte order. Vary columns too
-    # so an incorrect distance between row starts also changes the image.
-    with (folder / name).open("wb") as image:
-        for y in range(rows):
-            image.write(struct.pack("<512H", *((y * 2079 + x * 521) & 65535 for x in range(512))))
-PY
-elif [[ "$mode" != folders ]]; then
+mkdir -p "$out/.ppsspp/$music_path"
+if [[ "$mode" != folders ]]; then
     if [[ ! -f "$(dirname "$eboot")/demo/track.mp3" ]]; then
         cp "$eboot" "$out/EBOOT.PBP"
         cp -R tests/fixtures/demo "$out/demo"
@@ -51,7 +34,7 @@ else
     # Isolate the separate queue stress test from the one-song demo.
     cp "$eboot" "$out/EBOOT.PBP"
     eboot="$out/EBOOT.PBP"
-    music="$out/.ppsspp/MUSIC"
+    music="$out/.ppsspp/$music_path"
     mkdir -p "$music/Album"
     ffmpeg -nostdin -v error -i tests/fixtures/demo/track.mp3 -t 5.36 -ar 44100 -ac 2 \
         -b:a 192k "$music/Album/First song.mp3"
@@ -62,6 +45,13 @@ else
     cp "$music/Album/Very short.mp3" "$music/Solo.mp3"
     printf 'ID3\004\000\000\177\177\177\177' > "$music/Unsupported.mp3"
     printf 'invalid' > "$music/Wrong.mp3"
+fi
+# The emulator changes the working directory to the executable's folder.
+# Give staged copies their own Classic file. The debugger also reads a
+# reference from the output directory when checking each hidden margin.
+if [[ -f "$atlas" ]]; then
+    mkdir -p "$out/themes/classic"
+    cp "$atlas" "$out/themes/classic/"
 fi
 echo "Test screenshots and log in $out"
 exec unshare --user --map-root-user --net bash -eu -s -- "$out" "$eboot" "$mode" <<'TEST'

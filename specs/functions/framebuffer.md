@@ -12,7 +12,7 @@ If the clock and controls stay the same there may be nothing new to
 draw. In that case the LCD keeps showing the old picture and main
 waits for the next refresh.
 
-For a textured example, follow [Home](../playback-review.md#home_screen_render)
+For a textured example, follow [Now Playing](../003-now-playing.md#now_playing_render)
 through [framebuffer_draw_region](#framebuffer_draw_region),
 [bind_page](#bind_page) and [write_sprite](#write_sprite). The
 [page and region definitions](../../src/lib/graphics/texture.h) keep
@@ -22,7 +22,7 @@ texture coordinates independent of screen positions. See the
 
 ## `src/lib/graphics/framebuffer.c`
 
-### [`prepare_font`](../../src/lib/graphics/framebuffer.c#L82)
+### [`prepare_font`](../../src/lib/graphics/framebuffer.c#L112)
 
 The font describes each letter with eight rows of eight on/off dots. Expand
 a lit dot to white and an unlit dot to transparent. That gives the graphics
@@ -67,7 +67,7 @@ static void prepare_font(void) {
 
 </details>
 
-### [`finish_list`](../../src/lib/graphics/framebuffer.c#L119)
+### [`finish_list`](../../src/lib/graphics/framebuffer.c#L149)
 
 There are two separate events. First the CPU finishes writing all the
 instructions. Then the graphics chip finishes reading them and drawing.
@@ -89,7 +89,65 @@ static void finish_list(void) {
 
 </details>
 
-### [`reserve_draw`](../../src/lib/graphics/framebuffer.c#L134)
+### [`load_icons`](../../src/lib/graphics/framebuffer.c#L168)
+
+After the first black fill, column 480 of row zero is free. The next
+hidden row starts 512 pixels later. For each sheet the GE reads 32
+colors from the file copy and puts them into the last 32 places of
+each screen row. This leaves all 480 visible columns alone. We wait
+for both transfers before freeing the 64 KiB staging allocation.
+A missing or incomplete file leaves both pages empty and key names
+still work. See the [packing map](../../src/themes/classic/icons.def).
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static void load_icons(void) {
+	/* One four-byte color per hidden pixel. Align the temporary copy
+	 * to a 64-byte CPU cache line so the GE can safely read both sheets. */
+	const size_t page_bytes = ICON_WIDTH * PAGE_ROWS * 4;
+	const size_t bytes = ICON_PAGES * page_bytes;
+	FILE *file = fopen("themes/classic/icons.rgba8888", "rb");
+	/* A standalone EBOOT can still play music without the theme folder. */
+	if (!file) return;
+	unsigned char *packed = memalign(64, bytes);
+	/* Check for one extra byte as well as a short read. With no memory,
+	 * short-circuit evaluation skips the read and reaches the same cleanup. */
+	int complete = packed && fread(packed, 1, bytes, file) == bytes &&
+	               fgetc(file) == EOF && !ferror(file);
+	fclose(file);
+	/* Never publish one good sheet beside a partial second one. */
+	if (complete) {
+		/* Flush the CPU's latest bytes to RAM before issuing GPU copies.
+		 * Unlike draw-buffer offsets, copy and texture addresses include
+		 * the base address of the PSP's video memory. */
+		sceKernelDcacheWritebackRange(packed, bytes);
+		unsigned char *vram = sceGeEdramGetAddr();
+		framebuffer_begin_frame();
+		/* Advance one complete framebuffer per page. Only the starting
+		 * address changes when moving from buttons to media symbols. */
+		for (int i = 0; i < ICON_PAGES; ++i) {
+			unsigned char *margin = vram + i * FRAME_BYTES + PSP_SCREEN_WIDTH * 4;
+			sceGuCopyImage(GU_PSM_8888, 0, 0, ICON_WIDTH, PAGE_ROWS,
+			               ICON_WIDTH, packed + i * page_bytes,
+			               0, 0, PSP_FRAMEBUFFER_WIDTH, margin);
+			icon_pages[i] = (TexturePage){margin, ICON_WIDTH, PAGE_ROWS,
+			                               PSP_FRAMEBUFFER_WIDTH, TEXTURE_RGBA8888};
+		}
+		/* Finish transfers before sampling either page or freeing the
+		 * source. The two pages keep only addresses inside video memory. */
+		sceGuTexSync();
+		finish_list();
+	}
+	/* free(NULL) is safe when the temporary allocation failed. */
+	free(packed);
+}
+```
+
+</details>
+
+### [`reserve_draw`](../../src/lib/graphics/framebuffer.c#L217)
 
 The list holds both the instructions and the coordinates they use. Check how
 much space is left while the drawing is still in one piece. If it may not
@@ -113,7 +171,7 @@ static void reserve_draw(void) {
 
 </details>
 
-### [`framebuffer_rgb`](../../src/lib/graphics/framebuffer.c#L157)
+### [`framebuffer_rgb`](../../src/lib/graphics/framebuffer.c#L240)
 
 Think of four spaces of eight bits each in one integer. Red sits at the
 right, then green, then blue. The last space is filled with 255 for a fully
@@ -134,7 +192,7 @@ unsigned int framebuffer_rgb(unsigned char red, unsigned char green, unsigned ch
 
 </details>
 
-### [`framebuffer_begin_frame`](../../src/lib/graphics/framebuffer.c#L172)
+### [`framebuffer_begin_frame`](../../src/lib/graphics/framebuffer.c#L255)
 
 The CPU and the graphics chip can work at the same time. As the CPU adds
 commands, the chip can begin following them. Forget which picture we used in
@@ -155,7 +213,7 @@ void framebuffer_begin_frame(void) {
 
 </details>
 
-### [`framebuffer_init`](../../src/lib/graphics/framebuffer.c#L191)
+### [`framebuffer_init`](../../src/lib/graphics/framebuffer.c#L274)
 
 Each image occupies 512 slots per row times 272 rows times four bytes. The
 first begins at byte zero of video memory. The second begins 557,056 bytes
@@ -165,6 +223,9 @@ exchange cannot reveal leftover colors.
 The remaining settings tell the chip where drawing is allowed, how to select
 colors from an image and how to let a background show through it. Later
 frames can reuse these choices.
+
+After the full clears, [load_icons](#load_icons) fills the two margins.
+Any later clear across all 512 columns would also erase the button art.
 
 <details>
 <summary>Read the full function</summary>
@@ -215,6 +276,9 @@ void framebuffer_init(void) {
 	sceGuAlphaFunc(GU_GREATER, 0, 0xff);
 	sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
 	finish_list();
+	/* Both full-width clears have finished. Every later clear and draw
+	 * is clipped to the visible 480 columns, protecting the atlas. */
+	load_icons();
 
 	/* Queue later swaps for vertical blank to prevent mid-scan tearing. */
 	guSwapBuffersBehaviour(PSP_DISPLAY_SETBUF_NEXTFRAME);
@@ -224,7 +288,7 @@ void framebuffer_init(void) {
 
 </details>
 
-### [`framebuffer_swap_buffers`](../../src/lib/graphics/framebuffer.c#L250)
+### [`framebuffer_swap_buffers`](../../src/lib/graphics/framebuffer.c#L336)
 
 The LCD reads the screen a row at a time. Changing pictures halfway down can
 leave the top of one and the bottom of another visible together. Let the
@@ -252,7 +316,7 @@ void framebuffer_swap_buffers(void) {
 
 </details>
 
-### [`framebuffer_shutdown`](../../src/lib/graphics/framebuffer.c#L267)
+### [`framebuffer_shutdown`](../../src/lib/graphics/framebuffer.c#L353)
 
 Main stops drawing first. Every frame ends with a swap that waits for any
 remaining graphics work. That is why we can close the library here and then
@@ -270,7 +334,7 @@ void framebuffer_shutdown(void) {
 
 </details>
 
-### [`framebuffer_clear`](../../src/lib/graphics/framebuffer.c#L282)
+### [`framebuffer_clear`](../../src/lib/graphics/framebuffer.c#L368)
 
 If a new screen has much less text than the previous one, uncovered letters
 could still be in the drawing buffer. A clear gives every visible pixel a
@@ -292,7 +356,7 @@ void framebuffer_clear(unsigned int color) {
 
 </details>
 
-### [`framebuffer_fill_rect`](../../src/lib/graphics/framebuffer.c#L304)
+### [`framebuffer_fill_rect`](../../src/lib/graphics/framebuffer.c#L390)
 
 For a bar at (10, 20) with width 3 and height 2, the two corners are (10,
 20) and (13, 22). The far edge is where drawing stops. The filled columns
@@ -331,7 +395,7 @@ void framebuffer_fill_rect(int x, int y, int width, int height, unsigned int col
 
 </details>
 
-### [`bind_page`](../../src/lib/graphics/framebuffer.c#L345)
+### [`bind_page`](../../src/lib/graphics/framebuffer.c#L431)
 
 Drawing a line of text uses many small areas of the same font picture. The
 chip can keep using that picture until we switch to a different one. A
@@ -341,6 +405,11 @@ of colors, and it must stop applying the previous letter color to them.
 The font leaves holes around the letters. The cover is fully opaque. A menu
 overlay can be partly transparent. Set up these three cases here so earlier
 drawings cannot change the appearance of later ones.
+
+The Classic pages are the first case where width and stride differ.
+Starting from column 480, sampling 32 pixels reaches the row end.
+Advancing 512 pixels from that same start reaches column 480 on the
+next row. Using 32 for both would read the next row's visible screen.
 
 <details>
 <summary>Read the full function</summary>
@@ -354,14 +423,17 @@ static void bind_page(const TexturePage *page) {
 		return;
 	}
 
-	/* Tell the chip how to interpret every pair of bytes. The two uses of
-	 * stride below describe the full stored width and the distance to the
-	 * next row. Both include the padding outside the visible crop. */
+	/* Match each format to the GE's spelling. A font pixel takes two
+	 * bytes and an icon pixel takes four. For icons the GE samples only
+	 * 32 columns but advances 512 pixels to find the next row. */
 	bound_page = page;
-	int format = page->format == TEXTURE_RGB565 ? GU_PSM_5650 : GU_PSM_4444;
+	static const int formats[] = {
+		[TEXTURE_RGB565] = GU_PSM_5650, [TEXTURE_RGBA4444] = GU_PSM_4444,
+		[TEXTURE_RGBA8888] = GU_PSM_8888
+	};
 	sceGuEnable(GU_TEXTURE_2D);
-	sceGuTexMode(format, 0, 0, GU_FALSE);
-	sceGuTexImage(0, page->stride, page->height, page->stride, page->pixels);
+	sceGuTexMode(formats[page->format], 0, 0, GU_FALSE);
+	sceGuTexImage(0, page->width, page->height, page->stride, page->pixels);
 
 	/* Reset both opacity modes so a previous page cannot affect this one. */
 	sceGuDisable(GU_BLEND);
@@ -377,9 +449,9 @@ static void bind_page(const TexturePage *page) {
 		/* Image pages already contain the desired colors. Restore direct
 		 * sampling so the preceding text color cannot tint a cover. */
 		sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
-		/* RGBA4444 carries four bits of opacity per pixel. Only that
-		 * format needs to blend with the image underneath. */
-		if (page->format == TEXTURE_RGBA4444) {
+		/* Both RGBA formats can have translucent edges. The opaque
+		 * RGB565 cover can replace the destination color directly. */
+		if (page->format != TEXTURE_RGB565) {
 			sceGuEnable(GU_BLEND);
 		}
 	}
@@ -388,7 +460,7 @@ static void bind_page(const TexturePage *page) {
 
 </details>
 
-### [`write_sprite`](../../src/lib/graphics/framebuffer.c#L398)
+### [`write_sprite`](../../src/lib/graphics/framebuffer.c#L487)
 
 A sprite is a rectangle the graphics chip draws from a picture. Suppose a
 letter starts at (8, 32) in the font and should appear at (100, 20). The
@@ -411,7 +483,7 @@ static void write_sprite(SpriteVertex *pair, int x, int y, const TextureRegion *
 
 </details>
 
-### [`framebuffer_draw_region`](../../src/lib/graphics/framebuffer.c#L423)
+### [`framebuffer_draw_region`](../../src/lib/graphics/framebuffer.c#L512)
 
 A 168-pixel cover becomes five strips 32 pixels wide and a last strip eight
 pixels wide. Each strip uses two corners, so this draw needs twelve corners
@@ -438,7 +510,8 @@ void framebuffer_draw_region(int x, int y, const TextureRegion *region) {
 	/* Check both dimensions and the far edges before deriving any vertex.
 	 * A bad crop could sample padding or extend beyond the page. */
 	if (!region->width || !region->height || page->stride > 512 || page->height > 512 ||
-	    region->u + region->width > page->stride || region->v + region->height > page->height) {
+	    page->width > page->stride || (unsigned)page->format > TEXTURE_RGBA8888 ||
+	    region->u + region->width > page->width || region->v + region->height > page->height) {
 		return;
 	}
 
@@ -472,7 +545,41 @@ void framebuffer_draw_region(int x, int y, const TextureRegion *region) {
 
 </details>
 
-### [`framebuffer_text`](../../src/lib/graphics/framebuffer.c#L483)
+### [`framebuffer_icon`](../../src/lib/graphics/framebuffer.c#L567)
+
+Look up Circle in the shared map. Its page is zero and its row is one,
+so it begins 20 pixels down the button page. At center (23, 261) its
+32 by 20 cell starts at (7, 251) in the footer. Swapping screens
+changes neither the page nor that source rectangle. If loading failed
+the same call puts a short label at the center instead.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+void framebuffer_icon(ThemeIcon icon, int x, int y) {
+	/* Converting to unsigned also moves a negative index past the end. */
+	if ((unsigned)icon >= ICON_COUNT) return;
+	const TexturePage *page = &icon_pages[icons[icon].page];
+	/* With no atlas, center the short key name in the same space.
+	 * A decorative icon has an empty label and draws nothing. */
+	if (!page->pixels) {
+		const char *label = icons[icon].label;
+		framebuffer_text(x - (int)strlen(label) * GLYPH_STEP / 2,
+		                 y - GLYPH_SIZE / 2, label, 0xff392817);
+		/* No texture can be sampled for this key. */
+		return;
+	}
+	/* The row number counts whole icons. Multiply by their height
+	 * to locate the first source pixel, then center the destination. */
+	TextureRegion cell = {page, 0, icons[icon].row * ICON_HEIGHT, ICON_WIDTH, ICON_HEIGHT};
+	framebuffer_draw_region(x - ICON_WIDTH / 2, y - ICON_HEIGHT / 2, &cell);
+}
+```
+
+</details>
+
+### [`framebuffer_text`](../../src/lib/graphics/framebuffer.c#L603)
 
 First find how many complete characters fit before the right edge. Then make
 two corners for each one. For the word Play that is eight corners. Each pair

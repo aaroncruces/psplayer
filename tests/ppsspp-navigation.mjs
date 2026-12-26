@@ -1,6 +1,6 @@
 // Check native playback in PPSSPP using a piano recording, generated tones and a broken file.
 // Update the screen references when the browser layout changes.
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -33,6 +33,12 @@ async function request(event, fields = {}) {
 
 // One framebuffer has 272 rows of 512 packed four-byte pixels.
 const size = 512 * 272 * 4;
+// The two physical buffers keep different icons when they swap roles.
+// Compare those bytes separately so a screen has the same visual hash
+// regardless of which buffer the emulator happened to present.
+const atlasFile = process.argv[2] + '/themes/classic/icons.rgba8888';
+const atlas = existsSync(atlasFile) ? readFileSync(atlasFile) : null;
+const black = Buffer.alloc(32 * 4, Buffer.from([0, 0, 0, 255]));
 
 /**
  * Read PPSSPP's display selections and GE submissions from one log snapshot.
@@ -74,6 +80,18 @@ async function capture(name, expected, dynamic = false) {
         assert.equal(original.length, size);
         // Compare copies so neither clock mask alters the saved screenshot.
         const frame = Buffer.from(original);
+        // Each margin row is 128 bytes. After row 255 the last 16
+        // rows should still have the opaque black from initialization.
+        const page = address === 0x04000000 ? 0 : 1;
+        for (let y = 0; y < 272; y++) {
+            const start = (y * 512 + 480) * 4;
+            const offset = (page * 256 + y) * black.length;
+            const row = atlas?.length === 65536 && y < 256
+                ? atlas.subarray(offset, offset + black.length) : black;
+            assert.ok(frame.subarray(start, start + black.length).equals(row),
+                      `Unexpected VRAM margin in buffer ${page}, row ${y} on ${name}`);
+            frame.fill(0, start, start + black.length);
+        }
         if (dynamic === 'progress') {
             frame.fill(0, 226 * 512 * 4, 244 * 512 * 4);
         } else if (dynamic) {
@@ -150,17 +168,15 @@ async function checkTone() {
               'Expected a non-silent 440 Hz tone in the PSP output buffer');
 }
 
-// The folder fixture has no theme. Expect a white surround and the menu,
-// including all 32 hidden columns in the comparison. Home and Album reuse
-// the same buffer, so a stale Home frame must fail the Album comparison.
-const idleHome = '4895aee444c1f8402b8ac76de1f2481b758b6bffeaeaa88e6fc38901e8298361';
-const albumView = '1c7184372316250adc5060d807386341a5b6c701326fe98e9673b48f0603d84c';
-const files = '4b38d530d56bb3d0bc2e83f92bee5c10e07f17724c393434c50df9d3af698e44';
-const browsing = 'd7485042b7956b52f94e5caf9c7a9c0a32a600efd0b9d669ae05d260b3886df8';
-const finished = '2ee69a65612b95dc0f2adee53a4817281cba655383f70aca13f6447f9e121763';
-const replaced = '557152965e3b56c0303e5fe5a06bcac22e30428623786e8eb7dd81de5a829867';
-const unsupported = '6d44bc95844d9167b8712493bd0a5cdd42ced7b4e13d853b1aa34553f1b4e82a';
-const invalid = '285750d747cd6e3d931eb5da37f392cb3e3afff1087967d2335c3417f6560055';
+// The first frame must be Browse itself. Check the visible display
+// buffer so a startup menu or a stale row also fails the comparison.
+const albumView = '3681fadd2f0d7c9c16e9379cb1542211329629959abe7c13d645c2c440f6d0cb';
+const files = '76bafcf06e28bc5dacfd21d05668903ea9d4f91a7891f7fc7d6241d0945e5bd7';
+const browsing = 'cb3d770192d493c5acbf32267b89bf8ced81075825655ccd5c905a58a5bd035e';
+const finished = 'fe32dffd0424b6ffab7c9a4c7bf43621fdd41db1ba51d6efe5dcc01b2f95c0a2';
+const replaced = '734d76bf0e0c215d2d368d5ae9c0bc0aada5712c870e5c62ccdca95d8e1ddc3a';
+const unsupported = '201a00303f14e71176c8477ca98b3773d5eb0e423b1437c582921ee736d2223b';
+const invalid = '3963f4d6c54c9d80956e9b6d639af083abd1525ed10b59c4dac5b07578676fb0';
 
 /** @returns {number} Successful audio channel releases so far, or zero before the first. */
 const releases = () => log().match(/00000000=sceAudioSRCChRelease/g)?.length ?? 0;
@@ -171,10 +187,6 @@ try {
         await checkAlbum();
     } else if (process.argv[3] === 'exit') {
         await checkExit();
-    } else if (process.argv[3] === 'home') {
-        // This frame came from the original single-page images. Check both
-        // boundaries and the translucent panel at the same time.
-        await capture('home', '342f0c65ec13ea4b7a081c8990aaedc1375c09cb6002986a25f85cc0903f6ffb');
     } else {
         await checkFolders();
     }
@@ -236,7 +248,7 @@ function checkFileWorker(text) {
         const freed = text.indexOf('00000000=sceKernelDeleteEventFlag(' + flag + ')');
         assert.ok(deleted >= 0 && freed > deleted && freed < text.indexOf('sceKernelExitGame('));
     }
-    const jobs = process.argv[3] === 'folders' ? 16 : 1;
+    const jobs = process.argv[3] === 'folders' ? 15 : 1;
     assert.deepEqual(signals, Array(jobs).fill([1, 2]).flat(), 'File handoff out of order');
 }
 
@@ -276,16 +288,20 @@ function checkWorker(job) {
 }
 
 /**
- * Send START during the piano demo and verify final release before exit.
+ * Send SELECT during the piano demo and verify final release before exit.
  * @returns {Promise<void>} Resolves after the kernel logs application exit.
  */
 async function checkExit() {
     await capture('ready');
     await press('cross');
     assert.ok(outputs().length > 10 && !releases(), 'Expected active playback');
-    // START ends the process. A button-up request would target a closed
+    // START is reserved for the menu. Playback must survive that press.
+    const beforeStart = outputs().length;
+    await press('start');
+    assert.ok(outputs().length > beforeStart && !releases(), 'START interrupted playback');
+    // SELECT ends the process. A button-up request would target a closed
     // debugger. Follow the local log instead of reading another screen.
-    await request('input.buttons.send', { buttons: { start: true } });
+    await request('input.buttons.send', { buttons: { select: true } });
     for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
     const text = log();
     assert.match(text, /sceKernelExitGame\(/);
@@ -294,7 +310,7 @@ async function checkExit() {
     const cleanup = text.indexOf('=sceKernelDeleteEventFlag(');
     assert.ok(cleanup >= 0 && cleanup < text.indexOf('sceKernelExitGame('));
     checkDecoder(1);
-    console.log('PASS: START during playback released audio and exited');
+    console.log('PASS: SELECT during playback released audio and exited');
 }
 
 /**
@@ -352,34 +368,26 @@ async function checkAlbum() {
  * @returns {Promise<void>} Rejects if a requested action or playback check fails.
  */
 async function checkFolders() {
-    const home = await capture('home', idleHome);
+    await capture('files', files);
     // This copy of the player started in an empty application folder.
     // By the first frame, it should have written exactly two lines and
     // left the C string's terminating zero out of the editable file.
     assert.equal(readFileSync(process.argv[2] + '/store/settings.ini', 'utf8'),
                  '[theme]\nactive=default\n');
-    // Count actual latched frames and command lists instead of inferring
-    // redraws from screenshots. Home has no action assigned to Up.
-    const startup = displayStats();
-    assert.equal(startup.frames, 1);
-    await press('up');
-    assert.deepEqual(displayStats(), startup, 'Ignored input redrew Home');
-    await press('cross');
-    await capture('files', files);
+    // Exactly one frame should have reached the LCD. Circle at the music
+    // root and Up on its first row must both leave the list untouched.
     const root = displayStats();
-    assert.equal(root.frames, 2);
-    assert.equal(root.lists, startup.lists + 1);
-    assert.notEqual(root.address, startup.address);
+    assert.equal(root.frames, 1);
+    await press('start');
+    await press('circle');
     await press('up');
-    assert.deepEqual(displayStats(), root, 'Blocked cursor move redrew Files');
+    assert.deepEqual(displayStats(), root, 'Blocked navigation redrew Browse');
     await press('cross');
     await capture('album', albumView);
-    // The old Home buffer must now contain Album. Reusing the other
-    // buffer would leave the LCD on the previous directory.
     const album = displayStats();
-    assert.equal(album.frames, 3);
+    assert.equal(album.frames, 2);
     assert.equal(album.lists, root.lists + 1);
-    assert.equal(album.address, startup.address);
+    assert.notEqual(album.address, root.address);
     await press('cross');
     // A short stereo excerpt should play before the stereo tone.
     await capture('playing', null, true);
@@ -413,17 +421,9 @@ async function checkFolders() {
     await press('left');
     await capture('previous', browsing, true);
     await checkTone();
-    // Visit Home during playback. More than one second of audio must
-    // pass without a GE list because Home has no elapsed-time display.
+    // Stay at the music root during playback. The timer can advance,
+    // but Circle must preserve the visible list and the playing album.
     await press('circle');
-    const listening = await capture('listening');
-    assert.notEqual(listening, home, 'Missing playback summary on Home');
-    const hidden = displayStats();
-    const firstBlock = outputs().length;
-    for (let i = 0; i < 25 && outputs().length - firstBlock < 40; ++i) await delay(60);
-    assert.ok(outputs().length - firstBlock >= 40, 'Audio stalled on Home');
-    assert.deepEqual(displayStats(), hidden, 'Invisible clock redrew Home');
-    await press('cross');
     await capture('returned', browsing, true);
     await press('down');
     await press('cross');
@@ -449,13 +449,16 @@ async function checkFolders() {
     await press('triangle');
     await capture('stopped');
     await press('circle');
-    await capture('parent', files);
+    // Stop keeps the queue for replay. The root now shows the L/R shortcut.
+    await capture('parent', '66c77e4e88c8c2462bb1a6060fb9677204c726022b1e48bc4b86da84804f83ce');
+    // No parent exists here. Keep the selection available for replay.
+    const stoppedRoot = displayStats();
     await press('circle');
-    await capture('back', home);
+    assert.deepEqual(displayStats(), stoppedRoot, 'Circle left the music root');
     assert.equal(releases(), 6, 'Expected six clean output releases');
     // Resume, Skip and Stop each wake one actual sleeping pause.
     // Audio waits for RUN or STOP (mask 3). File waits use a separate flag.
     assert.equal(log().match(/sceKernelWaitEventFlag\(\d+, 00000003, .*: wait/g)?.length, 3);
     checkDecoder(6);
-    console.log('PASS: Folder order, MP3 PCM, pause, resume, browse, skip, stop, finish, invalid file, Home');
+    console.log('PASS: Folder order, MP3 PCM, pause, resume, browse, skip, stop, finish, invalid file, direct Browse');
 }

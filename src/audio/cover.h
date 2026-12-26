@@ -2,8 +2,8 @@
  * @file cover.h
  * @brief Get a square cover for the selected song's folder.
  *
- * There are three different sizes to keep straight. The original image can
- * be up to 512 pixels on either side. The screen shows a 168-pixel square.
+ * A 1200 by 1200 cover.jpg can supply a 300 by 300 image during decoding.
+ * The screen shows a 168-pixel square.
  * The PSP graphics chip reads that square from a larger 256-pixel square in
  * memory. The extra space at the right and bottom stays outside the visible
  * picture.
@@ -11,7 +11,8 @@
  * Only the background file thread calls cover_load(). The result tells the
  * drawing code where to find the square. It does not give the caller another
  * copy. If there is no usable picture, the screen can draw the empty cover
- * instead.
+ * instead. The worker tries cover.jpg, cover.jpeg and cover.png in order.
+ * Album files stay untouched. The only cached copy lives in RAM.
  */
 #pragma once
 
@@ -27,16 +28,18 @@
  * @brief Find the best available cover or report that the screen needs a
  *        placeholder.
  *
- * Call from the file thread after the previous frame is finished and its
- * track has released the picture. The result points into storage shared by
- * all songs. Never free it. A later request for another folder can change
- * every color behind that same address.
+ * Call from the file thread. A second song in the same folder can keep
+ * showing the finished picture because that lookup reads no new pixels.
+ * Before requesting a different folder, let the graphics chip finish and
+ * clear the screen's reference to the picture. The new request can replace
+ * every color at that address. The storage belongs to cover.c for the
+ * life of the player, so callers never free it.
  *
  * @param folder Nonempty folder path shorter than MUSIC_PATH_SIZE, valid for
  *        the whole call.
  * @param cancelled Address of the number main sets to 1 when a newer song
  *        takes priority or the player exits.
  * @return Address of the finished square, or NULL on cancellation or if
- *        neither picture worked.
+ *        no picture worked.
  */
 const TextureRegion *cover_load(const char *folder, const atomic_uint *cancelled);

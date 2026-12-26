@@ -662,7 +662,7 @@ ended, we ignore its outcome and start C. Treating that same message as a
 normal end would skip another song.
 
 The function checks once and returns immediately when there is nothing to
-do. Main calls it again on the next turn, even if the listener is on Home.
+do. Main calls it again on the next turn, even while browsing albums.
 
 <details>
 <summary>Read the full function</summary>
@@ -806,7 +806,7 @@ void mp3_shutdown(void) {
     mp3_stop();
     /* Only after leaving the input loop, allow 500 ms for a final block
      * and the output drain (up to 250 ms). A stalled firmware call must
-     * never make START wait forever. Leave live resources to process exit
+     * never make SELECT wait forever. Leave live resources to process exit
      * on timeout rather than deleting an event a worker could still use. */
     SceUInt timeout = 500000;
     /* Only wait if a thread exists. A successful wait means it can no
@@ -891,118 +891,6 @@ browser function and explains why its cursor can outlive a screen change.
 
 The [Now Playing review](003-now-playing.md#startup-and-input) follows the
 main loop, input dispatch and screen selection.
-
-## Home
-
-### [`draw_home_image`](../src/screens/home_screen.c#L39)
-
-Trace the bottom of the translucent panel. Its first 128 rows start at
-LCD row 76, so the next part starts at 76 + 128 = 204. The panel needs
-190 rows altogether. We ask for 190 − 128 = 62 more, ending at row 265.
-If the second draw started at 203, the overlap would blend one row twice.
-If we drew all 64 stored rows, the last two would cover the background.
-
-The two rectangles are small local variables. The [renderer](functions/framebuffer.md#framebuffer_draw_region)
-uses them immediately to build commands. The pixels themselves stay in
-[theme memory](functions/theme.md#themeloadtexture) until drawing finishes.
-
-<details>
-<summary>Read the full function</summary>
-
-```c
-static void draw_home_image(int x, int y, const ThemeImage *image) {
-	/* The two small rectangles live only while we submit the drawing
-	 * commands. Their pages belong to the theme and outlive the frame. */
-	int split = image->top.height;
-	TextureRegion top = {&image->top, 0, 0, image->width, split};
-	TextureRegion bottom = {&image->bottom, 0, 0, image->width, image->height - split};
-
-	/* The last row of the top part is y + split - 1. Starting the next
-	 * part one row later prevents a gap or double blending at the seam. */
-	framebuffer_draw_region(x, y, &top);
-	framebuffer_draw_region(x, y + split, &bottom);
-}
-```
-
-</details>
-
-### [`home_screen_render`](../src/screens/home_screen.c#L61)
-
-With both pictures available, draw the two parts of the background first,
-then both parts of the panel. That order lets the transparent areas show
-the right colors underneath. The menu and words go on last.
-
-Return from Files with no theme installed. Clearing the whole screen
-first removes any old folder names around the menu. The title, blue row
-and playback hints all use the same [sheet of letters](functions/framebuffer.md#prepare_font)
-as the other screens. Only the surround changes when you install a theme.
-
-<details>
-<summary>Read the full function</summary>
-
-With a theme, the opaque background fills the screen. The optional panel
-can be partly transparent, so the background may show through its edges.
-The menu itself covers columns 157 through 450 and rows 89 through 250.
-Anything drawn underneath that area will be invisible.
-
-Home draws from the UI's playback status sample and never reads the elapsed
-clock. A song can keep playing without changing any visible label.
-
-```c
-void home_screen_render(void) {
-	/* These pointers remain valid until the theme is freed. A panel can
-	 * only come from the same folder as a successfully loaded background. */
-	const ThemeImage *background = getHomeBackgroundTexture();
-
-	/* A complete background replaces every pixel from the old screen. */
-	if (background) {
-		draw_home_image(0, 0, background);
-		const ThemeImage *panel = getHomeMenuBackgroundTexture();
-		/* Some themes supply only a background. The menu below works
-		 * with or without the translucent decoration behind it. */
-		if (panel) draw_home_image(HOME_MENU_X, HOME_MENU_Y, panel);
-	} else {
-		/* Coming back from Files without a theme, the old rows would still
-		 * show around the menu. White replaces every pixel in one clear. */
-		framebuffer_clear(0xffffffff);
-	}
-
-	/* The opaque menu starts at (157, 89) and covers 294 by 162 pixels.
-	 * The theme can show around its edges. The blue row marks Cross as
-	 * the way to browse, even when we have no pictures. */
-	framebuffer_fill_rect(157, 89, 294, 162, 0xfff9f8f7);
-	framebuffer_text(172, 105, "PSPlayer", 0xff443327);
-	framebuffer_fill_rect(158, 128, 292, 29, 0xffd87316);
-	framebuffer_text(172, 139, "X  Browse music", 0xffffffff);
-	/* Use the same playback reading for the label and the hints. Idle hides the
-	 * filename even when Stop has preserved a queue selection. */
-	PlaybackState status = app_state.playback;
-	/* After Stop the queue remembers the song for replay, but Home hides its
-	 * name. Show the same idle message we use at startup. */
-	if (status == PLAYBACK_IDLE) {
-		framebuffer_text(172, 178, "No track selected", 0xff69594c);
-	} else {
-		/* Read the nested question marks from top to bottom. The first matching
-		 * state chooses the text. If none matches, we have already ruled out
-		 * Idle and the remaining possibility is a playback error. */
-		framebuffer_text(172, 175, status == PLAYBACK_PAUSED ? "Paused" :
-			status == PLAYBACK_PLAYING ? "Playing" :
-			status == PLAYBACK_FINISHED ? "Finished" :
-			status == PLAYBACK_LOADING ? "Opening..." : "Cannot play track", 0xff443327);
-		/* Keep 37 filename bytes plus the terminating zero. The saved full
-		 * path remains available for replay. */
-		char title[38];
-		snprintf(title, sizeof(title), "%.37s", mp3_name());
-		framebuffer_text(172, 191, title, 0xff69594c);
-	}
-	/* Only non-idle states offer skipping. The final hint follows the same
-	 * snapshot as the status above. */
-	if (status != PLAYBACK_IDLE) framebuffer_text(172, 211, "Left / Right  Previous / Next", 0xff69594c);
-	framebuffer_text(172, 227, status == PLAYBACK_IDLE ? "START  Exit" : "Square  Pause/resume   Triangle  Stop", 0xff69594c);
-}
-```
-
-</details>
 
 ## Drawing text
 

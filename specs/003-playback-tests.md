@@ -14,17 +14,6 @@ actual buffer changes and GE lists separately. These messages were verified
 on PPSSPP Headless 1.20.4 with software graphics. If the log format changes,
 check the filter in the launcher and the parser together.
 
-## Home texture boundaries
-
-Run `bash scripts/ppsspp-test.sh --home` after building the player.
-The launcher copies the EBOOT into a private folder without a demo song.
-It writes a different color at each step across and down both images.
-The test compares the entire displayed buffer with the result recorded
-before [splitting the images](theme-design.md#texture-pages-and-coordinates).
-If it fails, inspect `home.png` around LCD rows 204 and 256. A missing
-row shifts the pattern below it. A repeated row can darken the panel
-because the graphics chip blends it twice.
-
 ## One-song demo
 
 Run `bash scripts/ppsspp-test.sh` against an existing build. If the EBOOT
@@ -39,7 +28,7 @@ stages the [piano recording and cover](../tests/fixtures/README.md).
 | Visual check | The saved frames showed the cover and title, playback in progress and completion at 01:34. The demo captures do not enforce reference hashes. |
 | Still open | The test prints the peak, channel differences and block count without asserting their values. See the [hardware listening check](#psp-3000-listening-check) for the separate audio result. |
 
-### [`checkDecoder`](../tests/ppsspp-navigation.mjs#L190)
+### [`checkDecoder`](../tests/ppsspp-navigation.mjs#L202)
 
 The launcher retains decoder, output and worker events. Each playable
 track initializes the MP3 pool, reserves one output channel and releases
@@ -81,11 +70,12 @@ function checkDecoder(tracks) {
 
 </details>
 
-### [`checkFileWorker`](../tests/ppsspp-navigation.mjs#L221)
+### [`checkFileWorker`](../tests/ppsspp-navigation.mjs#L233)
 
 The file event and thread IDs differ from the audio worker IDs. One
 startup probe runs in the demo. The folder scenario includes the probe,
-six scans and nine track requests. Each WORK must alternate with DONE.
+five scans and nine track requests. Circle at the music root keeps the
+existing list. Each WORK must alternate with DONE.
 The exit scenario checks that QUIT wakes the thread and its event is
 deleted only after the thread.
 
@@ -111,14 +101,14 @@ function checkFileWorker(text) {
         const freed = text.indexOf('00000000=sceKernelDeleteEventFlag(' + flag + ')');
         assert.ok(deleted >= 0 && freed > deleted && freed < text.indexOf('sceKernelExitGame('));
     }
-    const jobs = process.argv[3] === 'folders' ? 16 : 1;
+    const jobs = process.argv[3] === 'folders' ? 15 : 1;
     assert.deepEqual(signals, Array(jobs).fill([1, 2]).flat(), 'File handoff out of order');
 }
 ```
 
 </details>
 
-### [`checkWorker`](../tests/ppsspp-navigation.mjs#L248)
+### [`checkWorker`](../tests/ppsspp-navigation.mjs#L260)
 
 The launcher retains kernel transitions. Each audio event flag identifies
 one worker lifetime. Only an explicit cancellation may leave the final
@@ -162,10 +152,11 @@ function checkWorker(job) {
 
 </details>
 
-### [`checkExit`](../tests/ppsspp-navigation.mjs#L282)
+### [`checkExit`](../tests/ppsspp-navigation.mjs#L294)
 
 Run `bash scripts/ppsspp-test.sh --exit` to press START during active
-output. The test follows the log through teardown because process exit
+output. Check that audio continues, then press SELECT. The test follows
+the log through teardown because process exit
 closes the debugger connection. It checks the channel, worker and flag
 before the final return to the system.
 
@@ -177,9 +168,13 @@ async function checkExit() {
     await capture('ready');
     await press('cross');
     assert.ok(outputs().length > 10 && !releases(), 'Expected active playback');
-    // START ends the process. A button-up request would target a closed
+    // START is reserved for the menu. Playback must survive that press.
+    const beforeStart = outputs().length;
+    await press('start');
+    assert.ok(outputs().length > beforeStart && !releases(), 'START interrupted playback');
+    // SELECT ends the process. A button-up request would target a closed
     // debugger. Follow the local log instead of reading another screen.
-    await request('input.buttons.send', { buttons: { start: true } });
+    await request('input.buttons.send', { buttons: { select: true } });
     for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
     const text = log();
     assert.match(text, /sceKernelExitGame\(/);
@@ -188,13 +183,13 @@ async function checkExit() {
     const cleanup = text.indexOf('=sceKernelDeleteEventFlag(');
     assert.ok(cleanup >= 0 && cleanup < text.indexOf('sceKernelExitGame('));
     checkDecoder(1);
-    console.log('PASS: START during playback released audio and exited');
+    console.log('PASS: SELECT during playback released audio and exited');
 }
 ```
 
 </details>
 
-### [`checkAlbum`](../tests/ppsspp-navigation.mjs#L306)
+### [`checkAlbum`](../tests/ppsspp-navigation.mjs#L322)
 
 The client verifies silence at startup by counting logged calls, presses Cross and samples one output buffer. A channel release alone cannot establish audible sound or an exact duration.
 The clock test counts full 1,152-frame stereo blocks at 44.1 kHz. The
@@ -368,6 +363,25 @@ cover pixels matched the earlier controls build exactly. We did not
 capture the physical LCD during the listening run. Physical HOLD and
 the individual volume steps were not separately confirmed on this run.
 
+## Classic icon checks
+
+The disposable [build test](../tests/check-build.py) compares Cross and
+Play with the first slot of each sheet, replaces Play with a red BMP and
+checks that the first sheet and a locally edited installation stay intact.
+The [capture check](#capture) compares the physical margins with the
+packed file before checking the visible pixels. The two margins can
+contain different data even when two screenshots look identical.
+
+PPSSPP passed the folder run, the six device status frames, the UTF-16
+tag case, and playback and exit with a missing or truncated theme file.
+The debugger timed out reading a late folder frame once. Repeating the
+same run with unchanged images passed. The [hardware indicators](003-device-status.md)
+in the preview use simulated values.
+
+The user tried Classic on the PSP-3000, approved the appearance and
+asked to keep it. They did not report separate results for HOLD or
+headphones during this icon test.
+
 ## Folder artwork
 
 Run [`bash tests/check-folder-art.sh`](../tests/check-folder-art.sh) after
@@ -391,33 +405,62 @@ border and the placeholder text.
 | Progressive 512 × 512 JPEG | Red `FF0000` |
 | CMYK JPEG | Blue `0000FF` |
 | JPEG missing its end marker beside an intact green PNG | Green `00FF00` |
+| Baseline 1200 × 1200 JPEG with full color sampling | Red left half and blue right half |
+| Same 1200 × 1200 JPEG with progressive encoding | Identical square |
+| Only a tall 512 × 2049 cover.jpeg and a green PNG | Blue JPEG wins |
+| Progressive 1600 × 1600 JPEG and green PNG | Green PNG wins |
+| JPEG 4097 pixels wide and green PNG | Green PNG wins |
 
-All twelve cases passed in PPSSPP. The two crop cases also compare every
-pixel in the 168 × 168 square against a reference at each playback stage.
+All 17 cases passed in PPSSPP. Run `bash tests/check-folder-art.sh --large-jpeg` for just the five new
+cases. The two 1200-pixel JPEGs and both PNG crop tests compare every
+pixel of the 168 × 168 region at Ready, Playing and Finished. Each run
+checks the file names and contents of the temporary album before and
+after playback, including any hidden files.
 The [device measurements](004-mvp-alignment.md#step-6-evidence) cover
 decoder allocations and time with the image bytes already in memory.
+
+### Keeping a cover steady between songs
+
+The listener saw the Eve artwork on the PSP-3000 and reported a brief
+“PSPlayer” flash when changing songs within one album. The
+[queue test](functions/app-state-test.md#main) reproduced the missing
+cover address immediately after automatic advance. It now checks that
+frame, a manual skip, reopening the folder and switching albums.
+The on-device check is to open Now Playing and use Right and Left within
+one album. The track number should change while the picture stays still.
+
+On the first retest the listener confirmed the cover stayed steady and
+noticed a second flash in the metadata. The queue test then reproduced
+the temporary title reset. The updated test checks the labels, duration
+and cover together while the reply is pending. It also checks that a
+rejected request falls back to the correct filename. PPSSPP passed
+folder playback and the UTF-16 tag tests after this change.
+
+On the second PSP-3000 retest the listener confirmed the song changes
+worked with both fixes in place. This check covered skipping within one
+album. Opening a different folder still releases the previous picture
+before the file thread can reuse its storage.
 
 ## Folder playback
 
 Run `bash scripts/ppsspp-test.sh --folders` separately. FFmpeg generates
 a stereo excerpt and two tones. The launcher also creates a truncated ID3
 tag and a short invalid file. It copies the EBOOT into the test directory
-so the optional demo cannot replace Home during this run.
+so the optional demo cannot replace Browse during this run.
 
-The earlier run `run.vZ2K7qrR` produced the return-to-Home capture and
-logged six releases. Some calls to `capture` supply no expected digest.
-Those calls check stability and save a picture for visual review.
-The automatically checked frames are the calls with an expected digest.
+Run `bash scripts/ppsspp-test.sh --psp-music` for the same test under
+`ms0:/PSP/MUSIC`. The first displayed frame must already show the list.
+Circle at the root must stay there before, during and after playback.
+Both layouts passed the direct launch and playback checks. PPSSPP's
+debugger timed out reading a frame on the first PSP/MUSIC run. A repeat
+with unchanged checks passed.
 
-### [`checkFolders`](../tests/ppsspp-navigation.mjs#L354)
+### [`checkFolders`](../tests/ppsspp-navigation.mjs#L370)
 
-Start with a fresh folder. Home should have a plain white surround and
-the player should have written the two lines of `store/settings.ini`.
-Check that Home, Files and the album use alternating buffers and match
-their reference images. Up on Home, Up on the first row, a
-paused interval and an out-of-bounds skip must leave both counts unchanged.
-During playback on Home, 40 full blocks last more than one second, so this
-also tests that a hidden clock costs no draws.
+Count the displayed frames as well as checking their contents. Browse
+should be the first frame and the album the second. An extra menu at
+startup would fail even if the final list looked right. Circle at the root,
+Up at the first row and a blocked skip must leave the picture alone.
 
 Follow the cursor as it leaves the original album. Next and Previous must still use the original playback list until a different file is selected.
 
@@ -426,34 +469,26 @@ Follow the cursor as it leaves the original album. Next and Previous must still 
 
 ```js
 async function checkFolders() {
-    const home = await capture('home', idleHome);
+    await capture('files', files);
     // This copy of the player started in an empty application folder.
     // By the first frame, it should have written exactly two lines and
     // left the C string's terminating zero out of the editable file.
     assert.equal(readFileSync(process.argv[2] + '/store/settings.ini', 'utf8'),
                  '[theme]\nactive=default\n');
-    // Count actual latched frames and command lists instead of inferring
-    // redraws from screenshots. Home has no action assigned to Up.
-    const startup = displayStats();
-    assert.equal(startup.frames, 1);
-    await press('up');
-    assert.deepEqual(displayStats(), startup, 'Ignored input redrew Home');
-    await press('cross');
-    await capture('files', files);
+    // Exactly one frame should have reached the LCD. Circle at the music
+    // root and Up on its first row must both leave the list untouched.
     const root = displayStats();
-    assert.equal(root.frames, 2);
-    assert.equal(root.lists, startup.lists + 1);
-    assert.notEqual(root.address, startup.address);
+    assert.equal(root.frames, 1);
+    await press('start');
+    await press('circle');
     await press('up');
-    assert.deepEqual(displayStats(), root, 'Blocked cursor move redrew Files');
+    assert.deepEqual(displayStats(), root, 'Blocked navigation redrew Browse');
     await press('cross');
     await capture('album', albumView);
-    // The old Home buffer must now contain Album. Reusing the other
-    // buffer would leave the LCD on the previous directory.
     const album = displayStats();
-    assert.equal(album.frames, 3);
+    assert.equal(album.frames, 2);
     assert.equal(album.lists, root.lists + 1);
-    assert.equal(album.address, startup.address);
+    assert.notEqual(album.address, root.address);
     await press('cross');
     // A short stereo excerpt should play before the stereo tone.
     await capture('playing', null, true);
@@ -487,17 +522,9 @@ async function checkFolders() {
     await press('left');
     await capture('previous', browsing, true);
     await checkTone();
-    // Visit Home during playback. More than one second of audio must
-    // pass without a GE list because Home has no elapsed-time display.
+    // Stay at the music root during playback. The timer can advance,
+    // but Circle must preserve the visible list and the playing album.
     await press('circle');
-    const listening = await capture('listening');
-    assert.notEqual(listening, home, 'Missing playback summary on Home');
-    const hidden = displayStats();
-    const firstBlock = outputs().length;
-    for (let i = 0; i < 25 && outputs().length - firstBlock < 40; ++i) await delay(60);
-    assert.ok(outputs().length - firstBlock >= 40, 'Audio stalled on Home');
-    assert.deepEqual(displayStats(), hidden, 'Invisible clock redrew Home');
-    await press('cross');
     await capture('returned', browsing, true);
     await press('down');
     await press('cross');
@@ -523,21 +550,24 @@ async function checkFolders() {
     await press('triangle');
     await capture('stopped');
     await press('circle');
-    await capture('parent', files);
+    // Stop keeps the queue for replay. The root now shows the L/R shortcut.
+    await capture('parent', '66c77e4e88c8c2462bb1a6060fb9677204c726022b1e48bc4b86da84804f83ce');
+    // No parent exists here. Keep the selection available for replay.
+    const stoppedRoot = displayStats();
     await press('circle');
-    await capture('back', home);
+    assert.deepEqual(displayStats(), stoppedRoot, 'Circle left the music root');
     assert.equal(releases(), 6, 'Expected six clean output releases');
     // Resume, Skip and Stop each wake one actual sleeping pause.
     // Audio waits for RUN or STOP (mask 3). File waits use a separate flag.
     assert.equal(log().match(/sceKernelWaitEventFlag\(\d+, 00000003, .*: wait/g)?.length, 3);
     checkDecoder(6);
-    console.log('PASS: Folder order, MP3 PCM, pause, resume, browse, skip, stop, finish, invalid file, Home');
+    console.log('PASS: Folder order, MP3 PCM, pause, resume, browse, skip, stop, finish, invalid file, direct Browse');
 }
 ```
 
 </details>
 
-### [`checkTone`](../tests/ppsspp-navigation.mjs#L140)
+### [`checkTone`](../tests/ppsspp-navigation.mjs#L158)
 
 At 44,100 samples per second a 1,152-frame buffer contains about 11.5 cycles of a 440 Hz tone. Counting upward zero crossings checks the left channel for that known signal.
 
@@ -588,7 +618,7 @@ async function request(event, fields = {}) {
 
 </details>
 
-### [`displayStats`](../tests/ppsspp-navigation.mjs#L43)
+### [`displayStats`](../tests/ppsspp-navigation.mjs#L49)
 
 Read one log snapshot to keep the address and counts together. Skip a
 partial last line. The first latched address is the black buffer chosen
@@ -613,11 +643,15 @@ function displayStats() {
 
 </details>
 
-### [`capture`](../tests/ppsspp-navigation.mjs#L63)
+### [`capture`](../tests/ppsspp-navigation.mjs#L69)
 
 Use the most recent display selection to read a single VRAM buffer. The
-other can legitimately contain a different screen. Compare two samples
-after masking only the changing clock or progress area. Save the original
+other can legitimately contain a different screen. Compare each hidden row
+to the corresponding physical sheet before masking the margin. This catches
+a clear that damages a key even if the current screen never draws that key.
+Expect opaque black in the last 16 rows and throughout both margins on a
+missing or short file. Compare two visible samples after masking the
+changing clock or progress area. Save the original
 unmasked crop. A missing display selection fails the check instead of
 guessing which buffer is current.
 
@@ -639,6 +673,18 @@ async function capture(name, expected, dynamic = false) {
         assert.equal(original.length, size);
         // Compare copies so neither clock mask alters the saved screenshot.
         const frame = Buffer.from(original);
+        // Each margin row is 128 bytes. After row 255 the last 16
+        // rows should still have the opaque black from initialization.
+        const page = address === 0x04000000 ? 0 : 1;
+        for (let y = 0; y < 272; y++) {
+            const start = (y * 512 + 480) * 4;
+            const offset = (page * 256 + y) * black.length;
+            const row = atlas?.length === 65536 && y < 256
+                ? atlas.subarray(offset, offset + black.length) : black;
+            assert.ok(frame.subarray(start, start + black.length).equals(row),
+                      `Unexpected VRAM margin in buffer ${page}, row ${y} on ${name}`);
+            frame.fill(0, start, start + black.length);
+        }
         if (dynamic === 'progress') {
             frame.fill(0, 226 * 512 * 4, 244 * 512 * 4);
         } else if (dynamic) {
@@ -667,7 +713,7 @@ async function capture(name, expected, dynamic = false) {
 
 </details>
 
-### [`press`](../tests/ppsspp-navigation.mjs#L108)
+### [`press`](../tests/ppsspp-navigation.mjs#L126)
 
 Send both edges of a button press. A finally block attempts release even when the delay is interrupted.
 
@@ -688,7 +734,7 @@ async function press(button) {
 
 </details>
 
-### [`log`](../tests/ppsspp-navigation.mjs#L119)
+### [`log`](../tests/ppsspp-navigation.mjs#L137)
 
 Read the current filtered log from the test directory passed on the command line.
 
@@ -701,7 +747,7 @@ const log = () => readFileSync(process.argv[2] + '/ppsspp.log', 'utf8');
 
 </details>
 
-### [`outputs`](../tests/ppsspp-navigation.mjs#L125)
+### [`outputs`](../tests/ppsspp-navigation.mjs#L143)
 
 The first pass checks the gain argument of every logged submission in the
 snapshot. A quieter block would otherwise disappear from the second pass,
@@ -726,7 +772,7 @@ function outputs() {
 
 </details>
 
-### [`releases`](../tests/ppsspp-navigation.mjs#L166)
+### [`releases`](../tests/ppsspp-navigation.mjs#L182)
 
 Count successful channel releases. A failed call or SDK import line must not count as a completed release.
 

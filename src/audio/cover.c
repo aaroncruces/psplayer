@@ -2,12 +2,11 @@
  * @file cover.c
  * @brief Turn a folder picture into the square cover you see on Now Playing.
  *
- * Imagine opening a folder with a 512 by 512 photo. The screen needs only a
- * 168 by 168 square. If we unpacked the whole photo into four bytes per
- * pixel, that temporary copy alone would take a megabyte. Instead we ask the
- * image library for one row at a time. We pick the colors we need from that
- * row before asking for the next one. The library can still need its own
- * working memory, especially for progressive JPEGs.
+ * Imagine opening an album with a 1200 by 1200 JPEG. Ask the decoder for
+ * a quarter of the width and height. That gives us 300 colors per row.
+ * We sample the 168 colors we need from each useful row and then reuse
+ * the same small buffer. Progressive JPEGs need extra working memory
+ * inside the decoder even when we ask for a smaller picture.
  *
  * Start at cover_load(). It looks for a file, then decode_jpeg() or
  * decode_png() reads it. Both use prepare_crop() to work out where to look
@@ -15,7 +14,8 @@
  * chip later draws from that finished copy, called a texture. Opening a file
  * is never part of drawing the screen.
  *
- * We keep just one finished cover. Switching songs in the same folder can
+ * Album files are read-only. We keep one finished cover in RAM and never
+ * write a thumbnail beside the songs. Switching songs in the same folder can
  * reuse it. Switching folders can replace its contents. The old frame must
  * finish drawing and the screen must let go of the old cover before this
  * file thread can start changing those pixels.
@@ -31,16 +31,19 @@
 #include <jpeglib.h>
 #include <png.h>
 
-/* Maximum source width and height in pixels. A 513-pixel edge is rejected
- * even if the other edge is tiny. */
-#define SOURCE_LIMIT 512
+/* This is the largest row or column we sample. PNG supplies original
+ * rows. JPEG can reduce each edge by up to eight before returning rows. */
+#define DECODE_LIMIT 512
+#define JPEG_SOURCE_LIMIT (8 * DECODE_LIMIT)
 /* A row can contain four channels with one byte per channel. The decoder
  * may write at most 2,048 bytes into it. */
-#define ROW_BYTES (SOURCE_LIMIT * 4)
-/* libjpeg uses this byte budget when allocating virtual arrays. It is
- * guidance for the decoder and does not bound the whole program's heap.
- * The L makes the arithmetic use long, matching the SDK field. */
-#define JPEG_MEMORY_LIMIT (2L * 1024 * 1024)
+#define ROW_BYTES (DECODE_LIMIT * 4)
+/* Multi-scan files keep intermediate numbers for the full image. Allow
+ * up to 9 MiB for those numbers. Give libjpeg another MiB of headroom
+ * for its allocation decisions. This setting is guidance, not a fixed
+ * allocation or a hard cap on all of the library's internal memory. */
+#define JPEG_COEFFICIENT_LIMIT (9L * 1024 * 1024)
+#define JPEG_MEMORY_LIMIT (JPEG_COEFFICIENT_LIMIT + 1024 * 1024)
 
 /* Reject a build that could place visible texels beyond the end of their
  * storage. The graphics chip requires power-of-two dimensions. */
@@ -57,7 +60,9 @@ static unsigned short pixels[COVER_TEXTURE_SIZE * COVER_TEXTURE_SIZE] __attribut
 /* cover_page tells the graphics chip where the whole array lives.
  * cover_region picks the square at its top left. The drawing code
  * separately chooses where that square appears on the LCD. */
-static const TexturePage cover_page = {pixels, COVER_TEXTURE_SIZE, COVER_TEXTURE_SIZE, TEXTURE_RGB565};
+static const TexturePage cover_page = {
+    pixels, COVER_TEXTURE_SIZE, COVER_TEXTURE_SIZE, COVER_TEXTURE_SIZE, TEXTURE_RGB565
+};
 static const TextureRegion cover_region = {&cover_page, 0, 0, COVER_SIZE, COVER_SIZE};
 
 /** Source coordinates for the square crop. Several texels can share a row. */
@@ -213,6 +218,24 @@ static void jpeg_error(j_common_ptr codec) {
 }
 
 /**
+ * @brief Stop work on an old cover while a progressive JPEG is opening.
+ *
+ * Switching albums can happen before libjpeg returns even the first row.
+ * Its progress callback gives us a chance to leave during those early
+ * passes. Use the same cleanup path as a failed read so no unfinished
+ * picture becomes the next song's cover.
+ *
+ * @param codec Current decoder. Its client_data borrows the worker's
+ *        cancellation flag for the lifetime of this decode.
+ */
+static void jpeg_progress(j_common_ptr codec) {
+    const atomic_uint *cancelled = codec->client_data;
+    /* A value of one means the worker has a newer request or is exiting.
+     * Otherwise return normally and let the decoder continue this pass. */
+    if (atomic_load_explicit(cancelled, memory_order_relaxed)) jpeg_error(codec);
+}
+
+/**
  * @brief Convert a row of printer colors into the three colors of the
  *        screen.
  *
@@ -257,9 +280,9 @@ static void cmyk_to_rgb(unsigned char *row, unsigned int width, int inverted) {
  * pixels and reuse the row for the next read. The final check matters
  * because a damaged file can still produce plausible looking rows.
  *
- * A progressive JPEG builds detail in several stages. The library can do a
- * lot of that work before it returns the first row. A request to cancel must
- * wait until the library gives control back to this loop.
+ * A 1200-pixel JPEG is too wide for the row buffer. Let libjpeg reduce it
+ * during decoding. A progressive image still needs room for detail from
+ * earlier passes, so check that separately before starting the decoder.
  *
  * @param file Open stream at the first byte, closed by cover_load.
  * @param cancelled Number main changes to 1 to ask us to stop reading the picture.
@@ -284,21 +307,54 @@ static int decode_jpeg(FILE *file, const atomic_uint *cancelled) {
     jpeg_create_decompress(&jpeg);
     jpeg.mem->max_memory_to_use = JPEG_MEMORY_LIMIT;
     jpeg_stdio_src(&jpeg, file);
-    /* The header supplies the dimensions. Ignore a picture wider or
-     * taller than 512 before the library reserves memory for the rest of
-     * it. The last check also catches a skip during the header read. */
+    /* A JPEG larger than 4096 on either edge would exceed our row limit
+     * even at one eighth size. Reject it before allocating image data. */
     if (jpeg_read_header(&jpeg, TRUE) != JPEG_HEADER_OK ||
-        jpeg.image_width > SOURCE_LIMIT || jpeg.image_height > SOURCE_LIMIT ||
+        jpeg.image_width > JPEG_SOURCE_LIMIT || jpeg.image_height > JPEG_SOURCE_LIMIT ||
         atomic_load_explicit(cancelled, memory_order_relaxed)) goto failed;
+
+    /* Multiple scans build a picture in stages. The decoder keeps blocks
+     * of numbers called coefficients until it has all the stages. A normal
+     * single-pass JPEG can be read row by row without that extra storage. */
+    if (jpeg_has_multiple_scans(&jpeg)) {
+        /* Count every color channel at full resolution to be conservative.
+         * JPEG groups at most four 8-pixel blocks along each edge, so round
+         * both edges up to 32. A 1200-pixel side becomes 1216. The earlier
+         * 4096 limit keeps this multiplication within a PSP integer. */
+        size_t width = (jpeg.image_width + 31) & ~31u;
+        size_t height = (jpeg.image_height + 31) & ~31u;
+        size_t bytes = width * height * jpeg.num_components * sizeof(JCOEF);
+        /* Leave memory for the playing song. A rejected picture can still
+         * fall back to another file in the folder. */
+        if (bytes > JPEG_COEFFICIENT_LIMIT) goto failed;
+    }
+
+    /* Start with a scale of 1/1 so smaller files keep their original rows. */
+    jpeg.scale_num = 1;
+    jpeg.scale_denom = 1;
+    /* Double the divisor until both edges fit. For 1200, dividing by
+     * two still gives 600. Four gives 300. Compare before division so
+     * a 513-pixel edge never rounds down to the allowed 512. */
+    while (jpeg.image_width > DECODE_LIMIT * jpeg.scale_denom ||
+           jpeg.image_height > DECODE_LIMIT * jpeg.scale_denom) {
+        jpeg.scale_denom *= 2;
+    }
+    /* libjpeg calls this local monitor during long reads. Its generic
+     * data pointer carries the worker's flag, which we only read. Both
+     * stay valid until jpeg_destroy_decompress releases this decoder. */
+    struct jpeg_progress_mgr progress = {.progress_monitor = jpeg_progress};
+    jpeg.client_data = (void *)cancelled;
+    jpeg.progress = &progress;
 
     /* A gray JPEG can repeat the brightness in all three colors. CMYK and
      * YCCK are two ways to store printer colors. Ask for the four ink
      * values in both cases and convert them below. */
     int cmyk = jpeg.jpeg_color_space == JCS_CMYK || jpeg.jpeg_color_space == JCS_YCCK;
     jpeg.out_color_space = cmyk ? JCS_CMYK : JCS_RGB;
-    /* Do not inspect output dimensions until libjpeg has successfully
-     * started. An incomplete start still owns decoder allocations. */
-    if (!jpeg_start_decompress(&jpeg)) goto failed;
+    /* Check the actual output before allowing the first row write. This
+     * also protects the fixed buffer if a decoder cannot honor the scale. */
+    if (!jpeg_start_decompress(&jpeg) || jpeg.output_width > DECODE_LIMIT ||
+        jpeg.output_height > DECODE_LIMIT || jpeg.output_components != (cmyk ? 4 : 3)) goto failed;
     Crop crop;
     prepare_crop(&crop, jpeg.output_width, jpeg.output_height);
     /* unsigned char row holds the actual bytes. line points to its first
@@ -374,7 +430,7 @@ static int decode_png(FILE *file, const atomic_uint *cancelled) {
     /* Set the size limit before reading the header. Ignore extra
      * information such as written comments or color profiles. Keep what
      * determines the pixels, including the color table and transparency. */
-    png_set_user_limits(png, SOURCE_LIMIT, SOURCE_LIMIT);
+    png_set_user_limits(png, DECODE_LIMIT, DECODE_LIMIT);
     png_set_keep_unknown_chunks(png, PNG_HANDLE_CHUNK_NEVER, NULL, -1);
     png_read_info(png, info);
     unsigned int width = png_get_image_width(png, info);
@@ -398,8 +454,8 @@ static int decode_png(FILE *file, const atomic_uint *cancelled) {
     /* Check the transformed layout before letting libpng write to a fixed
      * array. A single unexpectedly wide row could overwrite the worker
      * stack. */
-    if (png_get_rowbytes(png, info) != width * 4 || width > SOURCE_LIMIT ||
-        height > SOURCE_LIMIT) goto failed;
+    if (png_get_rowbytes(png, info) != width * 4 || width > DECODE_LIMIT ||
+        height > DECODE_LIMIT) goto failed;
 
     Crop crop;
     prepare_crop(&crop, width, height);
@@ -448,7 +504,7 @@ failed:
  * Erasing A's name before the first write makes sure neither album can claim
  * that half-written picture.
  *
- * We try cover.jpg before cover.png. Only a successful read earns a new
+ * We try cover.jpg, cover.jpeg and then cover.png. A complete read earns a new
  * folder name. The next song in that folder can use the same picture
  * immediately. Replacing the file on disk while staying in that folder will
  * not change the picture until we load it again.
@@ -458,7 +514,7 @@ failed:
  * @param cancelled Address of the number main sets to 1 when a newer song
  *        takes priority or the player exits.
  * @return Address of the finished square, or NULL on cancellation or if
- *        neither picture worked.
+ *        no picture worked.
  */
 const TextureRegion *cover_load(const char *folder, const atomic_uint *cancelled) {
     /* If the listener has moved on, even a ready picture would answer the
@@ -472,14 +528,14 @@ const TextureRegion *cover_load(const char *folder, const atomic_uint *cancelled
     /* In const char *const, the first const protects the letters, and the
      * second protects the address of each name. The separate writable
      * path array combines the folder and one name at a time. */
-    static const char *const names[] = {"cover.jpg", "cover.png"};
+    static const char *const names[] = {"cover.jpg", "cover.jpeg", "cover.png"};
     char path[MP3_PATH_SIZE];
     /* Divide the array's byte size by one element's size to count
      * candidates. Try JPEG first. A missing or unusable candidate advances
      * i to the next filename. */
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         /* Reject truncation and skip absent candidates. Avoid opening a
-         * second file if the first job was cancelled during decoding. */
+         * second file after cancellation, even if the first read failed. */
         if (atomic_load_explicit(cancelled, memory_order_relaxed)) return NULL;
         int length = snprintf(path, sizeof(path), "%s/%s", folder, names[i]);
         /* snprintf reports the length it wanted, excluding the terminator.
@@ -526,7 +582,7 @@ const TextureRegion *cover_load(const char *folder, const atomic_uint *cancelled
          * texture bytes are copied here. */
         return &cover_region;
     }
-    /* Both candidates were exhausted. A NULL region tells draw_cover() to
+    /* All filenames were tried. A NULL region tells draw_cover() to
      * paint its placeholder. */
     return NULL;
 }

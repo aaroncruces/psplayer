@@ -268,7 +268,7 @@ static void start_worker(void) {
  * normal end would skip another song.
  *
  * The function checks once and returns immediately when there is nothing to
- * do. Main calls it again on the next turn, even if the listener is on Home.
+ * do. Main calls it again on the next turn, even while browsing albums.
  */
 void mp3_update(void) {
     /* No worker means no kernel query. The result bits remain readable
@@ -341,7 +341,7 @@ void mp3_shutdown(void) {
     mp3_stop();
     /* Only after leaving the input loop, allow 500 ms for a final block
      * and the output drain (up to 250 ms). A stalled firmware call must
-     * never make START wait forever. Leave live resources to process exit
+     * never make SELECT wait forever. Leave live resources to process exit
      * on timeout rather than deleting an event a worker could still use. */
     SceUInt timeout = 500000;
     /* Only wait if a thread exists. A successful wait means it can no

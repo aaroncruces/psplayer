@@ -12,7 +12,7 @@
  */
 #include "app_state.h"
 
-/* The .active_screen part chooses Home at startup. C initializes the omitted
+/* The .active_screen part chooses Browse at startup. C initializes the omitted
  * fields to zero, so the queue starts empty and the cover pointer is NULL.
  * The optional demo can replace this initial screen before the first draw. */
-AppState app_state = {.active_screen = HOME};
+AppState app_state = {.active_screen = FILE_BROWSER};

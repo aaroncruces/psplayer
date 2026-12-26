@@ -25,12 +25,18 @@ checking buttons while it waits for an answer.
 
 ### Why an old cover cannot replace a new one
 
-Imagine a switch from song A to B. The graphics chip has already finished
+Imagine a switch from album A to B. The graphics chip has already finished
 drawing A. Main clears the address of the old cover, saves B's path and
 marks A's request as cancelled. The [picture readers](006-artwork.md)
 check for cancellation between rows. Even if A finishes before the next
 check, main discards the unwanted answer. Only after DONE can the worker
 start putting B's colors in the same memory.
+
+For two songs in A, a finished cover can stay on screen throughout the
+change. [The queue](002-folder-playback.md#play_track) keeps the address
+and [the reader](006-artwork.md#cover_load) recognizes the same path and
+returns before it writes a single pixel. If A was still loading, the
+screen has no address to keep yet.
 
 The PSP gives sound first choice of processor time, then main, then the
 file worker. Their priority numbers are 24, 32 and 48. A smaller number
@@ -44,7 +50,7 @@ songs. Files can let the worker replace the other list.
 
 ## Functions
 
-### [`file_worker_start`](../src/files/file_worker.c#L257)
+### [`file_worker_start`](../src/files/file_worker.c#L266)
 
 Set up a place for the WORK, DONE and QUIT signals before running the new
 thread. Then give it the directory where PSPlayer started. Otherwise a
@@ -88,7 +94,7 @@ int file_worker_start(void) {
 
 </details>
 
-### [`file_worker_scan`](../src/files/file_worker.c#L314)
+### [`file_worker_scan`](../src/files/file_worker.c#L323)
 
 Press Back twice quickly and two directories might be requested before the
 first read finishes. Only the latest directory needs to reach the screen.
@@ -116,7 +122,7 @@ int file_worker_scan(MusicFolder *target, const char *path) {
 
 </details>
 
-### [`file_worker_cancel_scan`](../src/files/file_worker.c#L295)
+### [`file_worker_cancel_scan`](../src/files/file_worker.c#L304)
 
 There are two possible places for the request. If it is waiting in
 pending_folder, removing the address is enough. If it is already running,
@@ -137,34 +143,44 @@ void file_worker_cancel_scan(void) {
 
 </details>
 
-### [`file_worker_track`](../src/files/file_worker.c#L338)
+### [`file_worker_track`](../src/files/file_worker.c#L348)
 
 Suppose a slow cover for the previous song arrives just after a skip. Cancel
 that job even if the new path is invalid. Otherwise the previous artist
 could appear beside the new filename. Only the newest valid path should be
 left waiting.
 
+A return of 1 means the path has a place in line. The worker cannot
+start that job until main calls [file_worker_poll](#file_worker_poll).
+That gives the queue time to release the old picture on a folder change.
+If the request returns zero, the queue immediately shows the new filename
+because no later reply can replace the old title.
+
 <details>
 <summary>Read the full function</summary>
 
 ```c
-void file_worker_track(const char *path) {
+int file_worker_track(const char *path) {
     /* A rejected path must also prevent stale tags from reappearing. */
     if (active == FILE_TRACK) atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
     track_path[0] = 0;
     const char *slash = strrchr(path, '/');
     /* The worker later splits the name at the last slash. Check there is
      * a slash, the folder part fits its own array, and the whole path
-     * fits track_path. If any check fails leave the request empty. */
+     * fits track_path. Without a worker or a usable path the queue
+     * must retire the previous song's title on its own. */
     if (thread < 0 || !slash || slash - path >= (int)MUSIC_PATH_SIZE ||
-        strlen(path) >= sizeof(track_path)) return;
+        strlen(path) >= sizeof(track_path)) return 0;
     strcpy(track_path, path);
+    /* Only the path is ready. Even an unreadable MP3 will produce a
+     * reply with its filename once the worker tries to open it. */
+    return 1;
 }
 ```
 
 </details>
 
-### [`file_worker_poll`](../src/files/file_worker.c#L366)
+### [`file_worker_poll`](../src/files/file_worker.c#L380)
 
 This function serves both sides of a request. On the first call it hands
 work to the reader and returns NULL. Later calls check DONE without waiting.
@@ -231,7 +247,7 @@ const FileResult *file_worker_poll(void) {
 
 </details>
 
-### [`file_thread`](../src/files/file_worker.c#L204)
+### [`file_thread`](../src/files/file_worker.c#L213)
 
 The PSP calls this function once when the thread starts. Each trip around
 the loop handles one job. The thread spends the time between jobs asleep
@@ -290,6 +306,11 @@ static int file_thread(SceSize args, void *argp) {
 
 ### [`scan_folder`](../src/files/file_worker.c#L101)
 
+If opening `ms0:/MUSIC` fails, try `ms0:/PSP/MUSIC` and then the local
+`MUSIC`. The first successful open gives us a directory handle and the
+path to keep. Use both together so the names we show lead to the same
+files on Cross. A missing album never starts another search for a root.
+
 Read one name at a time. A folder becomes a row you can open. An MP3 becomes
 a row you can play. Other files, such as cover.jpg, take no row. Once we
 have 128 rows we still look for one more match so Files knows whether to
@@ -316,14 +337,23 @@ static void scan_folder(MusicFolder *folder) {
      * later read and close calls. A negative number means we could not
      * open it. */
     int dir = sceIoDopen(folder->path);
-    /* Only a failure at the default device root may try the app-relative
-     * music directory. Never redirect a missing album to an unrelated
-     * folder. */
-    if (dir < 0 && !strcmp(folder->path, "ms0:/MUSIC")) {
-        dir = sceIoDopen("MUSIC");
-        /* Only adopt the local path if opening it worked. Later selections
-         * must use the same root that supplied these filenames. */
-        if (dir >= 0) strcpy(folder->path, "MUSIC");
+    /* Only the first root can fall back. If an album disappears, report
+     * that failure instead of showing songs from a different directory. */
+    if (dir < 0 && !strcmp(folder->path, MUSIC_ROOT)) {
+        /* Try the other Memory Stick layout before looking beside the app.
+         * Stop as soon as a directory opens, even if it has no MP3s. */
+        static const char *const alternatives[] = {PSP_MUSIC_ROOT, "MUSIC"};
+        /* Divide the array's size by one pointer's size to count paths.
+         * Each failed open advances i until we have tried both names. */
+        for (size_t i = 0; i < sizeof(alternatives) / sizeof(alternatives[0]); ++i) {
+            dir = sceIoDopen(alternatives[i]);
+            /* Save the successful path so opening Album later uses the
+             * very same parent. The read loop below owns this handle. */
+            if (dir >= 0) {
+                strcpy(folder->path, alternatives[i]);
+                break;
+            }
+        }
     }
     /* We could not open the directory. Return an empty list
      * with a notice and skip the close because there is no valid handle. */
@@ -425,7 +455,7 @@ static int compare_entries(const void *a, const void *b) {
 
 </details>
 
-### [`file_worker_shutdown`](../src/files/file_worker.c#L424)
+### [`file_worker_shutdown`](../src/files/file_worker.c#L438)
 
 A busy worker needs to see cancellation. A sleeping worker needs a signal to
 wake up. Send both, then give the PSP up to half a second to confirm the

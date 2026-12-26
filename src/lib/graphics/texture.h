@@ -11,7 +11,8 @@
  * function's x and y say where to put it on the LCD. Both start at the top
  * left and increase to the right and down. A picture pixel is also called a
  * texel. The stride counts how many texels separate the starts of
- * consecutive rows.
+ * consecutive rows. The visible width of a page can be much smaller.
+ * A button page uses just 32 columns of a 512-pixel framebuffer row.
  *
  * A region holds an address, so anyone using that region still needs the
  * original picture. Keep it in memory until the graphics chip has finished
@@ -19,12 +20,14 @@
  */
 #pragma once
 
-/** Both formats fit a color into 16 bits. RGB565 assigns five bits to
+/** Two formats fit a color into 16 bits. RGB565 assigns five bits to
  * red, six to green and five to blue. RGBA4444 gives four bits to each
- * and uses the last four for how much of the background shows through. */
+ * and uses the last four for how much of the background shows through.
+ * RGBA8888 uses four bytes so each icon pixel fits one framebuffer slot. */
 typedef enum texture_format {
 	TEXTURE_RGB565,
-	TEXTURE_RGBA4444
+	TEXTURE_RGBA4444,
+	TEXTURE_RGBA8888
 } TextureFormat;
 
 /** For example, a 168-pixel cover sits in a 256-pixel row. To find its
@@ -32,8 +35,9 @@ typedef enum texture_format {
  * the unused right margin of row one. */
 typedef struct texture_page {
 	void *pixels;           /**< 64-byte aligned storage, NULL until loaded. */
-	unsigned short stride;  /**< Stored width in texels, including padding. */
+	unsigned short width;   /**< Columns the graphics chip may sample. */
 	unsigned short height;  /**< Stored row count, including padding. */
+	unsigned short stride;  /**< Distance in texels between the starts of two rows. */
 	TextureFormat format;   /**< One pixel layout shared by every region. */
 } TexturePage;
 

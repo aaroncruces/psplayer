@@ -2,14 +2,14 @@
 
 ## MVP cleanup
 
-The MP3 player keeps Home, Files and Now Playing. The cleanup removed
+This historical review predates the removal of Home. The cleanup removed
 unused screen values, the duplicate startup setter and settings with no
 reader. New settings files contain only the active theme. Existing settings
 and local artwork stay in place.
 
-- [Home](playback-review.md#home_screen_render) draws the two 16-bit
-  texture slots the app loads. The [theme loader](functions/theme.md)
-  keeps only pixels and stride after reading them. The 32-bit framebuffer
+- The retired Home screen drew the two 16-bit
+  texture slots the app loads. The former theme loader
+  kept only pixels and stride after reading them. The 32-bit framebuffer
   remains unchanged.
 - The [startup cleanup](004-mvp-alignment.md#startup-cleanup) removed
   the last placeholder letters. With no pictures installed, the menu

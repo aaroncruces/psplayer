@@ -36,7 +36,7 @@ Editing tags and reorganizing files are outside the first release.
 
 ### Album artwork
 
-1. Try `cover.jpg` first, then `cover.png` if the JPEG is missing or unusable.
+1. Try `cover.jpg`, `cover.jpeg`, then `cover.png` until one works.
    Use the first valid cover for the entire album folder.
    Ignore all embedded pictures in that folder, even if individual songs
    have different artwork.
@@ -48,7 +48,9 @@ During discovery, prepare [PSP-ready textures](architecture.md#album-artwork-cac
 for later launches within a fixed disk budget. Start with 64 MiB, adjustable
 at build time only. A valid cache hit avoids decoding the source again.
 Refresh Library updates changed artwork. Clearing the cache must leave
-music and the library index intact.
+music and the library index intact. Treat the source music tree as read-only.
+All generated artwork, temporary files and cache bookkeeping belong in
+PSPlayer's own application directory. Never put them beside the albums.
 
 ## Navigation and design
 
@@ -60,13 +62,17 @@ active bindings.
 
 Press L to move to the previous tab and R to move to the next tab.
 
-Open **Now Playing** on every launch.
+Restore the previous listening session when available.
 
-- Before the first song has been played, show a minimalist PSPlayer logo
-  and the prompt “Press ✕ to browse music”. Pressing ✕ switches to the
-  File Browser tab and opens `ms0:/MUSIC/`.
-- When a previous song is available, restore it at its saved playback
-  position and keep it paused until the user presses Play.
+- With no saved song, open **Browse** directly. Use the first music folder
+  that opens, trying `ms0:/MUSIC/`, `ms0:/PSP/MUSIC/` and local `MUSIC/`
+  in order. Circle stops at the music root.
+- With a valid saved selection, return to the last screen with the last
+  playing album, track and playback position. Preserve the browsed folder
+  and highlight independently of the playing album. Restore playback paused
+  until the user presses Play. If the song is missing, fall back to Browse.
+- Direct Browse startup is implemented. Saving and restoring the session
+  remains a separate increment.
 
 ### Playback while browsing
 

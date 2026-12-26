@@ -17,10 +17,9 @@
 #include "audio/mp3_player.h"
 #include "audio/track_info.h"
 
-/** The three screens. Main uses this choice for both buttons and drawing. */
+/** Main uses the same screen choice for both buttons and drawing. */
 typedef enum active_screen {
-    HOME,         /**< Initial screen when there is no demo. */
-    FILE_BROWSER, /**< Its cursor can move independently of playback. */
+    FILE_BROWSER, /**< Browse opens first and keeps its own cursor. */
     AUDIO_PLAYER  /**< Now Playing, including the silent Ready state. */
 } ActiveScreen;
 

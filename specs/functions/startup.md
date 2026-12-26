@@ -4,9 +4,9 @@
 
 When PSPlayer starts, [main](../003-now-playing.md#main) tells the
 PSP how to read its buttons. It also chooses which screen to show.
-Follow `app_state.active_screen` as you press Cross on Home. It changes
-from `HOME` to `FILE_BROWSER`. The next drawing call uses that value
-to choose the list of folders, and the next button press goes to Files.
+Browse is the initial screen. Press a shoulder with a song selected and
+`app_state.active_screen` changes from `FILE_BROWSER` to `AUDIO_PLAYER`.
+The next draw and the next button press both use the new value.
 
 ## Button sampling
 
@@ -27,10 +27,9 @@ At a debugger breakpoint, `print app_state` shows the current selection,
 screen and labels together.
 
 ```c
-/** The three screens. Main uses this choice for both buttons and drawing. */
+/** Main uses the same screen choice for both buttons and drawing. */
 typedef enum active_screen {
-    HOME,         /**< Initial screen when there is no demo. */
-    FILE_BROWSER, /**< Its cursor can move independently of playback. */
+    FILE_BROWSER, /**< Browse opens first and keeps its own cursor. */
     AUDIO_PLAYER  /**< Now Playing, including the silent Ready state. */
 } ActiveScreen;
 
@@ -63,10 +62,10 @@ omitted fields before main runs. Before a selection, both queue numbers
 are zero and the borrowed cover pointer is null.
 
 ```c
-/* The .active_screen part chooses Home at startup. C initializes the omitted
+/* The .active_screen part chooses Browse at startup. C initializes the omitted
  * fields to zero, so the queue starts empty and the cover pointer is NULL.
  * The optional demo can replace this initial screen before the first draw. */
-AppState app_state = {.active_screen = HOME};
+AppState app_state = {.active_screen = FILE_BROWSER};
 ```
 
 For example, opening Files while song two of five plays changes
@@ -78,8 +77,7 @@ moves playback to position 3 without moving the highlight.
 Main keeps the playback status and displayed second in this record.
 Those two values replace the loop's previous local comparison variables.
 A screen reads them once per draw. Only input and update code consult
-the live audio worker. Home sets the displayed second to zero because
-its summary has no clock.
+the live audio worker. Browse hides the clock while idle or in error.
 
 The main thread is the only thread that touches this record. Its fields
 are writable in C. The [ownership table](../architecture.md#application-state)

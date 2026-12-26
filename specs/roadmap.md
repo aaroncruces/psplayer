@@ -1,12 +1,19 @@
 # PSPlayer roadmap
 
+**Next session** — Define how authors describe a [theme](theme-design.md)
+with the user. Start from the Classic appearance they approved on the
+PSP-3000. Keep the current player and icons as the working reference.
+
 Keep a playable build at each iteration. Pick the next change by what
 would most improve listening on a real PSP. Use the [checklist](../TODO.md)
 to keep track of deferred features. Adjust the order as we learn.
 
-The current priority is [bringing the playable MVP into line with the
-architecture](004-mvp-alignment.md). Finish the tracked work on existing
-behavior before expanding the player. The table describes the wider roadmap.
+The current priority is [Browse](002-folder-playback.md#browse-tab) with
+real albums on the Memory Stick. Continue with small playable features.
+Next, restore the last screen, album, track and playback position on launch.
+Keep the remaining [resource measurements](004-mvp-alignment.md#runtime-measurements),
+general bug review and optimization work for a later iteration. Check
+the behavior touched by each change as usual.
 
 | Priority | Result you can try |
 | --- | --- |

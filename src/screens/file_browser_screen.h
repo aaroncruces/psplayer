@@ -7,6 +7,9 @@
  * prepares the rows. Pass its answer to file_browser_accept(). Once
  * file_browser_ready() is true, the drawing function can use the list.
  *
+ * The Browse tab opens MUSIC on the Memory Stick, then PSP/MUSIC or the
+ * local MUSIC folder if the previous location cannot be opened. Circle
+ * at any of these roots stays there. Inside an album it goes up one level.
  * The browser remembers its own folder and highlight. Leave them alone when
  * showing Now Playing so that coming back can return the listener to the
  * same row.
@@ -39,7 +42,7 @@ void file_browser_accept(const MusicFolder *result);
  * @brief Tell main whether Files has something safe to draw.
  *
  * When false, keep the last image on the LCD and continue accepting Back and
- * START. A true answer can mean a completed empty directory or an error
+ * SELECT. A true answer can mean a completed empty directory or an error
  * message.
  *
  * @return 1 when safe to draw, 0 while waiting for the worker.

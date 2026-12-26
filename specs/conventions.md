@@ -11,9 +11,12 @@ Work on one small, testable part of a subsystem at a time.
    time, with its name and a source link. Use the actual implementation.
    Explain how the functions call each other and point out any important
    C or PSP details.
-4. Summarize what passed, what remains untested, and what to look for on
-   the PSP. Leave room for questions about individual functions before
-   moving to the next increment.
+4. Report the automated results separately. After every implementation,
+   iteration and fix, let the user try the build on their own PSP. Leave
+   the session open and undisturbed until they finish. Ask how it looked,
+   sounded or felt to use. Keep acceptance pending until they give their
+   verdict. Record any requested changes and repeat the hands-on check
+   after a fix. The user can explicitly defer a check.
 
 ## C naming
 
@@ -80,8 +83,8 @@ safely. Use a consistent Doxygen structure so readers can find details quickly.
 
 ### Check an explanation by hand
 
-Start with one action the reader knows. For instance, hold Cross on Home
-until Files opens. Why does the first song stay silent?
+Start with one action the reader knows. For instance, hold Cross on an album
+until its list opens. Why does the first song stay silent?
 
 The expression in [controls_read](functions/controls.md#controls_read)
 is `pad.Buttons & ~previous`. Saying “detect rising edges” leaves the
@@ -90,10 +93,10 @@ Its value is 1 while the button is down and 0 after release.
 
 | What the listener does | Down now | Down last time | New press | What happens |
 | --- | ---: | ---: | ---: | --- |
-| Press Cross on Home | 1 | 0 | 1 | Files opens. |
-| Keep holding Cross | 1 | 1 | 0 | Files stays open. No row is chosen. |
+| Press Cross on an album | 1 | 0 | 1 | The album opens. |
+| Keep holding Cross | 1 | 1 | 0 | The album stays open. No row is chosen. |
 | Release Cross | 0 | 1 | 0 | The next press can count again. |
-| Press Cross on a song after the list loads | 1 | 0 | 1 | Playback is requested. Files stays open. |
+| Press Cross on a song after the list loads | 1 | 0 | 1 | Playback is requested. The album stays open. |
 
 `~` flips the previous bits. For Cross, that gives us a 1 only if the
 button **was up** last time. The `&` keeps a 1 only if Cross **is down**
@@ -132,8 +135,7 @@ Without that advance a skipped row could trap the worker in the loop.
 
 ### Example of explaining texture stride
 
-The texture loader in `src/lib/theme.c` calculates the bytes to read from
-the stored row length. A useful comment explains the padding and shows how
+A texture loader calculates row addresses from the stored row length. A useful comment explains the padding and shows how
 it affects the calculation.
 
 ```c

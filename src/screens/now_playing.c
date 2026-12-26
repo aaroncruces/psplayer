@@ -11,6 +11,8 @@
  * actions to now_playing_update(). When something visible changes,
  * now_playing_render() draws a complete picture from the answers already
  * received. The song can keep playing while this screen is hidden.
+ * The Classic icons are already in video memory. Each physical key
+ * identifies a control, while the blue symbols show playback actions.
  */
 #include "now_playing.h"
 #include "audio/folder_queue.h"
@@ -209,17 +211,27 @@ static void draw_progress(unsigned int duration, unsigned int elapsed) {
 static void draw_device_status(void) {
     /* A disconnected wired jack normally means the built-in speakers.
      * Leave unknown readings blank. HOLD is visible only while engaged. */
-    if (device.headphones == 1) framebuffer_text(208, 205, "Headphones", GRAY);
+    if (device.headphones == 1) {
+        framebuffer_icon(ICON_HEADPHONES, 216, 209);
+        framebuffer_text(230, 205, "Headphones", GRAY);
+    }
     /* Only a confirmed disconnected jack implies speakers. An error code
      * must leave both labels absent. */
-    else if (device.headphones == 0) framebuffer_text(208, 205, "Speakers", GRAY);
+    else if (device.headphones == 0) {
+        framebuffer_icon(ICON_SPEAKER, 216, 209);
+        framebuffer_text(230, 205, "Speakers", GRAY);
+    }
     /* HOLD can accompany either output device. Test it independently of
      * the jack label. */
-    if (device.hold) framebuffer_text(291, 205, "HOLD", BLUE);
+    if (device.hold) {
+        framebuffer_icon(ICON_LOCK, 312, 209);
+        framebuffer_text(323, 205, "HOLD", BLUE);
+    }
 
     /* Mute is a system flag, distinct from a volume setting of zero.
      * Neither mute nor a missing reading should draw a misleading level. */
     if (device.volume == PSP_VOLUME_MUTED) {
+        framebuffer_icon(ICON_MUTE, 410, 209);
         framebuffer_text(423, 205, "Muted", BLUE);
         /* Muted already describes the output. Leave before the numeric
          * meter can overwrite that message. */
@@ -229,14 +241,14 @@ static void draw_device_status(void) {
      * width. */
     if (device.volume < 0 || device.volume > PSP_VOLUME_STEPS) return;
 
-    /* At level 15 the filled width is 15 times 3, or 45 of 90 pixels. %2d
-     * reserves room for two digits. The array needs one more byte for the
-     * zero that ends the text. */
+    /* Use two pixels per volume step so the lock and output name fit
+     * together. At 15, half the 60-pixel bar is blue. %2d reserves
+     * two digits and the final zero needs one more byte. */
     char level[3];
     snprintf(level, sizeof(level), "%2d", device.volume);
-    framebuffer_text(336, 205, "Vol", GRAY);
-    framebuffer_fill_rect(362, 206, PSP_VOLUME_STEPS * 3, 5, 0xffe7e4e1);
-    framebuffer_fill_rect(362, 206, device.volume * 3, 5, BLUE);
+    framebuffer_text(364, 205, "Vol", GRAY);
+    framebuffer_fill_rect(390, 206, PSP_VOLUME_STEPS * 2, 5, 0xffe7e4e1);
+    framebuffer_fill_rect(390, 206, device.volume * 2, 5, BLUE);
     framebuffer_text(456, 205, level, INK);
 }
 
@@ -274,7 +286,13 @@ void now_playing_render(void) {
         framebuffer_fill_rect(0, y, 480, 1, framebuffer_rgb(c, c + 1, c + 4));
     }
     framebuffer_fill_rect(0, 30, 480, 1, 0xff9c938b);
-    framebuffer_text(15, 11, states[state], BLUE);
+    /* Show what the player is doing in the header. For example, while
+     * the song plays the header shows Play and the Cross key says Pause. */
+    static const ThemeIcon symbols[] = {
+        ICON_STOP, ICON_PLAY, ICON_PLAY, ICON_PAUSE, ICON_REPLAY, ICON_STOP
+    };
+    framebuffer_icon(symbols[state], 20, 15);
+    framebuffer_text(36, 11, states[state], BLUE);
     framebuffer_text(201, 11, "Now Playing", INK);
     /* Keep the right edge fixed as the song count grows. Each letter
      * advances seven pixels, so a six-character label starts 42 pixels to
@@ -295,22 +313,32 @@ void now_playing_render(void) {
     snprintf(text, sizeof(text), "%.35s", track->album);
     framebuffer_text(208, 114, text, GRAY);
     framebuffer_fill_rect(208, 142, 250, 1, 0xffe9e5e1);
-    framebuffer_text(208, 170, "< Prev", GRAY);
-    framebuffer_text(416, 170, "Next >", GRAY);
+    /* Pair each physical direction with its playback action. The center
+     * button stays blue, with the same Cross key used to open a song. */
+    framebuffer_icon(ICON_LEFT, 218, 174);
+    framebuffer_icon(ICON_RIGHT, 448, 174);
+    framebuffer_icon(ICON_PREVIOUS, 245, 174);
+    framebuffer_icon(ICON_NEXT, 421, 174);
     framebuffer_fill_rect(279, 159, 108, 30, BLUE);
     framebuffer_fill_rect(280, 160, 106, 1, 0xfff6bc71);
     /* Pick the words that describe the next press. The first matching
      * question mark wins. Loading also shows Play, but the button handler
      * ignores that press until opening finishes. */
-    const char *action = state == PLAYBACK_PLAYING ? "X  Pause" :
-                         state == PLAYBACK_PAUSED ? "X  Resume" :
-                         state == PLAYBACK_FINISHED ? "X  Replay" : "X  Play";
-    /* Subtract half the text width to center the action at x = 333. */
-    framebuffer_text(333 - 7 * (int)strlen(action) / 2, 170, action, WHITE);
+    const char *action = state == PLAYBACK_PLAYING ? "Pause" :
+                         state == PLAYBACK_PAUSED ? "Resume" :
+                         state == PLAYBACK_FINISHED ? "Replay" : "Play";
+    /* Center the pair at x = 333, allowing 26 pixels for the key and gap. */
+    int left = 333 - (26 + 7 * (int)strlen(action)) / 2;
+    framebuffer_icon(ICON_CROSS, left + 10, 174);
+    framebuffer_text(left + 26, 170, action, WHITE);
     draw_device_status();
     draw_progress(track->duration, app_state.elapsed);
     framebuffer_fill_rect(0, 250, 480, 22, 0xfff3f0ed);
-    framebuffer_text(18, 257, "O  Files", GRAY);
-    framebuffer_text(198, 257, "Square  Stop", GRAY);
-    framebuffer_text(383, 257, "START  Exit", GRAY);
+    /* A 20-pixel cell centered at 261 stays inside the 22-pixel footer. */
+    framebuffer_icon(ICON_CIRCLE, 23, 261);
+    framebuffer_icon(ICON_SQUARE, 218, 261);
+    framebuffer_icon(ICON_SELECT, 417, 261);
+    framebuffer_text(38, 257, "Files", GRAY);
+    framebuffer_text(233, 257, "Stop", GRAY);
+    framebuffer_text(439, 257, "Exit", GRAY);
 }

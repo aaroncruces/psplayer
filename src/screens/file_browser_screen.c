@@ -12,7 +12,10 @@
  * thread for a new list. On an MP3 it asks the queue to play that row and
  * keeps Files open. file_browser_screen_render() draws the new picture,
  * including the playing song at the bottom. Main handles the shoulder
- * buttons that take you to Now Playing.
+ * buttons that take you to Now Playing. The tab labeled Browse is this
+ * screen. It can start at MUSIC or PSP/MUSIC on the Memory Stick.
+ * The key shapes come from the Classic sheets loaded at startup. Only
+ * their positions and the actions they describe belong to this screen.
  */
 #include "file_browser_screen.h"
 
@@ -28,6 +31,10 @@
 /* The visible window holds eight rows. The directory itself may have many
  * more entries, up to FOLDER_CAPACITY. */
 #define ROWS 8
+/* Below the tabs and folder name, eight 20-pixel rows fill LCD lines
+ * 51 through 210. The playback strip starts two lines below them. */
+#define LIST_TOP 51
+#define ROW_HEIGHT 20
 /* Packed 0xAABBGGRR colors. Blue marks the cursor, ink and muted separate
  * primary and secondary text, and white reverses selected text. */
 #define BLUE 0xffd87316
@@ -39,7 +46,7 @@
  * address of the completed rows. When that memory goes back to the reader
  * we set listing to NULL so no button can accidentally use old rows. */
 static const MusicFolder *listing;
-static char folder[MUSIC_PATH_SIZE] = "ms0:/MUSIC";
+static char folder[MUSIC_PATH_SIZE] = MUSIC_ROOT;
 static int selected, first; /* Zero-based cursor and first visible row. */
 static const char *notice; /* Borrowed error text, or NULL. */
 
@@ -78,13 +85,13 @@ void file_browser_open(void) {
  * @brief Start using the list the background reader just finished.
  *
  * The first request might have asked for ms0:/MUSIC and succeeded only in
- * MUSIC beside the app. Copy the path that really worked. Otherwise pressing
+ * ms0:/PSP/MUSIC. Copy the path that really worked. Otherwise pressing
  * Cross on a file could look for it in the wrong directory.
  *
  * @param result Static listing safe to read until the next open.
  */
 void file_browser_accept(const MusicFolder *result) {
-    /* The worker may have selected the app-relative MUSIC fallback.
+    /* The worker may have found the albums under a different root.
      * Circle and later requests must use that same path. */
     listing = result;
     strcpy(folder, listing->path);
@@ -117,7 +124,7 @@ int file_browser_ready(void) {
  *
  * Choosing a song leaves Files open. The bottom line changes to show what is
  * playing. Main handles the request to show that song before calling us,
- * so the same request works from Home too.
+ * so a shoulder press cannot move the highlight at the same time.
  *
  * @param actions Requests for this turn. Several InputAction bits can be set.
  * @return 1 for a changed view or a new selection, 0 for no visible action.
@@ -127,22 +134,17 @@ int file_browser_screen_update(unsigned int actions) {
      * folder has a path we can use to find its parent. */
     if (actions & ACTION_BACK) {
         char *slash = strrchr(folder, '/');
-        /* The Memory Stick music root and a local path with no parent both
-         * lead back to Home. Do not navigate above either root. */
-        if (!slash || !strcmp(folder, "ms0:/MUSIC")) {
-            /* A reply from this scan could arrive after Home opens.
-             * Cancel it so it cannot later replace the list for a
-             * different visit. */
-            file_worker_cancel_scan();
-            app_state.active_screen = HOME;
-        } else {
-            /* Replacing the last slash with a zero shortens the path in
-             * place to its parent. Rebuild the rows for that parent. */
-            *slash = 0;
-            file_browser_open();
+        /* Both Memory Stick roots contain slashes. At either root or
+         * the local MUSIC directory, keep the current list and any scan
+         * in flight. Otherwise we could leave the user on a blank screen. */
+        if (!slash || !strcmp(folder, MUSIC_ROOT) || !strcmp(folder, PSP_MUSIC_ROOT)) {
+            return 0;
         }
-        /* Return after going back. Otherwise a Cross pressed at the same
-         * time could immediately open the highlighted folder again. */
+        /* Cut off only the album name. For MUSIC/Jazz, replacing the slash
+         * with zero leaves MUSIC. Stop here so a simultaneous Cross cannot
+         * open another folder before the parent list arrives. */
+        *slash = 0;
+        file_browser_open();
         return 1;
     }
     /* A missing or empty list has no row zero to select. For a real list
@@ -209,7 +211,7 @@ int file_browser_screen_update(unsigned int actions) {
  *
  * When first is 5, list row 5 should sit in the top slot, row 6 in the
  * second and so on. Subtracting first gives the slot number starting at
- * zero. Multiply by the 22-pixel row height and add the top margin to place
+ * zero. Multiply by the 20-pixel row height and add the top margin to place
  * each line.
  *
  * Use the queue's name for the bottom line. The highlighted filename may
@@ -224,28 +226,63 @@ void file_browser_screen_render(void) {
     int count = listing ? listing->count : 0;
     int truncated = listing && listing->truncated;
     framebuffer_clear(WHITE);
-    framebuffer_fill_rect(0, 0, 480, 30, 0xffeeeae7);
-    framebuffer_text(12, 11, "Music", INK);
-    snprintf(line, sizeof(line), "%.44s", folder);
-    framebuffer_text(75, 11, line, MUTED);
-    /* A plus sign indicates the displayed count is a lower bound. */
-    snprintf(line, sizeof(line), "%d%s", count, truncated ? "+" : "");
-    framebuffer_text(435, 11, line, MUTED);
+    /* A blue underline marks the visible tab. The shoulder shortcut is
+     * available only after a song has been selected, even after Stop. */
+    framebuffer_fill_rect(0, 0, 480, 27, 0xffeeeae7);
+    framebuffer_fill_rect(0, 0, 240, 27, WHITE);
+    framebuffer_fill_rect(0, 25, 240, 2, BLUE);
+    framebuffer_text(99, 9, "Browse", BLUE);
+    framebuffer_text(321, 9, "Now Playing", app_state.queue.count ? INK : MUTED);
+    /* Hide the shortcut when a shoulder press would do nothing. */
+    if (app_state.queue.count) {
+        framebuffer_icon(ICON_L, 431, 13);
+        framebuffer_icon(ICON_R, 460, 13);
+    }
+
+    /* Show the last folder name even on a deeply nested path. A local
+     * MUSIC has no slash. Keep the full path intact for playback. */
+    const char *slash = strrchr(folder, '/');
+    /* Keep the last 118 pixels for the two direction keys and counter. */
+    snprintf(line, sizeof(line), "%.49s", slash ? slash + 1 : folder);
+    framebuffer_text(12, 35, line, INK);
+    /* Up and Down only have a job when there is another row to reach. */
+    if (count > 1) {
+        framebuffer_icon(ICON_UP, 371, 39);
+        framebuffer_icon(ICON_DOWN, 390, 39);
+    }
+    /* The listener counts from one. An empty list has no first item.
+     * Leave room for 128/128+ when more entries exist than we can keep. */
+    snprintf(line, sizeof(line), "%d/%d%s", count ? selected + 1 : 0, count, truncated ? "+" : "");
+    framebuffer_text(468 - 7 * (int)strlen(line), 35, line, MUTED);
     /* An empty list has no cursor. Fill its space with instructions. */
     if (!count) {
         framebuffer_text(24, 101, "No MP3s found", INK);
-        framebuffer_text(24, 121, "Add MP3 files to MUSIC, then reopen this screen.", MUTED);
+        framebuffer_text(24, 121, "Add MP3s to MUSIC or PSP/MUSIC, then restart.", MUTED);
     }
     /* Start at first. Stop when we either run out of entries or have
      * drawn eight rows. On each turn subtract first to turn a list index
      * into a screen position. */
     for (int i = first; i < count && i < first + ROWS; i++) {
-        int y = 33 + (i - first) * 22;
-        /* Only the selected row gets a blue background and white text. The
-         * prefix distinguishes folders from playable rows. */
-        if (selected == i) framebuffer_fill_rect(0, y, 480, 22, BLUE);
-        snprintf(line, sizeof(line), "%s  %.58s", listing->entries[i].folder ? "DIR" : "MP3", listing->entries[i].name);
-        framebuffer_text(12, y + 7, line, selected == i ? WHITE : INK);
+        int y = LIST_TOP + (i - first) * ROW_HEIGHT;
+        const MusicEntry *entry = &listing->entries[i];
+        /* Reverse the text and folder symbol against the blue highlight. */
+        if (selected == i) framebuffer_fill_rect(0, y, 480, ROW_HEIGHT, BLUE);
+        if (entry->folder) {
+            /* A raised tab and a body form a folder with two GPU fills.
+             * The arrow at the right signals another level to open. */
+            unsigned int color = selected == i ? WHITE : BLUE;
+            framebuffer_fill_rect(13, y + 5, 7, 2, color);
+            framebuffer_fill_rect(13, y + 7, 15, 8, color);
+            framebuffer_text(460, y + 6, ">", color);
+        } else {
+            /* Skip the folder rows when numbering songs. For example,
+             * after two folders, row index 2 is song 1 in the queue. */
+            snprintf(line, sizeof(line), "%02d", i - listing->directories + 1);
+            framebuffer_text(12, y + 6, line, selected == i ? WHITE : MUTED);
+        }
+        /* Leave a gap before the arrow. Only the label is shortened. */
+        snprintf(line, sizeof(line), "%.58s", entry->name);
+        framebuffer_text(40, y + 6, line, selected == i ? WHITE : INK);
     }
 
     /* The playback states are numbered from zero. Use that number to pick
@@ -274,5 +311,21 @@ void file_browser_screen_render(void) {
         snprintf(line, sizeof(line), "%02u:%02u", elapsed / 60, elapsed % 60);
         framebuffer_text(416, 226, line, BLUE);
     }
-    framebuffer_text(12, 250, "X Open/play   <> Skip   Square Pause   Triangle Stop   O Back", MUTED);
+    /* The six groups share one center line at y = 255. The D-pad pair
+     * and the wider SELECT key need more room than the round buttons.
+     * Keep the first icon here different from Now Playing, where Cross
+     * controls the current song instead of opening a row. */
+    framebuffer_icon(ICON_CROSS, 21, 255);
+    framebuffer_icon(ICON_CIRCLE, 92, 255);
+    framebuffer_icon(ICON_SQUARE, 152, 255);
+    framebuffer_icon(ICON_TRIANGLE, 233, 255);
+    framebuffer_icon(ICON_LEFT, 306, 255);
+    framebuffer_icon(ICON_RIGHT, 326, 255);
+    framebuffer_icon(ICON_SELECT, 422, 255);
+    framebuffer_text(36, 251, "Open", MUTED);
+    framebuffer_text(107, 251, "Up", MUTED);
+    framebuffer_text(167, 251, status == PLAYBACK_PAUSED ? "Resume" : "Pause", MUTED);
+    framebuffer_text(248, 251, "Stop", MUTED);
+    framebuffer_text(341, 251, "Skip", MUTED);
+    framebuffer_text(442, 251, "Exit", MUTED);
 }

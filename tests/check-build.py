@@ -31,12 +31,22 @@ with tempfile.TemporaryDirectory() as folder:
         if path.is_file():
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, root / path)
-    assert "Transforming PNG" not in make("clean")
-    assert "Transforming PNG" in make()
+    make("clean")
+    assert not (root / "release/themes").exists()
+    make()
     tmp, release = root / "tmp", root / "release"
     assert (release / "EBOOT.PBP").is_file() and (tmp / "psplayer.elf").is_file()
     assets = files(release / "themes")
-    assert len(assets) >= 2 and assets == files(tmp / "themes")
+    sheet = Path("classic/icons.rgba8888")
+    assert set(assets) == {sheet} and assets == files(tmp / "themes")
+    assert len(assets[sheet]) == 2 * 32 * 256 * 4
+    # The first icon in each margin must match its own source. Catch
+    # swapped sheets, accidental padding and changes in channel order.
+    for page, name in enumerate(("cross", "play")):
+        icon = root / f"src/themes/classic/icons/{name}.png"
+        pixels = subprocess.check_output(["magick", icon, "-depth", "8", "rgba:-"])
+        start = page * 32 * 256 * 4
+        assert any(pixels) and assets[sheet][start:start + len(pixels)] == pixels
     assert (tmp / "store/settings.ini").read_bytes() == (release / "store/settings.ini").read_bytes()
     assert not list((root / "src").rglob("*.rgb565"))
     print("PASS fresh build and matching runtime assets", flush=True)
@@ -50,8 +60,9 @@ with tempfile.TemporaryDirectory() as folder:
     assert str(root / "src/main.c") in gdb, gdb
     print("PASS GDB resolved main and opened this checkout's source", flush=True)
     make("usb-input")
+    previous = (tmp / "themes" / sheet).stat().st_mtime_ns
     unchanged = make("all", "usb-input")
-    assert "psp-gcc" not in unchanged and "Transforming PNG" not in unchanged, unchanged
+    assert "psp-gcc" not in unchanged and previous == (tmp / "themes" / sheet).stat().st_mtime_ns, unchanged
     header = root / "src/lib/graphics/framebuffer.h"
     objects = {p:p.stat().st_mtime_ns for p in tmp.rglob("*.o")}
     expected = {p for p in objects if "src/lib/graphics/framebuffer.h" in p.with_suffix(".d").read_text()}
@@ -65,12 +76,18 @@ with tempfile.TemporaryDirectory() as folder:
         (output / "themes/local").mkdir()
         (output / "themes/local/cover.bin").write_bytes(b"local")
     (root / "src/store/settings.ini").touch()
-    (root / "src/themes/default/images/backgrounds/home_menu_background.png").unlink()
-    (release / "themes/default/images/backgrounds/home_menu_background_512x256.rgba4444").write_bytes(b"edited")
+    # Replace one source in this disposable tree. A custom runtime edit
+    # in release must survive while the PSPLink copy receives the new art.
+    icon = root / "src/themes/classic/icons/play.png"
+    subprocess.run(["magick", "-size", "32x20", "xc:red", icon.with_suffix(".bmp")], check=True)
+    icon.unlink()
+    (release / "themes" / sheet).write_bytes(b"edited")
     make("clean", "all")
     for output in (tmp, release):
         assert (output / "store/settings.ini").read_text() == "custom"
         assert (output / "themes/local/cover.bin").read_bytes() == b"local"
-    assert len(files(tmp / "themes")) == len(assets)
-    assert (release / "themes/default/images/backgrounds/home_menu_background_512x256.rgba4444").read_bytes() == b"edited"
-    print("PASS clean rebuild kept edits and removed only stale generated textures")
+    updated = (tmp / "themes" / sheet).read_bytes()
+    assert updated[:32768] == assets[sheet][:32768]
+    assert updated[32768:32768 + 32 * 20 * 4] == bytes([255, 0, 0, 255]) * 640
+    assert (release / "themes" / sheet).read_bytes() == b"edited"
+    print("PASS clean rebuild packed a BMP replacement and preserved local edits")

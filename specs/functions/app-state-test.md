@@ -16,7 +16,7 @@ This standalone C test covers queue decisions. PPSSPP covers actual MP3
 output, artwork decoding and drawing. There are no changes to the Python
 tooling test count.
 
-### [`mp3_play`](../../tests/check-app-state.c#L44)
+### [`mp3_play`](../../tests/check-app-state.c#L48)
 
 The queue constructs a path inside a function, so its local array will
 disappear when it returns. Save the letters in requested to let the test
@@ -38,7 +38,7 @@ void mp3_play(const char *path) {
 
 </details>
 
-### [`mp3_state`](../../tests/check-app-state.c#L62)
+### [`mp3_state`](../../tests/check-app-state.c#L66)
 
 The real queue asks for this answer before skipping. The test can set
 playback to Idle and then Finished to check both paths without waiting for a
@@ -56,7 +56,7 @@ PlaybackState mp3_state(void) {
 
 </details>
 
-### [`track_info_defaults`](../../tests/check-app-state.c#L80)
+### [`track_info_defaults`](../../tests/check-app-state.c#L84)
 
 If the folder is Piano then the last slash of Piano/01.mp3 must be exactly
 five bytes from the start. Check the distance and the actual letters, then
@@ -80,7 +80,7 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path) 
 
 </details>
 
-### [`file_worker_track`](../../tests/check-app-state.c#L99)
+### [`file_worker_track`](../../tests/check-app-state.c#L104)
 
 Play and the file reader should use the same path. Count their requests
 separately. A new song needs both, whereas a replay can start the sound
@@ -90,21 +90,31 @@ again without reading the same picture twice.
 <summary>Read the full function</summary>
 
 ```c
-void file_worker_track(const char *path) {
+int file_worker_track(const char *path) {
     /* Replay should bypass this function, while every skip must call it. */
     assert(!strcmp(path, requested));
     ++loads;
+    /* A rejection still counts as an attempt to look up this song. */
+    return accept_request;
 }
 ```
 
 </details>
 
-### [`main`](../../tests/check-app-state.c#L119)
+### [`main`](../../tests/check-app-state.c#L131)
 
 Begin with the one-song demo. Then build a folder with two directories and
 two MP3s. The first MP3 is row 2, but the listener should see song 1 of 2.
 Erase the other list on purpose. If the queue kept the wrong address, Replay
 would now lose its filename.
+
+The first track is called “Opening” but its filename is `first.mp3`.
+The test deliberately holds back the next reply. When the audio request
+changes to `last.mp3`, check that “Opening”, the artist, album, duration
+and cover are still together. Waiting until the new tags arrived would
+miss a one-frame flash. Repeat with Left and with another list of the
+same folder. Then reject a request to check that the filename appears
+when there is no reply coming. A folder change must clear the old cover.
 
 Finally fill all 128 rows and use the longest allowed path. This checks both
 ends of the list and whether the final zero byte of a C string still fits.
@@ -114,9 +124,9 @@ ends of the list and whether the final zero byte of a C string still fits.
 
 ```c
 int main(void) {
-    /* No startup result means Home with nothing to replay. A successful
+    /* No startup result means Browse with nothing to replay. A successful
      * demo probe supplies labels without launching audio or another read. */
-    assert(app_state.active_screen == HOME && !app_state.queue.count);
+    assert(app_state.active_screen == FILE_BROWSER && !app_state.queue.count);
     folder_queue_play();
     assert(starts == 0);
     TrackInfo demo = {.title = "Piano"};
@@ -139,6 +149,14 @@ int main(void) {
     assert(folder_queue_start(album, 2));
     assert(app_state.queue.position == 1 && app_state.queue.count == 2);
     assert(!strcmp(app_state.track.title, "first.mp3") && loads == 1);
+    /* The tags deliberately differ from the file and folder names.
+     * If a skip puts those names on the screen, we can tell at once.
+     * The picture only needs an address since we never draw it. */
+    static const TextureRegion artwork = {0};
+    app_state.track = (TrackInfo){
+        .title = "Opening", .artist = "Singer", .album = "Live",
+        .duration = 121, .cover = &artwork
+    };
 
     /* Ask for the space the next scan would use and fill it with zeroes.
      * Only a queue that remembers the original list can still find
@@ -153,11 +171,43 @@ int main(void) {
     folder_queue_play();
     assert(!strcmp(requested, "ms0:/MUSIC/album/first.mp3"));
     assert(starts == 3 && loads == 1);
+    /* Replay keeps the cover. At the end, the queue and audio should
+     * advance immediately, but a frame drawn before the file reply
+     * should still have one complete set of labels. */
+    assert(app_state.track.cover == &artwork);
     playback = PLAYBACK_FINISHED;
     assert(folder_queue_skip(1));
     assert(app_state.active_screen == FILE_BROWSER && app_state.queue.position == 2);
-    assert(!strcmp(app_state.track.title, "last.mp3") && loads == 2);
+    assert(!strcmp(requested, "ms0:/MUSIC/album/last.mp3") && loads == 2);
+    assert(!strcmp(app_state.track.title, "Opening"));
+    assert(!strcmp(app_state.track.artist, "Singer"));
+    assert(!strcmp(app_state.track.album, "Live"));
+    assert(app_state.track.duration == 121 && app_state.track.cover == &artwork);
     assert(!folder_queue_skip(1) && !folder_queue_skip(0));
+
+    /* Press Left, then select a song after reopening the same folder.
+     * The second list has a different address but the same folder path. */
+    assert(folder_queue_skip(-1) && app_state.track.cover == &artwork);
+    assert(!strcmp(app_state.track.artist, "Singer") && loads == 3);
+    *other = *album;
+    assert(folder_queue_start(other, 3) && app_state.track.cover == &artwork);
+    assert(!strcmp(app_state.track.title, "Opening") && loads == 4);
+    /* Reject a skip request for metadata. The sound request still goes
+     * through, so the old title must give way to the new filename. */
+    accept_request = 0;
+    assert(folder_queue_skip(-1) && !strcmp(app_state.track.title, "first.mp3"));
+    assert(!app_state.track.artist[0] && !app_state.track.duration);
+    accept_request = 1;
+    /* Simulate the next successful read so the folder change below
+     * has a real title and picture to clear. */
+    app_state.track = (TrackInfo){.title = "Opening", .artist = "Singer",
+                                  .duration = 121, .cover = &artwork};
+    /* The first list is free for a different album now. Clear it so
+     * neither its directory count nor any old filename survives. */
+    album = other;
+    other = folder_queue_scan_target();
+    assert(other != album);
+    memset(other, 0, sizeof(*other));
 
     /* Make the directory name as long as possible, leaving one zero at
      * the end. The first filename below also uses all its available
@@ -172,6 +222,14 @@ int main(void) {
     }
     memset(other->entries[0].name, 'n', TRACK_NAME_SIZE - 1);
     assert(folder_queue_start(other, 0));
+    /* The worker may overwrite the one texture for this new folder.
+     * No frame may still ask the graphics chip to draw from it. */
+    assert(!app_state.track.cover);
+    assert(!app_state.track.artist[0] && !app_state.track.duration);
+    /* The 255-letter filename is longer than the 95 letters the title
+     * can hold. Compare only the part that fits before its final zero. */
+    assert(!strncmp(app_state.track.title, other->entries[0].name,
+                    sizeof(app_state.track.title) - 1));
     assert(folder_queue_scan_target() == album);
     assert(strlen(requested) == MP3_PATH_SIZE - 1);
     /* Row zero is already playing. Move right once for each remaining

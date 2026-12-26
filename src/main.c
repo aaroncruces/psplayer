@@ -29,11 +29,9 @@
 #include "lib/graphics/framebuffer.h"
 #include "lib/init_subsystems/psp_callbacks.h"
 #include "screens/file_browser_screen.h"
-#include "screens/home_screen.h"
 #include "screens/now_playing.h"
 #include "state/app_state.h"
 #include "state/settings.h"
-#include "state/theme.h"
 
 /* The PSP development kit turns this line into a label inside the
  * executable. PSPLink uses "psplayer" to find our running program. The
@@ -43,9 +41,9 @@ PSP_MODULE_INFO("psplayer", 0, 1, 0);
 /**
  * @brief Give one turn of input to the screen that was open when it arrived.
  *
- * Suppose Cross opens Files. We finish this turn on the Home path, so that
- * same Confirm cannot also choose a row in Files. controls_read() remembers
- * held buttons across turns. Only another press can select the song.
+ * Suppose a shoulder press opens Now Playing. Finish handling Browse
+ * before that same press can send us back. The input reader remembers
+ * held buttons across turns, so switching again takes a new press.
  *
  * A return of one lets main keep running. A separate request through redraw
  * asks for a new picture. A song can pause without changing screens, so main
@@ -81,7 +79,7 @@ static int update_current_screen(int *redraw, int preparing) {
 		return 1;
 	}
 
-	/* Home and Files have no device indicators. With no action there is
+	/* Browse has no device indicators. With no action there is
 	 * nothing left to check here. Main still checks for playback changes. */
 	if (!actions) return 1;
 	/* A shoulder request reaches us only when a song is selected. End
@@ -106,17 +104,9 @@ static int update_current_screen(int *redraw, int preparing) {
 		if (folder_queue_skip(direction)) *redraw = 1;
 	}
 
-	/* Files alone owns the highlight. Let it apply movement before Confirm. */
-	if (app_state.active_screen == FILE_BROWSER) {
-		/* Only a visible change, such as a different row, needs a frame. */
-		if (file_browser_screen_update(actions)) *redraw = 1;
-	} else if (actions & ACTION_CONFIRM) {
-		/* Confirm on Home opens the list. File selection waits for a new
-		 * action after the browser has received its rows. */
-		file_browser_open();
-		app_state.active_screen = FILE_BROWSER;
-		*redraw = 1;
-	}
+	/* Now Playing returned above. Only a visible change in Browse, such
+	 * as moving to another row, needs a frame here. */
+	if (file_browser_screen_update(actions)) *redraw = 1;
 	/* Navigation and playback both leave the app running. */
 	return 1;
 }
@@ -124,30 +114,17 @@ static int update_current_screen(int *redraw, int preparing) {
 /**
  * @brief Draw the screen that main chose for this frame.
  *
- * Suppose Cross just changed active_screen from HOME to FILE_BROWSER. The
- * switch now calls only the file browser. Its drawing goes into a second
- * image in memory while the LCD keeps showing Home. Main shows the new image
- * after the whole screen is ready.
+ * Browse already has a list or a notice when main calls us. Now Playing
+ * uses the selected track instead. Draw just one of them into the hidden
+ * buffer so the next swap reveals a complete screen.
  */
 static void render_current_screen(void) {
-	/* C starts at the matching case and keeps running down the page until
-	 * break. Without the break after HOME we would also draw Files on top of
-	 * it. The default gives us a usable screen even if the saved number is
-	 * wrong. */
-	switch (app_state.active_screen) {
-		case HOME:
-			home_screen_render();
-			break;
-		case FILE_BROWSER:
-			file_browser_screen_render();
-			break;
-		case AUDIO_PLAYER:
-			now_playing_render();
-			break;
-		default:
-			/* Draw HOME as a visual fallback if state somehow becomes invalid. */
-			home_screen_render();
-			break;
+	/* Use the same screen choice that handled the buttons this turn. */
+	if (app_state.active_screen == AUDIO_PLAYER) {
+		now_playing_render();
+	} else {
+		/* The first normal frame is the music list itself. */
+		file_browser_screen_render();
 	}
 }
 
@@ -167,7 +144,7 @@ static void render_current_screen(void) {
  * @return Zero if sceKernelExitGame returns after shutdown.
  */
 int main(void) {
-	/* is_running starts at 1. START changes it to 0. The PSP can also ask us
+	/* is_running starts at 1. SELECT changes it to 0. The PSP can also ask us
 	 * to quit through a separate function, called a callback. */
 	int is_running = 1;
 
@@ -179,19 +156,22 @@ int main(void) {
 	sceCtrlSetSamplingCycle(0);
 	sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
 
-	/* Prepare the screen, choose a theme name, then load its pictures.
-	 * A missing settings file still leaves us with the default name. */
+	/* Prepare the display and preserve the user's settings. Browse needs
+	 * only the shared font and colored rectangles to draw its first frame. */
 	framebuffer_init();
 	initSettingsState();
-	initThemeState();
 
 	/* If the background file thread starts, give it one job before choosing
 	 * a screen. Look for the optional demo. Keep preparing at 1 until that
 	 * thread has an answer. */
 	int preparing = file_worker_start();
-	/* A missing worker cannot send a reply. Skip the request in that case
-	 * so the loop can reach Home. */
-	if (preparing) file_worker_track("demo/track.mp3");
+	/* Only a queued probe can give us a reply. Skip the wait if the
+	 * worker could not start or could not save the path. */
+	if (preparing) preparing = file_worker_track("demo/track.mp3");
+	/* Browse reports a failed scan if the reader itself is unavailable. */
+	if (!preparing) {
+		file_browser_open();
+	}
 	/* Start at 1 so the first screen appears even if nobody touches a
 	 * button. Later a new press and a change of song time can both set this
 	 * to 1 in the same turn. We still draw only once. */
@@ -201,37 +181,40 @@ int main(void) {
 	 * not requested exit. The ! turns an exit request into a false
 	 * condition. */
 	while (is_running && !psp_exit_requested()) {
-		/* During startup use the first file reply to choose Home or Now
+		/* During startup use the first file reply to choose Browse or Now
 		 * Playing. file_worker_poll() checks once and returns immediately, so a
-		 * slow file cannot stop us reading START. */
+		 * slow file cannot stop us reading SELECT. */
 		if (preparing) {
 			const FileResult *demo = file_worker_poll();
 			/* NULL means that the worker has no answer yet. Leave
 			 * preparing set so the next frame tries again. */
 			if (demo) {
-				/* demo is an address. The expression demo->opened reads the
-				 * opened field at that address. A reply saying the song was
-				 * missing is still an answer. Keep Home in that case, then
-				 * clear preparing for either outcome. */
+				/* A demo starts paused on Ready. Copy its details now,
+				 * before the next worker reply reuses this storage. */
 				if (demo->opened) {
 					folder_queue_prepare_demo(&demo->track);
 					app_state.active_screen = AUDIO_PLAYER;
+				} else {
+					/* Normal launch. Ask for the music root immediately.
+					 * The drawing check below waits for rows or an error
+					 * so no intermediate screen or extra press is needed. */
+					file_browser_open();
 				}
 				preparing = 0;
 			}
 		}
 		/* The & here means "address of". The button handler can set our redraw
-		 * variable directly. Its separate return value tells us whether START
+		 * variable directly. Its separate return value tells us whether SELECT
 		 * was pressed. */
 		is_running = update_current_screen(&redraw, preparing);
-		/* START also works while we check for the demo. Break goes to
+		/* SELECT also works while we check for the demo. Break goes to
 		 * the cleanup calls after the loop, skipping the rest of this turn. */
 		if (!is_running) break;
 		/* While the first file is still being checked, wait for the next
 		 * display refresh. continue goes straight back to the while condition.
-		 * We can check START again without trying to draw a screen too early. */
+		 * We can check SELECT again without trying to draw a screen too early. */
 		if (preparing) {
-			/* Keep START responsive while waiting for startup file I/O. */
+			/* Keep SELECT responsive while waiting for startup file I/O. */
 			sceDisplayWaitVblankStart();
 			continue;
 		}
@@ -272,11 +255,10 @@ int main(void) {
 
 		/* Zero keeps invisible timer ticks from triggering a redraw. */
 		unsigned int elapsed = 0;
-		/* Home never displays a timer. Files hides it while idle or in
-		 * error. Now Playing also shows progress when paused or finished. */
+		/* Browse hides the clock while idle or in error. Now Playing
+		 * also shows progress when paused or finished. */
 		if (app_state.active_screen == AUDIO_PLAYER ||
-		    (app_state.active_screen == FILE_BROWSER &&
-		     status != PLAYBACK_IDLE && status != PLAYBACK_ERROR)) {
+		    (status != PLAYBACK_IDLE && status != PLAYBACK_ERROR)) {
 			elapsed = mp3_seconds();
 		}
 		/* Use one reading for the whole screen. If the sound thread counts
@@ -312,9 +294,8 @@ int main(void) {
 	 * memory before exiting. */
 	mp3_shutdown();
 	file_worker_shutdown();
-	/* End GPU use before freeing the textures it sampled. */
+	/* Finish the last drawing commands before returning to the system. */
 	framebuffer_shutdown();
-	freeThemeState();
 	sceKernelExitGame();
 	/* Normal completion if the system exit call returns to us. */
 	return 0;

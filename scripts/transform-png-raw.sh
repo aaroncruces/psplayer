@@ -6,8 +6,8 @@
 #   ./scripts/transform-png-raw.sh --format rgba8888 src/themes/default/images/backgrounds/home.png
 #   ./scripts/transform-png-raw.sh -f 565 src/themes/default/images/backgrounds/home.png
 #
-# Used by:
-#   scripts/runtime_assets.py pads images before calling this converter.
+# Use manually for individual legacy images.
+#   The Classic build packs icon sheets directly in scripts/runtime_assets.py.
 #
 # Environment:
 #   Requires ImageMagick's `magick` command and python3.

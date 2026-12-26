@@ -7,10 +7,12 @@ earlier work.
 
 ## Active work on the existing player
 
-Follow the [MVP alignment tracker](specs/004-mvp-alignment.md) for the
-ordered implementation steps, acceptance checks and open hardware tests.
-Choosing an architecture below records a decision. Implementation status
-lives in the tracker.
+Follow the [roadmap](specs/roadmap.md) for playable features. Keep the
+[MVP alignment tracker](specs/004-mvp-alignment.md) for earlier evidence
+and deferred hardware checks.
+
+- [ ] **Next session** — Define the [theme format](specs/theme-design.md) with the user. Keep the approved Classic appearance as the example.
+- [ ] Revisit the broader code review, resource validation and optimization in a later iteration.
 
 ## First release
 
@@ -74,6 +76,7 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 ### Files and Library
 
+- [ ] [Browse](specs/002-folder-playback.md#browse-tab) is implemented with folder icons, song numbers, position, a Now Playing shortcut and `PSP/MUSIC/` support. Await the user's hands-on review on their PSP.
 - [x] Specify the [v1 binary layout](specs/library-format.md) and test the desktop JSON inspector with sample indexes.
 - [ ] Implement the PSP scanner and paged reader for `cache/library.dat`. Verify that later launches reuse it without rescanning.
 - [ ] Export an index written on the PSP with `scripts/inspect-library.py`. Check all three playback orders and artwork references.
@@ -101,14 +104,14 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Implement [Normal folder playback](specs/002-folder-playback.md). Follow the displayed order and stop after the last song.
 - [ ] Apply the same playback order to Library lists.
 - [x] Verify that browsing another folder leaves playback order intact and selecting a new song replaces it.
-- [ ] Save the last song and position. Restore them paused on the next launch.
+- [ ] Restore the last screen, playing album, selected song and paused position on launch. Keep the Browse cursor independent. Without a valid selection open Browse directly.
 
 ### Album artwork
 
 - [x] Choose [folder artwork before embedded front covers](specs/first-release.md#album-artwork).
-- [x] Load `cover.jpg` then `cover.png` on selection, reuse the folder thumbnail and [check fallback during MP3 playback in PPSSPP](specs/003-playback-tests.md#folder-artwork).
+- [x] Load `cover.jpg`, `cover.jpeg` then `cover.png` on selection, reuse the folder thumbnail and [check fallback during MP3 playback in PPSSPP](specs/003-playback-tests.md#folder-artwork).
 - [x] [Measure the decoders](specs/004-mvp-alignment.md#step-6-evidence) and sample rows into a reusable texture with cancellation between rows.
-- [ ] Build the [texture cache](specs/architecture.md#album-artwork-cache) during discovery. Share folder covers across tracks.
+- [ ] Build the [texture cache](specs/architecture.md#album-artwork-cache) during discovery. Share folder covers across tracks. Keep every generated file inside the application folder and leave source folders untouched.
 - [ ] Enforce a build-time disk limit (initially 64 MiB). Test a full cache with a reduced limit and least-recently-used eviction.
 - [ ] Test a folder with different embedded pictures. Confirm one folder texture and zero embedded picture extractions. Remove the folder cover and refresh to verify per-track fallback.
 - [ ] Verify zero source image decodes on repeat playback, relaunch, and an unchanged library refresh with valid cache entries.
@@ -127,19 +130,24 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [ ] Open Now Playing at launch. Before the first song, show the logo and a prompt to browse music.
 - [ ] Show cover art on the left, track details and controls on the right, and progress and times below.
 - [ ] Handle missing artwork, metadata, or a previously played file without blocking playback of other songs.
+- [x] Read UTF-16 ID3v2.3 and v2.4 text, prefer TPE1 over TPE2, and skip embedded pictures to reach later text. The user confirmed metadata on the PSP.
+- [ ] Investigate [Japanese song titles](specs/theme-design.md#japanese-song-titles) in Now Playing and Browse. Check the user's YOASOBI songs on their PSP.
+- [x] Confirm [large folder JPEGs](specs/006-artwork.md#large-folder-jpegs) and a steady cover between songs on the user's PSP with the Eve collection.
+- [x] Keep labels and artwork together while skipping within an album. The user confirmed the [transition on their PSP](specs/003-playback-tests.md#keeping-a-cover-steady-between-songs).
 
 ### Themes and rendering
 
 - [x] Draw the existing UI with libGU and verify [shared regions and coordinates](specs/theme-design.md#texture-pages-and-coordinates) in PPSSPP.
-- [ ] Compare CPU time and memory for the same Home screen on the same physical PSP.
+- [ ] Compare CPU time and memory for the same Browse screen on the same physical PSP.
 - [x] [Present once per visible update](specs/004-mvp-alignment.md#step-2-evidence) and verify idle frame counts.
-- [ ] Define the logical sizes of PSP button and playback icons and their screen anchors before packing those assets.
+- [x] Define [32 × 20 icon cells and screen anchors](specs/theme-design.md#texture-pages-and-coordinates) for Classic.
+- [x] Pack 21 PNG or BMP sources into two sheets. [Load them into the framebuffer margins](specs/functions/framebuffer.md#load_icons) once and verify both sheets and unused rows in PPSSPP.
+- [x] Review the Classic icons on the user's PSP-3000. The user approved the appearance and chose to keep it.
 - [ ] Draw text, icons, album art, controls, and overlays on the GPU using reusable textures and geometry.
 - [x] Skip unchanged frames and verify that playback and input remain responsive.
-- [ ] Create the iPod Classic-inspired default theme and document how to override individual elements. Review [Home without a demo](specs/theme-design.md#current-visual-baseline), Files and Now Playing together.
-- [ ] Build the [desktop theme converter](specs/theme-design.md) for PNG and BMP sources.
-- [ ] Pack compatible UI elements into shared texture atlases and test drawing each region. Measure GPU memory separately from the artwork disk cache.
-- [ ] Load prepared textures at startup with fallbacks for missing or invalid assets.
+- [ ] Create the iPod Classic-inspired default theme and document how to override individual elements. Review [Browse and Now Playing](specs/theme-design.md#current-visual-baseline) together.
+- [ ] Extend the [Classic icon packer](specs/functions/asset-tools.md#prepare) to additional theme folders and other UI elements.
+- [ ] Support per-element theme overrides and fallback to Classic for invalid or missing custom images.
 - [ ] Save the theme selected in Settings and apply it after restart.
 - [ ] Verify that drawing and switching tabs require no theme file reads.
 
@@ -158,6 +166,10 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 ### Files and Library
 
 - [ ] Load the saved index immediately and update changed entries in the background.
+
+### International text support
+
+- [ ] Extend the [Japanese text proposal](specs/theme-design.md#japanese-song-titles) to other writing systems. Load font sets or glyph tiles on demand in the background and reuse a fixed-size texture atlas. Test mixed-language titles and filenames within the PSP-1000 memory budget, with no font file reads during drawing.
 
 ### Hardware
 

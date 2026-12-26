@@ -4,7 +4,7 @@
  * @brief Let the PSP ask the player to close while music is playing.
  *
  * The PSP can request exit through its own system menu, independently of the
- * player's START button. A callback is a function we give to the system so
+ * player's SELECT button. A callback is a function we give to the system so
  * it can call us later. Here the PSP calls exit_callback() and that function
  * sets one number to 1.
  *

@@ -2,6 +2,11 @@
 
 ## Scope and review rule
 
+**Paused after the Home texture change.** The outstanding measurements
+and broader review remain open. The [roadmap](roadmap.md) now prioritizes
+player features, beginning with [Browse](002-folder-playback.md#browse-tab).
+The scope below describes the alignment work only.
+
 Keep the behavior of revision `8ae3a3d`. Use its screenshots, audio and
 controls as regression checks. Choose implementations from the
 [architecture](architecture.md), [conventions](conventions.md) and
@@ -484,7 +489,7 @@ column 157 and hides the last three letters and part of the H. Only
 the 10 × 76 left stroke and 33 × 10 more pixels of its crossbar survived.
 Removing that drawing changed exactly those 1,090 pixels from black to
 white on the first Home frame, while listening and after returning from
-Files. [Home](playback-review.md#home_screen_render) still uses the shared
+Files. The retired Home renderer used the shared
 font atlas for the menu. None of the atlas storage was removed.
 
 [Main](003-now-playing.md#main) now asks for button readings only.
@@ -676,6 +681,8 @@ the 328,456 bytes of zero-initialized storage in the ordinary build.
 
 ### Home texture memory
 
+Historical measurement. The player now opens [Browse](002-folder-playback.md#browse-tab) directly and no longer loads these pictures.
+
 **Result on the PSP-3000.** The same default Home picture needs 464 KiB
 of texture storage in main RAM, down from 768 KiB. The saving is 304 KiB
 (39.6%). The two display buffers in VRAM, cover and font atlas are unchanged.
@@ -684,10 +691,10 @@ The normal debug ELF grew by 1,160 bytes of code and read-only data and
 
 1. Keep the installed files and the 512-pixel distance between row starts.
    At two bytes per pixel, leaving one unused row on disk saves 1 KiB.
-2. [Load](functions/theme.md#themeloadtexture) 256 + 16 background rows
+2. Load 256 + 16 background rows
    and 128 + 64 panel rows. The background saves 240 rows. The panel saves
    another 64. The loader checks that even the unused tail exists.
-3. [Draw](playback-review.md#draw_home_image) the two parts of each
+3. Draw the two parts of each
    picture in order. This costs two extra texture draws for a full default
    Home repaint. The lower panel uses 62 of its 64 rows. Both pages share
    a single allocation per image. There is no file access or image copying
@@ -718,7 +725,7 @@ Battery life and CPU-only time remain unmeasured here.
 **Regression evidence.** All seven before and after PPSSPP pairs matched
 pixel for pixel. We used the default theme, Temporal, no theme, just the
 default background, each default file shortened by one byte in separate
-runs and a [generated pattern](003-playback-tests.md#home-texture-boundaries).
+runs and a generated pattern.
 A short panel looked like the background alone. A short background gave
 the white fallback. Both installed themes also matched their original
 PPSSPP captures on the PSP-3000 at launch and after entering Files and

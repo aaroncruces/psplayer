@@ -6,9 +6,10 @@
  * it and you get another copy of those letters. The cover field holds only
  * an address. Two copies of TrackInfo still point at the same picture.
  *
- * Start with track_info_defaults() when a new song is chosen. The file
- * thread can then call track_info_load() on a separate record. Main accepts
- * that record only if the listener is still on that song.
+ * On entering another album, use track_info_defaults() to retire the old
+ * picture. Within one album leave the visible record alone while the file
+ * thread calls track_info_load() on a separate record. Main accepts that
+ * record only if the listener is still on that song.
  */
 #pragma once
 
@@ -17,19 +18,19 @@
 /** Text fields have room for 95 bytes plus a terminating zero. */
 typedef struct track_info {
     char title[96];              /**< TIT2, falling back to the filename. */
-    char artist[96];             /**< TPE1, empty when unavailable. */
+    char artist[96];             /**< Track artist, then TPE2, otherwise empty. */
     char album[96];              /**< TALB, falling back to the folder name. */
     unsigned int duration;       /**< Whole seconds from TLEN, zero if unknown. */
-    const TextureRegion *cover;  /**< Address of the cover rectangle. NULL means show the placeholder. */
+    const TextureRegion *cover;  /**< Borrowed folder picture. NULL while waiting or if no image loaded. */
 } TrackInfo;
 
 /**
  * @brief Show a useful name immediately, even before opening the MP3.
  *
- * Call when changing songs, after the graphics chip has finished using the
+ * Call when changing folders, after the graphics chip has finished using the
  * old picture. The new record has a filename, a folder name, an empty
- * artist, zero duration and no cover. Those are safe to display while
- * waiting.
+ * artist, zero duration and no cover. The file thread also starts every
+ * private reply this way so a missing tag cannot inherit an old value.
  *
  * @param[out] info Track record to fill, either on screen or in the file thread.
  * @param folder Directory containing the track.
@@ -40,6 +41,8 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path);
 /**
  * @brief Read the song's details and try to find a picture beside it.
  *
+ * The reader accepts ID3v2.3 and v2.4 text, including UTF-16. The current
+ * font shows a question mark for letters outside printable ASCII.
  * Run on the file thread. Keep the folder, path and cancellation flag alive
  * until the call returns. Check the return value to see whether the song
  * opened and info->cover to see whether a picture loaded. Discard cancelled
@@ -47,7 +50,7 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path);
  *
  * @param[out] info Record the file thread fills before telling main it is
  *        ready.
- * @param folder Nonempty directory searched for cover.jpg then cover.png.
+ * @param folder Directory searched for cover.jpg, cover.jpeg and cover.png.
  * @param path MP3 path, including the directory.
  * @param cancelled Address of the number main sets to 1 when it no longer
  *        needs this song.

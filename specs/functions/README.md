@@ -9,7 +9,7 @@ Expand **Read the full function** to see the code alongside it.
    [which actions just arrived](controls.md#controls_read).
    The [button example](../conventions.md#check-an-explanation-by-hand)
    shows why holding Cross cannot press it twice.
-2. On **Home**, Cross opens [Files](../002-folder-playback.md#file_browser_open).
+2. In **Browse**, Cross [opens the highlighted folder](../002-folder-playback.md#file_browser_open).
    On a **song in Files**, Cross [chooses the row](../002-folder-playback.md#file_browser_screen_update)
    and [remembers its folder](../002-folder-playback.md#folder_queue_start).
    Files stays open. Press a shoulder button to see Now Playing.
@@ -29,7 +29,6 @@ Expand **Read the full function** to see the code alongside it.
 | How do MP3 bytes become sound and elapsed seconds? | [One piece of audio](../playback-review.md#output_track) |
 | Why does a small picture need a loop that repeats rows? | [A two-row cover](../006-artwork.md#sample_row) |
 | How does the PSP draw the letter A? | [The shared image of letters](framebuffer.md#prepare_font) |
-| Why does Home draw one picture in two parts? | [Loading the rows](theme.md#themeloadtexture) and [placing them on screen](../playback-review.md#draw_home_image) |
 | How can several files see the same current song? | [The one shared state variable](startup.md#shared-application-state) |
 
 For each C function, **Source** opens the `.c` file where the work happens.
@@ -79,20 +78,20 @@ next iteration.
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`update_current_screen`](../003-now-playing.md#update_current_screen) | [L58](../../src/main.c#L58) | — |
-| [`render_current_screen`](../003-now-playing.md#render_current_screen) | [L132](../../src/main.c#L132) | — |
-| [`main`](../003-now-playing.md#main) | [L169](../../src/main.c#L169) | — |
+| [`update_current_screen`](../003-now-playing.md#update_current_screen) | [L56](../../src/main.c#L56) | — |
+| [`render_current_screen`](../003-now-playing.md#render_current_screen) | [L121](../../src/main.c#L121) | — |
+| [`main`](../003-now-playing.md#main) | [L146](../../src/main.c#L146) | — |
 
 ### `src/audio/folder_queue.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`folder_queue_scan_target`](../002-folder-playback.md#folder_queue_scan_target) | [L46](../../src/audio/folder_queue.c#L46) | [L28](../../src/audio/folder_queue.h#L28) |
-| [`folder_queue_prepare_demo`](../003-now-playing.md#folder_queue_prepare_demo) | [L62](../../src/audio/folder_queue.c#L62) | [L39](../../src/audio/folder_queue.h#L39) |
-| [`play_track`](../002-folder-playback.md#play_track) | [L87](../../src/audio/folder_queue.c#L87) | — |
-| [`folder_queue_play`](../003-now-playing.md#folder_queue_play) | [L116](../../src/audio/folder_queue.c#L116) | [L47](../../src/audio/folder_queue.h#L47) |
-| [`folder_queue_start`](../002-folder-playback.md#folder_queue_start) | [L134](../../src/audio/folder_queue.c#L134) | [L61](../../src/audio/folder_queue.h#L61) |
-| [`folder_queue_skip`](../002-folder-playback.md#folder_queue_skip) | [L171](../../src/audio/folder_queue.c#L171) | [L74](../../src/audio/folder_queue.h#L74) |
+| [`folder_queue_scan_target`](../002-folder-playback.md#folder_queue_scan_target) | [L56](../../src/audio/folder_queue.c#L56) | [L28](../../src/audio/folder_queue.h#L28) |
+| [`folder_queue_prepare_demo`](../003-now-playing.md#folder_queue_prepare_demo) | [L72](../../src/audio/folder_queue.c#L72) | [L39](../../src/audio/folder_queue.h#L39) |
+| [`play_track`](../002-folder-playback.md#play_track) | [L100](../../src/audio/folder_queue.c#L100) | — |
+| [`folder_queue_play`](../003-now-playing.md#folder_queue_play) | [L134](../../src/audio/folder_queue.c#L134) | [L47](../../src/audio/folder_queue.h#L47) |
+| [`folder_queue_start`](../002-folder-playback.md#folder_queue_start) | [L152](../../src/audio/folder_queue.c#L152) | [L62](../../src/audio/folder_queue.h#L62) |
+| [`folder_queue_skip`](../002-folder-playback.md#folder_queue_skip) | [L195](../../src/audio/folder_queue.c#L195) | [L77](../../src/audio/folder_queue.h#L77) |
 
 ### `src/audio/mp3_player.c`
 
@@ -116,14 +115,15 @@ next iteration.
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`cover_load`](../006-artwork.md#cover_load) | [L463](../../src/audio/cover.c#L463) | [L42](../../src/audio/cover.h#L42) |
-| [`prepare_crop`](../006-artwork.md#prepare_crop) | [L86](../../src/audio/cover.c#L86) | — |
-| [`sample_row`](../006-artwork.md#sample_row) | [L159](../../src/audio/cover.c#L159) | — |
-| [`cover_pixel`](../006-artwork.md#cover_pixel) | [L119](../../src/audio/cover.c#L119) | — |
-| [`decode_jpeg`](../006-artwork.md#decode_jpeg) | [L268](../../src/audio/cover.c#L268) | — |
-| [`jpeg_error`](../006-artwork.md#jpeg_error) | [L207](../../src/audio/cover.c#L207) | — |
-| [`cmyk_to_rgb`](../006-artwork.md#cmyk_to_rgb) | [L233](../../src/audio/cover.c#L233) | — |
-| [`decode_png`](../006-artwork.md#decode_png) | [L358](../../src/audio/cover.c#L358) | — |
+| [`cover_load`](../006-artwork.md#cover_load) | [L519](../../src/audio/cover.c#L519) | [L45](../../src/audio/cover.h#L45) |
+| [`prepare_crop`](../006-artwork.md#prepare_crop) | [L91](../../src/audio/cover.c#L91) | — |
+| [`sample_row`](../006-artwork.md#sample_row) | [L164](../../src/audio/cover.c#L164) | — |
+| [`cover_pixel`](../006-artwork.md#cover_pixel) | [L124](../../src/audio/cover.c#L124) | — |
+| [`decode_jpeg`](../006-artwork.md#decode_jpeg) | [L291](../../src/audio/cover.c#L291) | — |
+| [`jpeg_error`](../006-artwork.md#jpeg_error) | [L212](../../src/audio/cover.c#L212) | — |
+| [`jpeg_progress`](../006-artwork.md#jpeg_progress) | [L231](../../src/audio/cover.c#L231) | — |
+| [`cmyk_to_rgb`](../006-artwork.md#cmyk_to_rgb) | [L256](../../src/audio/cover.c#L256) | — |
+| [`decode_png`](../006-artwork.md#decode_png) | [L414](../../src/audio/cover.c#L414) | — |
 
 ### `src/audio/decoder.c`
 
@@ -146,10 +146,11 @@ next iteration.
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`read_size`](../003-now-playing.md#read_size) | [L32](../../src/audio/track_info.c#L32) | — |
-| [`read_tags`](../003-now-playing.md#read_tags) | [L67](../../src/audio/track_info.c#L67) | — |
-| [`track_info_defaults`](../003-now-playing.md#track_info_defaults) | [L163](../../src/audio/track_info.c#L163) | [L38](../../src/audio/track_info.h#L38) |
-| [`track_info_load`](../003-now-playing.md#track_info_load) | [L193](../../src/audio/track_info.c#L193) | [L56](../../src/audio/track_info.h#L56) |
+| [`read_size`](../003-now-playing.md#read_size) | [L34](../../src/audio/track_info.c#L34) | — |
+| [`decode_label`](../003-now-playing.md#decode_label) | [L65](../../src/audio/track_info.c#L65) | — |
+| [`read_tags`](../003-now-playing.md#read_tags) | [L128](../../src/audio/track_info.c#L128) | — |
+| [`track_info_defaults`](../003-now-playing.md#track_info_defaults) | [L203](../../src/audio/track_info.c#L203) | [L39](../../src/audio/track_info.h#L39) |
+| [`track_info_load`](../003-now-playing.md#track_info_load) | [L233](../../src/audio/track_info.c#L233) | [L59](../../src/audio/track_info.h#L59) |
 
 ### `src/files/file_worker.c`
 
@@ -157,13 +158,13 @@ next iteration.
 | --- | --- | --- |
 | [`compare_entries`](../005-file-worker.md#compare_entries) | [L72](../../src/files/file_worker.c#L72) | — |
 | [`scan_folder`](../005-file-worker.md#scan_folder) | [L101](../../src/files/file_worker.c#L101) | — |
-| [`file_thread`](../005-file-worker.md#file_thread) | [L204](../../src/files/file_worker.c#L204) | — |
-| [`file_worker_start`](../005-file-worker.md#file_worker_start) | [L257](../../src/files/file_worker.c#L257) | [L37](../../src/files/file_worker.h#L37) |
-| [`file_worker_cancel_scan`](../005-file-worker.md#file_worker_cancel_scan) | [L295](../../src/files/file_worker.c#L295) | [L60](../../src/files/file_worker.h#L60) |
-| [`file_worker_scan`](../005-file-worker.md#file_worker_scan) | [L314](../../src/files/file_worker.c#L314) | [L51](../../src/files/file_worker.h#L51) |
-| [`file_worker_track`](../005-file-worker.md#file_worker_track) | [L338](../../src/files/file_worker.c#L338) | [L72](../../src/files/file_worker.h#L72) |
-| [`file_worker_poll`](../005-file-worker.md#file_worker_poll) | [L366](../../src/files/file_worker.c#L366) | [L84](../../src/files/file_worker.h#L84) |
-| [`file_worker_shutdown`](../005-file-worker.md#file_worker_shutdown) | [L424](../../src/files/file_worker.c#L424) | [L94](../../src/files/file_worker.h#L94) |
+| [`file_thread`](../005-file-worker.md#file_thread) | [L213](../../src/files/file_worker.c#L213) | — |
+| [`file_worker_start`](../005-file-worker.md#file_worker_start) | [L266](../../src/files/file_worker.c#L266) | [L37](../../src/files/file_worker.h#L37) |
+| [`file_worker_cancel_scan`](../005-file-worker.md#file_worker_cancel_scan) | [L304](../../src/files/file_worker.c#L304) | [L60](../../src/files/file_worker.h#L60) |
+| [`file_worker_scan`](../005-file-worker.md#file_worker_scan) | [L323](../../src/files/file_worker.c#L323) | [L51](../../src/files/file_worker.h#L51) |
+| [`file_worker_track`](../005-file-worker.md#file_worker_track) | [L348](../../src/files/file_worker.c#L348) | [L74](../../src/files/file_worker.h#L74) |
+| [`file_worker_poll`](../005-file-worker.md#file_worker_poll) | [L380](../../src/files/file_worker.c#L380) | [L86](../../src/files/file_worker.h#L86) |
+| [`file_worker_shutdown`](../005-file-worker.md#file_worker_shutdown) | [L438](../../src/files/file_worker.c#L438) | [L96](../../src/files/file_worker.h#L96) |
 
 ### `src/input/controls.c`
 
@@ -175,20 +176,22 @@ next iteration.
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`prepare_font`](framebuffer.md#prepare_font) | [L82](../../src/lib/graphics/framebuffer.c#L82) | — |
-| [`finish_list`](framebuffer.md#finish_list) | [L119](../../src/lib/graphics/framebuffer.c#L119) | — |
-| [`reserve_draw`](framebuffer.md#reserve_draw) | [L134](../../src/lib/graphics/framebuffer.c#L134) | — |
-| [`framebuffer_rgb`](framebuffer.md#framebuffer_rgb) | [L157](../../src/lib/graphics/framebuffer.c#L157) | [L38](../../src/lib/graphics/framebuffer.h#L38) |
-| [`framebuffer_begin_frame`](framebuffer.md#framebuffer_begin_frame) | [L172](../../src/lib/graphics/framebuffer.c#L172) | [L56](../../src/lib/graphics/framebuffer.h#L56) |
-| [`framebuffer_init`](framebuffer.md#framebuffer_init) | [L191](../../src/lib/graphics/framebuffer.c#L191) | [L47](../../src/lib/graphics/framebuffer.h#L47) |
-| [`framebuffer_swap_buffers`](framebuffer.md#framebuffer_swap_buffers) | [L250](../../src/lib/graphics/framebuffer.c#L250) | [L73](../../src/lib/graphics/framebuffer.h#L73) |
-| [`framebuffer_shutdown`](framebuffer.md#framebuffer_shutdown) | [L267](../../src/lib/graphics/framebuffer.c#L267) | [L64](../../src/lib/graphics/framebuffer.h#L64) |
-| [`framebuffer_clear`](framebuffer.md#framebuffer_clear) | [L282](../../src/lib/graphics/framebuffer.c#L282) | [L83](../../src/lib/graphics/framebuffer.h#L83) |
-| [`framebuffer_fill_rect`](framebuffer.md#framebuffer_fill_rect) | [L304](../../src/lib/graphics/framebuffer.c#L304) | [L98](../../src/lib/graphics/framebuffer.h#L98) |
-| [`bind_page`](framebuffer.md#bind_page) | [L345](../../src/lib/graphics/framebuffer.c#L345) | — |
-| [`write_sprite`](framebuffer.md#write_sprite) | [L398](../../src/lib/graphics/framebuffer.c#L398) | — |
-| [`framebuffer_draw_region`](framebuffer.md#framebuffer_draw_region) | [L423](../../src/lib/graphics/framebuffer.c#L423) | [L113](../../src/lib/graphics/framebuffer.h#L113) |
-| [`framebuffer_text`](framebuffer.md#framebuffer_text) | [L483](../../src/lib/graphics/framebuffer.c#L483) | [L128](../../src/lib/graphics/framebuffer.h#L128) |
+| [`prepare_font`](framebuffer.md#prepare_font) | [L112](../../src/lib/graphics/framebuffer.c#L112) | — |
+| [`finish_list`](framebuffer.md#finish_list) | [L149](../../src/lib/graphics/framebuffer.c#L149) | — |
+| [`load_icons`](framebuffer.md#load_icons) | [L168](../../src/lib/graphics/framebuffer.c#L168) | — |
+| [`reserve_draw`](framebuffer.md#reserve_draw) | [L217](../../src/lib/graphics/framebuffer.c#L217) | — |
+| [`framebuffer_rgb`](framebuffer.md#framebuffer_rgb) | [L240](../../src/lib/graphics/framebuffer.c#L240) | [L62](../../src/lib/graphics/framebuffer.h#L62) |
+| [`framebuffer_begin_frame`](framebuffer.md#framebuffer_begin_frame) | [L255](../../src/lib/graphics/framebuffer.c#L255) | [L80](../../src/lib/graphics/framebuffer.h#L80) |
+| [`framebuffer_init`](framebuffer.md#framebuffer_init) | [L274](../../src/lib/graphics/framebuffer.c#L274) | [L71](../../src/lib/graphics/framebuffer.h#L71) |
+| [`framebuffer_swap_buffers`](framebuffer.md#framebuffer_swap_buffers) | [L336](../../src/lib/graphics/framebuffer.c#L336) | [L97](../../src/lib/graphics/framebuffer.h#L97) |
+| [`framebuffer_shutdown`](framebuffer.md#framebuffer_shutdown) | [L353](../../src/lib/graphics/framebuffer.c#L353) | [L88](../../src/lib/graphics/framebuffer.h#L88) |
+| [`framebuffer_clear`](framebuffer.md#framebuffer_clear) | [L368](../../src/lib/graphics/framebuffer.c#L368) | [L107](../../src/lib/graphics/framebuffer.h#L107) |
+| [`framebuffer_fill_rect`](framebuffer.md#framebuffer_fill_rect) | [L390](../../src/lib/graphics/framebuffer.c#L390) | [L122](../../src/lib/graphics/framebuffer.h#L122) |
+| [`bind_page`](framebuffer.md#bind_page) | [L431](../../src/lib/graphics/framebuffer.c#L431) | — |
+| [`write_sprite`](framebuffer.md#write_sprite) | [L487](../../src/lib/graphics/framebuffer.c#L487) | — |
+| [`framebuffer_draw_region`](framebuffer.md#framebuffer_draw_region) | [L512](../../src/lib/graphics/framebuffer.c#L512) | [L137](../../src/lib/graphics/framebuffer.h#L137) |
+| [`framebuffer_icon`](framebuffer.md#framebuffer_icon) | [L567](../../src/lib/graphics/framebuffer.c#L567) | [L48](../../src/lib/graphics/framebuffer.h#L48) |
+| [`framebuffer_text`](framebuffer.md#framebuffer_text) | [L603](../../src/lib/graphics/framebuffer.c#L603) | [L152](../../src/lib/graphics/framebuffer.h#L152) |
 
 ### `src/lib/init_subsystems/psp_callbacks.c`
 
@@ -214,41 +217,27 @@ next iteration.
 | [`trim`](settings.md#trim) | [L90](../../src/lib/store.c#L90) | — |
 | [`storeReadString`](settings.md#storereadstring) | [L122](../../src/lib/store.c#L122) | [L41](../../src/lib/store.h#L41) |
 
-### `src/lib/theme.c`
-
-| Function review | Source | Header |
-| --- | --- | --- |
-| [`themeLoadTexture`](theme.md#themeloadtexture) | [L37](../../src/lib/theme.c#L37) | [L40](../../src/lib/theme.h#L40) |
-| [`themeFreeTexture`](theme.md#themefreetexture) | [L119](../../src/lib/theme.c#L119) | [L51](../../src/lib/theme.h#L51) |
-
 ### `src/screens/file_browser_screen.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`file_browser_resume`](../002-folder-playback.md#file_browser_resume) | [L54](../../src/screens/file_browser_screen.c#L54) | [L56](../../src/screens/file_browser_screen.h#L56) |
-| [`file_browser_open`](../002-folder-playback.md#file_browser_open) | [L66](../../src/screens/file_browser_screen.c#L66) | [L25](../../src/screens/file_browser_screen.h#L25) |
-| [`file_browser_accept`](../002-folder-playback.md#file_browser_accept) | [L86](../../src/screens/file_browser_screen.c#L86) | [L36](../../src/screens/file_browser_screen.h#L36) |
-| [`file_browser_ready`](../002-folder-playback.md#file_browser_ready) | [L103](../../src/screens/file_browser_screen.c#L103) | [L47](../../src/screens/file_browser_screen.h#L47) |
-| [`file_browser_screen_update`](../002-folder-playback.md#file_browser_screen_update) | [L125](../../src/screens/file_browser_screen.c#L125) | [L68](../../src/screens/file_browser_screen.h#L68) |
-| [`file_browser_screen_render`](../002-folder-playback.md#file_browser_screen_render) | [L218](../../src/screens/file_browser_screen.c#L218) | [L77](../../src/screens/file_browser_screen.h#L77) |
-
-### `src/screens/home_screen.c`
-
-| Function review | Source | Header |
-| --- | --- | --- |
-| [`draw_home_image`](../playback-review.md#draw_home_image) | [L39](../../src/screens/home_screen.c#L39) | — |
-| [`home_screen_render`](../playback-review.md#home_screen_render) | [L61](../../src/screens/home_screen.c#L61) | [L20](../../src/screens/home_screen.h#L20) |
+| [`file_browser_resume`](../002-folder-playback.md#file_browser_resume) | [L61](../../src/screens/file_browser_screen.c#L61) | [L59](../../src/screens/file_browser_screen.h#L59) |
+| [`file_browser_open`](../002-folder-playback.md#file_browser_open) | [L73](../../src/screens/file_browser_screen.c#L73) | [L28](../../src/screens/file_browser_screen.h#L28) |
+| [`file_browser_accept`](../002-folder-playback.md#file_browser_accept) | [L93](../../src/screens/file_browser_screen.c#L93) | [L39](../../src/screens/file_browser_screen.h#L39) |
+| [`file_browser_ready`](../002-folder-playback.md#file_browser_ready) | [L110](../../src/screens/file_browser_screen.c#L110) | [L50](../../src/screens/file_browser_screen.h#L50) |
+| [`file_browser_screen_update`](../002-folder-playback.md#file_browser_screen_update) | [L132](../../src/screens/file_browser_screen.c#L132) | [L71](../../src/screens/file_browser_screen.h#L71) |
+| [`file_browser_screen_render`](../002-folder-playback.md#file_browser_screen_render) | [L220](../../src/screens/file_browser_screen.c#L220) | [L80](../../src/screens/file_browser_screen.h#L80) |
 
 ### `src/screens/now_playing.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`now_playing_poll`](../003-device-status.md#now_playing_poll) | [L51](../../src/screens/now_playing.c#L51) | [L27](../../src/screens/now_playing.h#L27) |
-| [`now_playing_update`](../003-now-playing.md#now_playing_update) | [L94](../../src/screens/now_playing.c#L94) | [L39](../../src/screens/now_playing.h#L39) |
-| [`draw_cover`](../003-now-playing.md#draw_cover) | [L148](../../src/screens/now_playing.c#L148) | — |
-| [`draw_progress`](../003-now-playing.md#draw_progress) | [L176](../../src/screens/now_playing.c#L176) | — |
-| [`draw_device_status`](../003-device-status.md#draw_device_status) | [L209](../../src/screens/now_playing.c#L209) | — |
-| [`now_playing_render`](../003-now-playing.md#now_playing_render) | [L256](../../src/screens/now_playing.c#L256) | [L49](../../src/screens/now_playing.h#L49) |
+| [`now_playing_poll`](../003-device-status.md#now_playing_poll) | [L53](../../src/screens/now_playing.c#L53) | [L27](../../src/screens/now_playing.h#L27) |
+| [`now_playing_update`](../003-now-playing.md#now_playing_update) | [L96](../../src/screens/now_playing.c#L96) | [L39](../../src/screens/now_playing.h#L39) |
+| [`draw_cover`](../003-now-playing.md#draw_cover) | [L150](../../src/screens/now_playing.c#L150) | — |
+| [`draw_progress`](../003-now-playing.md#draw_progress) | [L178](../../src/screens/now_playing.c#L178) | — |
+| [`draw_device_status`](../003-device-status.md#draw_device_status) | [L211](../../src/screens/now_playing.c#L211) | — |
+| [`now_playing_render`](../003-now-playing.md#now_playing_render) | [L268](../../src/screens/now_playing.c#L268) | [L49](../../src/screens/now_playing.h#L49) |
 
 ### `src/state/settings.c`
 
@@ -257,16 +246,6 @@ next iteration.
 | [`isSafeThemeName`](settings.md#issafethemename) | [L42](../../src/state/settings.c#L42) | — |
 | [`initSettingsState`](settings.md#initsettingsstate) | [L89](../../src/state/settings.c#L89) | [L25](../../src/state/settings.h#L25) |
 | [`getActiveThemeName`](settings.md#getactivethemename) | [L153](../../src/state/settings.c#L153) | [L37](../../src/state/settings.h#L37) |
-
-### `src/state/theme.c`
-
-| Function review | Source | Header |
-| --- | --- | --- |
-| [`load_home_texture`](theme.md#load_home_texture) | [L59](../../src/state/theme.c#L59) | — |
-| [`initThemeState`](theme.md#initthemestate) | [L93](../../src/state/theme.c#L93) | [L27](../../src/state/theme.h#L27) |
-| [`getHomeBackgroundTexture`](theme.md#gethomebackgroundtexture) | [L134](../../src/state/theme.c#L134) | [L38](../../src/state/theme.h#L38) |
-| [`getHomeMenuBackgroundTexture`](theme.md#gethomemenubackgroundtexture) | [L149](../../src/state/theme.c#L149) | [L50](../../src/state/theme.h#L50) |
-| [`freeThemeState`](theme.md#freethemestate) | [L161](../../src/state/theme.c#L161) | [L58](../../src/state/theme.h#L58) |
 
 ### `tests/psplink/volume_reader.c`
 
@@ -336,11 +315,11 @@ next iteration.
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`digest`](asset-tools.md#digest) | [L21](../../scripts/runtime_assets.py#L21) | — |
-| [`texture`](asset-tools.md#texture) | [L25](../../scripts/runtime_assets.py#L25) | — |
-| [`prepare`](asset-tools.md#prepare) | [L50](../../scripts/runtime_assets.py#L50) | — |
-| [`install`](asset-tools.md#install) | [L70](../../scripts/runtime_assets.py#L70) | — |
-| [`build`](asset-tools.md#build) | [L98](../../scripts/runtime_assets.py#L98) | — |
+| [`digest`](asset-tools.md#digest) | [L19](../../scripts/runtime_assets.py#L19) | — |
+| [`texture`](asset-tools.md#texture) | [L23](../../scripts/runtime_assets.py#L23) | — |
+| [`prepare`](asset-tools.md#prepare) | [L40](../../scripts/runtime_assets.py#L40) | — |
+| [`install`](asset-tools.md#install) | [L83](../../scripts/runtime_assets.py#L83) | — |
+| [`build`](asset-tools.md#build) | [L115](../../scripts/runtime_assets.py#L115) | — |
 
 ### `scripts/session_process.py`
 
@@ -368,11 +347,11 @@ next iteration.
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`mp3_play`](app-state-test.md#mp3_play) | [L44](../../tests/check-app-state.c#L44) | — |
-| [`mp3_state`](app-state-test.md#mp3_state) | [L62](../../tests/check-app-state.c#L62) | — |
-| [`track_info_defaults`](app-state-test.md#track_info_defaults) | [L80](../../tests/check-app-state.c#L80) | — |
-| [`file_worker_track`](app-state-test.md#file_worker_track) | [L99](../../tests/check-app-state.c#L99) | — |
-| [`main`](app-state-test.md#main) | [L119](../../tests/check-app-state.c#L119) | — |
+| [`mp3_play`](app-state-test.md#mp3_play) | [L48](../../tests/check-app-state.c#L48) | — |
+| [`mp3_state`](app-state-test.md#mp3_state) | [L66](../../tests/check-app-state.c#L66) | — |
+| [`track_info_defaults`](app-state-test.md#track_info_defaults) | [L84](../../tests/check-app-state.c#L84) | — |
+| [`file_worker_track`](app-state-test.md#file_worker_track) | [L104](../../tests/check-app-state.c#L104) | — |
+| [`main`](app-state-test.md#main) | [L131](../../tests/check-app-state.c#L131) | — |
 
 ### `tests/check-controls.c`
 
@@ -394,19 +373,19 @@ next iteration.
 | Function review | Source | Header |
 | --- | --- | --- |
 | [`request`](../003-playback-tests.md#request) | [L20](../../tests/ppsspp-navigation.mjs#L20) | — |
-| [`displayStats`](../003-playback-tests.md#displaystats) | [L43](../../tests/ppsspp-navigation.mjs#L43) | — |
-| [`capture`](../003-playback-tests.md#capture) | [L63](../../tests/ppsspp-navigation.mjs#L63) | — |
-| [`press`](../003-playback-tests.md#press) | [L108](../../tests/ppsspp-navigation.mjs#L108) | — |
-| [`log`](../003-playback-tests.md#log) | [L119](../../tests/ppsspp-navigation.mjs#L119) | — |
-| [`outputs`](../003-playback-tests.md#outputs) | [L125](../../tests/ppsspp-navigation.mjs#L125) | — |
-| [`checkTone`](../003-playback-tests.md#checktone) | [L140](../../tests/ppsspp-navigation.mjs#L140) | — |
-| [`releases`](../003-playback-tests.md#releases) | [L166](../../tests/ppsspp-navigation.mjs#L166) | — |
-| [`checkDecoder`](../003-playback-tests.md#checkdecoder) | [L190](../../tests/ppsspp-navigation.mjs#L190) | — |
-| [`checkFileWorker`](../003-playback-tests.md#checkfileworker) | [L221](../../tests/ppsspp-navigation.mjs#L221) | — |
-| [`checkWorker`](../003-playback-tests.md#checkworker) | [L248](../../tests/ppsspp-navigation.mjs#L248) | — |
-| [`checkExit`](../003-playback-tests.md#checkexit) | [L282](../../tests/ppsspp-navigation.mjs#L282) | — |
-| [`checkAlbum`](../003-playback-tests.md#checkalbum) | [L306](../../tests/ppsspp-navigation.mjs#L306) | — |
-| [`checkFolders`](../003-playback-tests.md#checkfolders) | [L354](../../tests/ppsspp-navigation.mjs#L354) | — |
+| [`displayStats`](../003-playback-tests.md#displaystats) | [L49](../../tests/ppsspp-navigation.mjs#L49) | — |
+| [`capture`](../003-playback-tests.md#capture) | [L69](../../tests/ppsspp-navigation.mjs#L69) | — |
+| [`press`](../003-playback-tests.md#press) | [L126](../../tests/ppsspp-navigation.mjs#L126) | — |
+| [`log`](../003-playback-tests.md#log) | [L137](../../tests/ppsspp-navigation.mjs#L137) | — |
+| [`outputs`](../003-playback-tests.md#outputs) | [L143](../../tests/ppsspp-navigation.mjs#L143) | — |
+| [`checkTone`](../003-playback-tests.md#checktone) | [L158](../../tests/ppsspp-navigation.mjs#L158) | — |
+| [`releases`](../003-playback-tests.md#releases) | [L182](../../tests/ppsspp-navigation.mjs#L182) | — |
+| [`checkDecoder`](../003-playback-tests.md#checkdecoder) | [L202](../../tests/ppsspp-navigation.mjs#L202) | — |
+| [`checkFileWorker`](../003-playback-tests.md#checkfileworker) | [L233](../../tests/ppsspp-navigation.mjs#L233) | — |
+| [`checkWorker`](../003-playback-tests.md#checkworker) | [L260](../../tests/ppsspp-navigation.mjs#L260) | — |
+| [`checkExit`](../003-playback-tests.md#checkexit) | [L294](../../tests/ppsspp-navigation.mjs#L294) | — |
+| [`checkAlbum`](../003-playback-tests.md#checkalbum) | [L322](../../tests/ppsspp-navigation.mjs#L322) | — |
+| [`checkFolders`](../003-playback-tests.md#checkfolders) | [L370](../../tests/ppsspp-navigation.mjs#L370) | — |
 
 ### `tests/test_library_inspector.py`
 

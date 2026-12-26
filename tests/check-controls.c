@@ -63,7 +63,7 @@ static void expect_input(unsigned int down, unsigned int actions, int hold) {
 }
 
 /**
- * @brief Walk from Home to Files and Now Playing with the current bindings.
+ * @brief Walk from Browse to Now Playing with the current bindings.
  *
  * The test sets the screen and the queue count just as the player would
  * after browsing and choosing a song. An explicit zero reading releases
@@ -72,10 +72,15 @@ static void expect_input(unsigned int down, unsigned int actions, int hold) {
  * @return Zero after every check passes. A failed assertion stops the test.
  */
 int main(void) {
+    /* An old habit of pressing START for a menu must never close Browse.
+     * Release SELECT here so the next test can press it independently. */
+    expect_input(PSP_CTRL_START, 0, 0);
+    expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
+    expect_input(0, 0, 0);
+
     /* With no song the shoulder has no destination. Cross still opens
-     * Files, and keeping it down must not select the first row there. */
+     * an album. Keeping it down must not start the first song inside. */
     expect_input(PSP_CTRL_LTRIGGER | PSP_CTRL_CROSS, ACTION_CONFIRM, 0);
-    app_state.active_screen = FILE_BROWSER;
     expect_input(PSP_CTRL_CROSS, 0, 0);
 
     /* Neither kind of failed read can release Cross. Use a recognizable
@@ -110,7 +115,7 @@ int main(void) {
     expect_input(0, 0, 0);
 
     /* Now Playing picks only one request. Check each priority as well as
-     * the buttons that do nothing here. START wins on every screen. */
+     * the buttons that do nothing here. SELECT wins on every screen. */
     expect_input(PSP_CTRL_CROSS, ACTION_PLAY_PAUSE, 0);
     expect_input(PSP_CTRL_TRIANGLE | PSP_CTRL_DOWN, 0, 0);
     expect_input(PSP_CTRL_SQUARE | PSP_CTRL_CROSS, ACTION_STOP, 0);
@@ -118,7 +123,9 @@ int main(void) {
     expect_input(PSP_CTRL_CIRCLE | PSP_CTRL_SQUARE, ACTION_BACK, 0);
     expect_input(PSP_CTRL_RIGHT, ACTION_NEXT, 0);
     expect_input(PSP_CTRL_LTRIGGER, ACTION_BACK, 0);
-    expect_input(PSP_CTRL_START | PSP_CTRL_CROSS, ACTION_EXIT, 0);
+    /* START must be harmless here too. SELECT still wins over Play. */
+    expect_input(PSP_CTRL_START, 0, 0);
+    expect_input(PSP_CTRL_SELECT | PSP_CTRL_CROSS, ACTION_EXIT, 0);
     /* Reaching this line means every requested action matched exactly. */
     puts("PASS screen controls, held buttons, failed reads, HOLD and simultaneous presses");
     return 0;

@@ -29,7 +29,7 @@ typedef struct file_result {
  * @brief Start the background reader used by Files and Now Playing.
  *
  * Call once at startup. If it returns zero, do not wait for a reply that
- * cannot arrive. Home can still open and Files can show a message explaining
+ * cannot arrive. Browse can still show a message explaining
  * that the folder is unavailable.
  *
  * @return 1 on success, 0 if unavailable.
@@ -63,13 +63,15 @@ void file_worker_cancel_scan(void);
  * @brief Ask for the title, artist, album and picture of the selected song.
  *
  * Pass the full song path including the slash before its filename. The
- * worker makes its own copy so your temporary string may go away. Show the
- * filename while waiting for the tag and picture.
+ * worker makes its own copy so your temporary string may go away. Within
+ * one album you can keep showing the last complete labels until the reply.
+ * On rejection show the new filename because no reply will arrive.
  *
  * @param path Folder and filename, including the final zero, within
  *        MP3_PATH_SIZE bytes.
+ * @return 1 if queued, 0 for an unavailable worker or an unusable path.
  */
-void file_worker_track(const char *path);
+int file_worker_track(const char *path);
 
 /**
  * @brief Check for an answer and start the next job when the reader is free.

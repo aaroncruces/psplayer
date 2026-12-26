@@ -4,8 +4,8 @@
  *
  * A screen is 480 pixels wide and 272 tall. Position (0, 0) is the top left.
  * Increasing x moves right. Increasing y moves down. In memory each row has
- * room for 512 pixels. The extra 32 places are padding. Always use the
- * visible width to position text on screen.
+ * room for 512 pixels. We keep the Classic icons in those last 32
+ * places. Always use the visible width to position text on screen.
  *
  * Initialize the graphics system once. For a changed screen, begin a frame,
  * draw the background, add images and text, then swap the two screen
@@ -22,6 +22,30 @@
 #define PSP_SCREEN_HEIGHT 272
 /** Distance in pixels between row starts, including 32 hidden columns. */
 #define PSP_FRAMEBUFFER_WIDTH 512
+
+/** Turn each row of the desktop packing map into a C name. For example,
+ * ICON(CROSS, ...) becomes ICON_CROSS. The two # signs join the pieces.
+ * Only the renderer needs to know which page and row to sample. */
+typedef enum theme_icon {
+#define ICON(name, page, row, label) ICON_##name,
+#include "themes/classic/icons.def"
+#undef ICON
+	ICON_COUNT
+} ThemeIcon;
+
+/**
+ * @brief Draw a physical button or playback symbol centered on an LCD point.
+ *
+ * Call between begin and swap. For example, center Cross at (21, 255)
+ * and start its label at x = 36. The 32 by 20 cell has transparent
+ * margins. On a missing theme the renderer uses a short key name or
+ * leaves a decorative symbol out. There is no file access during drawing.
+ *
+ * @param icon Name from the Classic layout. Invalid numbers draw nothing.
+ * @param x Horizontal center in screen pixels.
+ * @param y Vertical center in screen pixels.
+ */
+void framebuffer_icon(ThemeIcon icon, int x, int y);
 
 /**
  * @brief Combine red, green and blue into a single screen color.
@@ -41,8 +65,8 @@ unsigned int framebuffer_rgb(unsigned char red, unsigned char green, unsigned ch
  * @brief Set up two screen images and prepare the font for the first draw.
  *
  * Call once on the main thread before the first frame. This sets up the
- * screen and creates the reusable grid of font characters. Keep the graphics
- * system running while any screen may still draw.
+ * screen, prepares the font and loads Classic into the two margins.
+ * Keep the graphics system running while any screen may still draw.
  */
 void framebuffer_init(void);
 
@@ -107,8 +131,8 @@ void framebuffer_fill_rect(int x, int y, int width, int height, unsigned int col
  *
  * @param x Left LCD coordinate in pixels.
  * @param y Top LCD coordinate in pixels.
- * @param region Borrowed source rectangle. The owner must write back the page
- *        to RAM and keep it unchanged until framebuffer_swap_buffers returns.
+ * @param region Borrowed rectangle. Finish GPU uploads or write CPU changes
+ *        back to RAM before drawing. Keep the pixels unchanged until swap returns.
  */
 void framebuffer_draw_region(int x, int y, const TextureRegion *region);
 

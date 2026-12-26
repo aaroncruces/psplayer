@@ -8,6 +8,12 @@
  * display and the other is where we draw. After the picture is complete we
  * exchange their roles.
  *
+ * Each screen row ends with 32 columns the LCD never sees. Once the
+ * initial black fill finishes, load_icons() puts buttons in the first
+ * buffer's margin and playback symbols in the second. Swapping the
+ * displayed picture never moves those two strips. Normal draws stop
+ * at column 479, leaving both strips available through shutdown.
+ *
  * Who draws the pixels? The CPU describes what to draw. It might ask for a
  * blue rectangle between two corners or a letter from a stored image. The
  * PSP Graphics Engine (GE) follows those instructions and writes the colors
@@ -22,8 +28,12 @@
 #include "framebuffer.h"
 
 #include <pspdisplay.h>
+#include <pspge.h>
 #include <pspgu.h>
 #include <pspkernel.h>
+#include <malloc.h>
+#include <stdio.h>
+#include <string.h>
 
 /* In video memory, called VRAM, these addresses count bytes from the
  * beginning. One screen image needs all 512 slots in each row, including
@@ -63,8 +73,28 @@ typedef struct position {
 
 /* Reuse the same page binding for consecutive elements, including labels.
  * Page owners keep their addresses stable through the end of each frame. */
-static const TexturePage font_page = {font, FONT_SIDE, FONT_SIDE, TEXTURE_RGBA4444};
+static const TexturePage font_page = {font, FONT_SIDE, FONT_SIDE, FONT_SIDE, TEXTURE_RGBA4444};
 static const TexturePage *bound_page;
+
+/* The GE accepts a power of two for a texture height. Store 256 of
+ * the 272 rows. The last 16 stay black, outside both texture pages. */
+enum { ICON_WIDTH = 32, ICON_HEIGHT = 20, PAGE_ROWS = 256, ICON_PAGES = 2 };
+_Static_assert(PSP_FRAMEBUFFER_WIDTH - PSP_SCREEN_WIDTH == ICON_WIDTH &&
+               PAGE_ROWS <= PSP_SCREEN_HEIGHT, "Icons must fit the hidden columns");
+
+/* The descriptors stay in RAM. Their pixels live inside VRAM. A NULL
+ * address selects the text fallback if the startup read failed. */
+static TexturePage icon_pages[ICON_PAGES];
+/* Include the same rows as the enum in framebuffer.h. The name chooses
+ * a table entry, and row 3, for example, begins at source y = 60. */
+static const struct {
+	unsigned char page, row;
+	const char *label;
+} icons[ICON_COUNT] = {
+#define ICON(name, page, row, label) [ICON_##name] = {page, row, label},
+#include "themes/classic/icons.def"
+#undef ICON
+};
 
 /**
  * @brief Turn the PSP's tiny letter patterns into one picture of all the
@@ -121,6 +151,59 @@ static void finish_list(void) {
 	 * it. Only after that wait may we overwrite the commands array. */
 	sceGuFinish();
 	sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
+}
+
+/**
+ * @brief Put two tightly packed sheets into the unused ends of screen rows.
+ *
+ * A file row holds 32 colors. Its destination starts at column 480 of
+ * a 512-color row. The GE copies those 32 colors, skips the next visible
+ * screen row and continues at column 480 again. A plain copy of the
+ * entire sheet would overwrite the visible part of the screen.
+ *
+ * Call once after clearing both buffers. Keep the temporary file bytes
+ * alive until the chip finishes reading them. If the file is absent or
+ * has the wrong size, both pages stay unavailable and buttons use text.
+ */
+static void load_icons(void) {
+	/* One four-byte color per hidden pixel. Align the temporary copy
+	 * to a 64-byte CPU cache line so the GE can safely read both sheets. */
+	const size_t page_bytes = ICON_WIDTH * PAGE_ROWS * 4;
+	const size_t bytes = ICON_PAGES * page_bytes;
+	FILE *file = fopen("themes/classic/icons.rgba8888", "rb");
+	/* A standalone EBOOT can still play music without the theme folder. */
+	if (!file) return;
+	unsigned char *packed = memalign(64, bytes);
+	/* Check for one extra byte as well as a short read. With no memory,
+	 * short-circuit evaluation skips the read and reaches the same cleanup. */
+	int complete = packed && fread(packed, 1, bytes, file) == bytes &&
+	               fgetc(file) == EOF && !ferror(file);
+	fclose(file);
+	/* Never publish one good sheet beside a partial second one. */
+	if (complete) {
+		/* Flush the CPU's latest bytes to RAM before issuing GPU copies.
+		 * Unlike draw-buffer offsets, copy and texture addresses include
+		 * the base address of the PSP's video memory. */
+		sceKernelDcacheWritebackRange(packed, bytes);
+		unsigned char *vram = sceGeEdramGetAddr();
+		framebuffer_begin_frame();
+		/* Advance one complete framebuffer per page. Only the starting
+		 * address changes when moving from buttons to media symbols. */
+		for (int i = 0; i < ICON_PAGES; ++i) {
+			unsigned char *margin = vram + i * FRAME_BYTES + PSP_SCREEN_WIDTH * 4;
+			sceGuCopyImage(GU_PSM_8888, 0, 0, ICON_WIDTH, PAGE_ROWS,
+			               ICON_WIDTH, packed + i * page_bytes,
+			               0, 0, PSP_FRAMEBUFFER_WIDTH, margin);
+			icon_pages[i] = (TexturePage){margin, ICON_WIDTH, PAGE_ROWS,
+			                               PSP_FRAMEBUFFER_WIDTH, TEXTURE_RGBA8888};
+		}
+		/* Finish transfers before sampling either page or freeing the
+		 * source. The two pages keep only addresses inside video memory. */
+		sceGuTexSync();
+		finish_list();
+	}
+	/* free(NULL) is safe when the temporary allocation failed. */
+	free(packed);
 }
 
 /**
@@ -233,6 +316,9 @@ void framebuffer_init(void) {
 	sceGuAlphaFunc(GU_GREATER, 0, 0xff);
 	sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
 	finish_list();
+	/* Both full-width clears have finished. Every later clear and draw
+	 * is clipped to the visible 480 columns, protecting the atlas. */
+	load_icons();
 
 	/* Queue later swaps for vertical blank to prevent mid-scan tearing. */
 	guSwapBuffersBehaviour(PSP_DISPLAY_SETBUF_NEXTFRAME);
@@ -350,14 +436,17 @@ static void bind_page(const TexturePage *page) {
 		return;
 	}
 
-	/* Tell the chip how to interpret every pair of bytes. The two uses of
-	 * stride below describe the full stored width and the distance to the
-	 * next row. Both include the padding outside the visible crop. */
+	/* Match each format to the GE's spelling. A font pixel takes two
+	 * bytes and an icon pixel takes four. For icons the GE samples only
+	 * 32 columns but advances 512 pixels to find the next row. */
 	bound_page = page;
-	int format = page->format == TEXTURE_RGB565 ? GU_PSM_5650 : GU_PSM_4444;
+	static const int formats[] = {
+		[TEXTURE_RGB565] = GU_PSM_5650, [TEXTURE_RGBA4444] = GU_PSM_4444,
+		[TEXTURE_RGBA8888] = GU_PSM_8888
+	};
 	sceGuEnable(GU_TEXTURE_2D);
-	sceGuTexMode(format, 0, 0, GU_FALSE);
-	sceGuTexImage(0, page->stride, page->height, page->stride, page->pixels);
+	sceGuTexMode(formats[page->format], 0, 0, GU_FALSE);
+	sceGuTexImage(0, page->width, page->height, page->stride, page->pixels);
 
 	/* Reset both opacity modes so a previous page cannot affect this one. */
 	sceGuDisable(GU_BLEND);
@@ -373,9 +462,9 @@ static void bind_page(const TexturePage *page) {
 		/* Image pages already contain the desired colors. Restore direct
 		 * sampling so the preceding text color cannot tint a cover. */
 		sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
-		/* RGBA4444 carries four bits of opacity per pixel. Only that
-		 * format needs to blend with the image underneath. */
-		if (page->format == TEXTURE_RGBA4444) {
+		/* Both RGBA formats can have translucent edges. The opaque
+		 * RGB565 cover can replace the destination color directly. */
+		if (page->format != TEXTURE_RGB565) {
 			sceGuEnable(GU_BLEND);
 		}
 	}
@@ -432,7 +521,8 @@ void framebuffer_draw_region(int x, int y, const TextureRegion *region) {
 	/* Check both dimensions and the far edges before deriving any vertex.
 	 * A bad crop could sample padding or extend beyond the page. */
 	if (!region->width || !region->height || page->stride > 512 || page->height > 512 ||
-	    region->u + region->width > page->stride || region->v + region->height > page->height) {
+	    page->width > page->stride || (unsigned)page->format > TEXTURE_RGBA8888 ||
+	    region->u + region->width > page->width || region->v + region->height > page->height) {
 		return;
 	}
 
@@ -461,6 +551,36 @@ void framebuffer_draw_region(int x, int y, const TextureRegion *region) {
 	}
 	/* All strips share their page and can be submitted in a single call. */
 	sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, count, NULL, vertices);
+}
+
+/**
+ * @brief Place one button or symbol by its center, regardless of which buffer is visible.
+ *
+ * The map gives each symbol a fixed physical page. The Cross key always
+ * comes from the first margin, even while we draw into that same buffer.
+ * A cell includes clear pixels so differently shaped keys share a baseline.
+ *
+ * @param icon Index in the shared packing map.
+ * @param x Horizontal center in LCD pixels.
+ * @param y Vertical center in LCD pixels.
+ */
+void framebuffer_icon(ThemeIcon icon, int x, int y) {
+	/* Converting to unsigned also moves a negative index past the end. */
+	if ((unsigned)icon >= ICON_COUNT) return;
+	const TexturePage *page = &icon_pages[icons[icon].page];
+	/* With no atlas, center the short key name in the same space.
+	 * A decorative icon has an empty label and draws nothing. */
+	if (!page->pixels) {
+		const char *label = icons[icon].label;
+		framebuffer_text(x - (int)strlen(label) * GLYPH_STEP / 2,
+		                 y - GLYPH_SIZE / 2, label, 0xff392817);
+		/* No texture can be sampled for this key. */
+		return;
+	}
+	/* The row number counts whole icons. Multiply by their height
+	 * to locate the first source pixel, then center the destination. */
+	TextureRegion cell = {page, 0, icons[icon].row * ICON_HEIGHT, ICON_WIDTH, ICON_HEIGHT};
+	framebuffer_draw_region(x - ICON_WIDTH / 2, y - ICON_HEIGHT / 2, &cell);
 }
 
 /**

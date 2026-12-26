@@ -52,7 +52,8 @@ void folder_queue_play(void);
  *
  * Pass the completed list and the highlighted row from Files. After a
  * successful choice, get a new scan target before filling another list. A
- * directory or an invalid row leaves the current song alone.
+ * directory or an invalid row leaves the current song alone. Choosing a
+ * different folder immediately removes the previous album's details.
  *
  * @param folder Completed list from folder_queue_scan_target().
  * @param selected Zero-based browser row including directories.
@@ -65,7 +66,9 @@ int folder_queue_start(const MusicFolder *folder, int selected);
  *
  * Use -1 for Left and 1 for Right or automatic advance. A successful move
  * starts the new song even if the previous song was paused. Going past an
- * end leaves the selection unchanged.
+ * end leaves the selection unchanged. The number changes immediately.
+ * The displayed title, artist, album and duration change together when
+ * the reader answers, so the filename never flashes between tagged songs.
  *
  * @param direction -1 for previous or 1 for next.
  * @return 1 when a new selection was requested, 0 for idle playback,

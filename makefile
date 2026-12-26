@@ -76,8 +76,8 @@ EXTRA_CLEAN += $(addsuffix .elf,$(VOLUME_BINS)) $(addsuffix .prx,$(VOLUME_BINS))
 -include $(VOLUME_OBJS:.o=.d)
 
 .PHONY: volume-test volume-preview
-volume-test: $(BUILD_DIR)/volume-reader.prx $(BUILD_DIR)/psplayer-volume.prx
-volume-preview: $(BUILD_DIR)/psplayer-preview.prx
+volume-test: runtime_theme_assets $(BUILD_DIR)/volume-reader.prx $(BUILD_DIR)/psplayer-volume.prx
+volume-preview: runtime_theme_assets $(BUILD_DIR)/psplayer-preview.prx
 
 $(VOLUME_DIR):
 	mkdir -p $@

@@ -5,14 +5,63 @@
 The [first release design](first-release.md#themes) calls for a light
 iPod Classic-inspired theme across screens. The current Now Playing screen
 draws its silver header, blue controls and side-by-side cover layout directly.
-The current Home screen still uses the prototype's background and panel
-from `themes/default/`. Without a demo song the player opens that Home
-screen first. The word `default` currently selects a folder of Home assets.
-It does not mean the full visual design is implemented.
+With no saved song the player opens Browse. The legacy Home screen and
+its dedicated texture loader have been removed. The desktop tools and
+source artwork remain available for theme work. Review Browse and Now
+Playing together when developing the first release theme.
 
-Keep the existing [Home regression checks](004-mvp-alignment.md#startup-cleanup)
-separate from visual acceptance of the first release. Review Home, Files
-and Now Playing together, including a launch without the demo.
+## Classic icons
+
+Press Cross in Browse. The round key below the list tells you what to
+press. The word beside it explains what will happen. The same key sits
+on a blue button in Now Playing, where the action changes from Pause to
+Resume. Silver shoulder keys appear in Browse after choosing a song.
+The little blue symbol beside the player heading shows the current state.
+The existing layout, colors and controls still belong to the screens.
+
+### Replace an icon
+
+1. Open [the editable images](../src/themes/classic/icons). Keep the
+   name and the 32 × 20 canvas, including the transparent margins.
+   For example, replace `play.png` with your own PNG or remove it
+   and use `play.bmp`. Use PNG for smooth transparent edges. Supply
+   exactly one file per name.
+2. Run `./scripts/prepare-theme-assets.sh`. A normal build also runs
+   [the packer](functions/asset-tools.md#prepare). It checks the sizes
+   and packs the same two sheets for the emulator and PSPLink.
+3. Copy `release/themes/classic/icons.rgba8888` to the same relative
+   location under the application directory and restart. On this
+   prototype only Classic loads. The installed file contains raw color
+   bytes. Do not copy the source images or the old Home backgrounds.
+
+The [shared map](../src/themes/classic/icons.def) determines where each
+icon goes. Read `ICON(CIRCLE, 0, 1, "O")` as sheet zero, slot one and
+the letter O if the file is missing. Slot one starts at y = 20.
+Each sheet has room for twelve complete cells. The first has eleven
+physical keys and the second has ten playback and hardware symbols.
+Unused cells stay transparent.
+
+### Where the images live
+
+The LCD uses columns 0 through 479. Each 32-bit framebuffer row has
+another 32 pixels, from 480 through 511. Both margins together occupy
+68 KiB of the 1,088 KiB already reserved for the screen buffers.
+The GE can use 256 of the 272 rows as a power-of-two texture, giving
+two 32 × 256 RGBA8888 pages. The last 16 rows in each margin stay
+black. This leaves 4 KiB outside the two sheets.
+
+[Startup](functions/framebuffer.md#load_icons) clears both full buffers
+and clips subsequent drawing to 480 columns. The GE copies each sheet
+from temporary main RAM, advancing 32 pixels in the source and 512 in
+the destination per row. Main releases the 64 KiB file copy once the
+GE finishes. A swap changes which screen is visible. The pages keep
+their original addresses. The font and album cover remain in main RAM.
+
+An absent file, an unexpected byte count or a failed temporary allocation
+leaves both pages disabled. [Drawing](functions/framebuffer.md#framebuffer_icon)
+then uses the key names from the map. A decorative icon can have an empty
+fallback because a label already describes it. A same-size file with
+damaged pixels cannot be detected by the size check.
 
 ## Requirements
 
@@ -86,7 +135,8 @@ Decide the tool language and final formats during technical planning.
 
 The [page and region types](../src/lib/graphics/texture.h) are the
 in-memory contract used by the renderer. A page holds the pixel address,
-stored width (also the stride), stored height and format. Many elements
+width, height, stride and format. The stride counts the pixels from one
+row start to the next, including any gap. Many elements
 can borrow that page. Each region selects a rectangle in **texels** from
 the top left. A screen places the result in **LCD pixels**. At natural
 size the selected width and height are also the drawn width and height.
@@ -94,27 +144,44 @@ The right and bottom edges are exclusive.
 
 | Element | Stored page and format | Source (u, v) | Width × height | Destination (x, y) |
 | --- | --- | --- | --- | --- |
-| Home background, top | 512 × 256 RGB565 | (0, 0) | 480 × 256 | (0, 0) |
-| Home background, bottom | 512 × 16 RGB565 | (0, 0) | 480 × 16 | (0, 256) |
-| Home panel, top | 512 × 128 RGBA4444 | (0, 0) | 320 × 128 | (144, 76) |
-| Home panel, bottom | 512 × 64 RGBA4444 | (0, 0) | 320 × 62 | (144, 204) |
 | Current cover | 256 × 256 RGB565 | (0, 0) | 168 × 168 | (19, 47) |
 | SDK glyph with byte code n | 128 × 128 RGBA4444 | (8 × (n % 16), 8 × floor(n / 16)) | 8 × 8 | Line origin plus 7 pixels per preceding byte |
-
-The [theme state](../src/state/theme.c) defines the dimensions of both
-Home pictures. Each file keeps its original padded size on disk. The
-[loader](functions/theme.md#themeloadtexture) checks for all 512 background
-rows and 256 panel rows, then reads only 272 and 192 respectively. Each
-pair of pages shares one allocation. Row zero of the second panel page
-is row 128 of the file. [Home](playback-review.md#draw_home_image) places
-it at LCD row 204 and stops after 62 rows to leave the padding hidden.
-This split applies only to the two large prototype pictures.
+| Cross in Browse | 32 × 256 RGBA8888, buffer 0 | (0, 0) | 32 × 20 | (5, 245) |
+| Circle in Now Playing | 32 × 256 RGBA8888, buffer 0 | (0, 20) | 32 × 20 | (7, 251) |
+| Play in the header | 32 × 256 RGBA8888, buffer 1 | (0, 0) | 32 × 20 | (4, 5) |
+| Headphones | 32 × 256 RGBA8888, buffer 1 | (0, 120) | 32 × 20 | (200, 199) |
 
 The [cover loader](../src/audio/track_info.c)
 keeps the cover page separate so changing songs cannot invalidate theme
 elements. [Now Playing](../src/screens/now_playing.c) positions the crop.
 The [font atlas](functions/framebuffer.md#prepare_font) is the first shared
 page. It packs 256 glyphs into 32 KiB. A line draws as one batch.
+
+### Japanese song titles
+
+The user reported unreadable Japanese titles on their PSP. This proposal
+targets song information and filenames. Translating menus is separate.
+
+1. Keep the Unicode text through [tag decoding](003-now-playing.md#decode_label).
+   Today the reader turns unsupported characters into question marks.
+   Preserve UTF-8 in display labels and keep original filesystem bytes
+   for opening files. Confirm the encoding of actual filenames separately.
+2. Measure labels in pixels. A 35-byte cutoff can split a Japanese character.
+   A 250-pixel line can fit fifteen 16-pixel glyphs. Keep the existing small
+   font for controls. Start with Now Playing, then handle the Browse list.
+3. Prepare a fixed-size bitmap font on the desktop. Load compact patterns
+   into RAM once, then expand only the characters needed for the screen
+   into a shared texture before drawing. Keep each picture stable until
+   the GPU finishes. No font file access while rendering.
+
+An illustrative budget for 7,000 characters at 16 × 16 and one bit per
+pixel is 224,000 bytes. A sorted list of 7,000 two-byte codes adds 14,000
+bytes for characters in the basic multilingual plane. A 256 × 256 RGBA4444
+atlas holds 256 expanded glyphs in 131,072 bytes. Together that is about
+360 KiB of additional main RAM before bookkeeping. The estimate excludes
+the existing 32 KiB font. Font coverage, readability on the LCD and the
+cost of preparing new characters still need verification. Reserve a
+fallback symbol for missing characters.
 
 ### Future button and playback icons
 
@@ -136,7 +203,7 @@ For example, two hypothetical 16 × 16 icons could occupy (0, 0) and (16, 0)
 on the same RGBA4444 page. Drawing the second at (40, 200) samples columns
 16 through 31 and places them at LCD columns 40 through 55. This example
 illustrates the contract. Final icon dimensions and the desktop packing
-format remain open. The current installed Home files are unchanged.
+format remain open. The old Home pictures are unused.
 
 ## Tradeoffs to measure
 

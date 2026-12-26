@@ -110,14 +110,23 @@ static void scan_folder(MusicFolder *folder) {
      * later read and close calls. A negative number means we could not
      * open it. */
     int dir = sceIoDopen(folder->path);
-    /* Only a failure at the default device root may try the app-relative
-     * music directory. Never redirect a missing album to an unrelated
-     * folder. */
-    if (dir < 0 && !strcmp(folder->path, "ms0:/MUSIC")) {
-        dir = sceIoDopen("MUSIC");
-        /* Only adopt the local path if opening it worked. Later selections
-         * must use the same root that supplied these filenames. */
-        if (dir >= 0) strcpy(folder->path, "MUSIC");
+    /* Only the first root can fall back. If an album disappears, report
+     * that failure instead of showing songs from a different directory. */
+    if (dir < 0 && !strcmp(folder->path, MUSIC_ROOT)) {
+        /* Try the other Memory Stick layout before looking beside the app.
+         * Stop as soon as a directory opens, even if it has no MP3s. */
+        static const char *const alternatives[] = {PSP_MUSIC_ROOT, "MUSIC"};
+        /* Divide the array's size by one pointer's size to count paths.
+         * Each failed open advances i until we have tried both names. */
+        for (size_t i = 0; i < sizeof(alternatives) / sizeof(alternatives[0]); ++i) {
+            dir = sceIoDopen(alternatives[i]);
+            /* Save the successful path so opening Album later uses the
+             * very same parent. The read loop below owns this handle. */
+            if (dir >= 0) {
+                strcpy(folder->path, alternatives[i]);
+                break;
+            }
+        }
     }
     /* We could not open the directory. Return an empty list
      * with a notice and skip the close because there is no valid handle. */
@@ -334,18 +343,23 @@ int file_worker_scan(MusicFolder *target, const char *path) {
  * should be left waiting.
  *
  * @param path Full song path. The function copies it before returning.
+ * @return 1 if a reply can follow, 0 when the caller must supply its own labels.
  */
-void file_worker_track(const char *path) {
+int file_worker_track(const char *path) {
     /* A rejected path must also prevent stale tags from reappearing. */
     if (active == FILE_TRACK) atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
     track_path[0] = 0;
     const char *slash = strrchr(path, '/');
     /* The worker later splits the name at the last slash. Check there is
      * a slash, the folder part fits its own array, and the whole path
-     * fits track_path. If any check fails leave the request empty. */
+     * fits track_path. Without a worker or a usable path the queue
+     * must retire the previous song's title on its own. */
     if (thread < 0 || !slash || slash - path >= (int)MUSIC_PATH_SIZE ||
-        strlen(path) >= sizeof(track_path)) return;
+        strlen(path) >= sizeof(track_path)) return 0;
     strcpy(track_path, path);
+    /* Only the path is ready. Even an unreadable MP3 will produce a
+     * reply with its filename once the worker tries to open it. */
+    return 1;
 }
 
 /**
