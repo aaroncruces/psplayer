@@ -1,8 +1,15 @@
 /**
- * @file
- * @brief A snapshot of the PSP controls and audio output for Now Playing.
+ * @file psp_status.h
+ * @brief Describe the output jack, HOLD switch and system volume at one
+ *        instant.
  *
- * Only the UI reads this data. No field changes the system or player gain.
+ * Read each field separately. For example, a missing volume reader does not
+ * stop the screen from saying Headphones. Volume 0 is a measured level,
+ * muted means sound has been switched off and unknown means we have no
+ * trustworthy number to show.
+ *
+ * Now Playing keeps a copy of these three readings. It can compare them with
+ * the next reading before asking main to draw the screen again.
  */
 #pragma once
 
@@ -20,9 +27,15 @@ typedef struct psp_status {
 } PspStatus;
 
 /**
- * @brief Sample the PSP on the UI thread before drawing.
- * @param buttons Current controller bits, including held switches.
+ * @brief Gather the readings that belong on the Now Playing status line.
+ *
+ * Pass the current HOLD position from controls_read(). A switch can stay
+ * on for many readings without any button changing. Check for
+ * unknown and muted values before turning a volume number into the width of
+ * a bar.
+ *
+ * @param hold Current switch position, 1 for on or 0 for off.
  * @return Independent readings. A missing volume reader leaves the jack
  *         and HOLD indications available.
  */
-PspStatus psp_status_read(unsigned int buttons);
+PspStatus psp_status_read(int hold);

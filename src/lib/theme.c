@@ -1,7 +1,19 @@
 /**
- * @file
- * @brief Load headerless theme files into heap buffers. Each theme page
- *        owns its pixels until replacement or themeFreeTexture().
+ * @file theme.c
+ * @brief Read only the useful part of each padded Home picture at startup.
+ *
+ * state/theme.c chooses the file and describes the two pages. Imagine
+ * opening the 512-row background. Rows 0 through 255 go to the first
+ * page. The next 16 rows complete the LCD. We can read them all at once
+ * because the rows already follow one another in the file.
+ *
+ * Keep the unused columns on the right. They let the graphics chip find
+ * each row at the same distance as in the file. No row copying, unpacking
+ * or extra file access is needed when Home is drawn.
+ *
+ * Only the first page owns memory. A failed load leaves any previous
+ * picture in place. On success both pages stay available until the theme
+ * is freed or replaced after the last frame.
  */
 #include "theme.h"
 
@@ -11,76 +23,105 @@
 #include <stdlib.h>
 
 /**
- * @brief Load a 16-bit RGB565 background or RGBA4444 panel on the UI thread.
- * @param path Borrowed path to a raw file selected by the theme module.
- * @param texture Theme-owned page with fixed layout and NULL or owned pixels.
- * @return 1 after replacing the pixels, 0 with the old record intact on failure.
+ * @brief Check the file, then load both pages with one allocation and read.
+ *
+ * The file on disk still has its original padded height. A background
+ * cut short after 272 rows would contain every visible pixel but still be
+ * a damaged file. Check its length before reserving RAM. This also avoids
+ * allocating a background for each missing file in the startup search.
+ *
+ * @param path Borrowed filename tried by the theme search.
+ * @param image Theme-owned dimensions and page addresses for one picture.
+ * @return 1 after installing both pages, 0 if the old image was kept.
  */
-int themeLoadTexture(const char *path, TexturePage *texture) {
-	/* Check the page before following the pointer. The two supported
-	 * 16-bit layouts use a power-of-two width and height up to 512. */
-	if (!path || !texture) {
+int themeLoadTexture(const char *path, ThemeImage *image) {
+	/* A missing name or layout leaves us with no file to try. */
+	if (!path || !image) return 0;
+
+	/* Stride counts stored colors per row, including the right margin.
+	 * The two heights count rows in RAM. The original file height is
+	 * twice the first height, so the first page can have at most 256 rows. */
+	unsigned int stride = image->top.stride;
+	unsigned int top = image->top.height;
+	unsigned int bottom = image->bottom.height;
+	/* Each page needs power-of-two dimensions. For example, 16 and 15
+	 * have no set bits in common, so 16 & 15 gives zero. Check zero
+	 * separately. A row must span whole 64-byte cache lines so the
+	 * second page starts on the same alignment as the first. */
+	if (stride < 32 || stride > 512 || (stride & (stride - 1)) ||
+	    !top || top > 256 || (top & (top - 1)) ||
+	    !bottom || bottom > top || (bottom & (bottom - 1))) {
 		return 0;
 	}
-	/* A nonzero power of two has a single set bit. Subtracting one
-	 * clears that bit, so the AND test rejects any additional bits. */
-	int stride = texture->stride;
-	int height = texture->height;
-	if (!stride || stride > 512 || (stride & (stride - 1)) ||
-	    !height || height > 512 || (height & (height - 1))) {
+	/* The top is drawn in full. The last visible row must belong to the
+	 * bottom page. Check before subtracting heights in the screen code. */
+	if (!image->width || image->width > stride ||
+	    image->height <= top || image->height > top + bottom) {
 		return 0;
 	}
 
-	/* Include padding and align the first texel to a PSP cache line.
-	 * The allocation belongs to this call until the read succeeds. */
-	size_t byte_count = (size_t)stride * height * 2;
-	unsigned char *pixels = memalign(64, byte_count);
-	/* Allocation failed before opening the file. There is nothing to
-	 * release and the previous texture is still usable. */
-	if (pixels == NULL) {
-		return 0;
-	}
-
-	/* Open in binary mode to preserve raw bytes. On open failure we own
-	 * only the temporary allocation, so release it before returning. */
+	/* Each color takes two bytes in either theme format. A 512-column
+	 * row takes 1,024 bytes. Keep the full file length separate from the
+	 * smaller amount that will stay in memory. */
+	size_t row_bytes = stride * 2;
+	long file_bytes = 2 * top * row_bytes;
+	size_t kept_bytes = (top + bottom) * row_bytes;
 	FILE *file = fopen(path, "rb");
-	if (file == NULL) {
-		free(pixels);
+	/* A missing picture lets the caller try its next filename. */
+	if (!file) return 0;
+
+	/* Seeking to the end lets ftell measure the file without reading the
+	 * unused tail. A failed ftell returns -1, also shorter than expected.
+	 * Return to the beginning before reading the first pixel. */
+	if (fseek(file, 0, SEEK_END) || ftell(file) < file_bytes || fseek(file, 0, SEEK_SET)) {
+		fclose(file);
 		return 0;
 	}
 
-	/* Read the whole expected texture and close the file immediately. */
-	size_t bytes_read = fread(pixels, 1, byte_count, file);
+	/* Request a 64-byte aligned start. Using a byte pointer below lets
+	 * us add the exact byte count of the first page to reach the second. */
+	unsigned char *pixels = memalign(64, kept_bytes);
+	/* Close the stream even if memory is tight. The old image still works. */
+	if (!pixels) {
+		fclose(file);
+		return 0;
+	}
+
+	size_t bytes_read = fread(pixels, 1, kept_bytes, file);
 	fclose(file);
-
-	/* A short file or I/O error leaves some pixels uninitialized. Discard
-	 * the temporary image and preserve the previous texture. */
-	if (bytes_read != byte_count) {
+	/* A read can fail even after a successful length check. Discard the
+	 * incomplete replacement before the graphics chip can see it. */
+	if (bytes_read != kept_bytes) {
 		free(pixels);
 		return 0;
 	}
 
-	/* Publish the loaded bytes to the Graphics Engine once per asset. */
-	sceKernelDcacheWritebackRange(pixels, byte_count);
-
-	/* Only a complete read may replace the current image. Transfer
-	 * ownership to the record before reporting success. */
-	themeFreeTexture(texture);
-	texture->pixels = pixels;
+	/* Flush both pages together so the graphics chip sees the new colors.
+	 * For the background, the second address is 256 × 1,024 bytes past
+	 * the first. Both pages use the same row length and color format. */
+	sceKernelDcacheWritebackRange(pixels, kept_bytes);
+	themeFreeTexture(image);
+	image->top.pixels = pixels;
+	image->bottom = (TexturePage){pixels + top * row_bytes, stride, bottom, image->top.format};
+	/* The caller may now draw both pages without reopening the file. */
 	return 1;
 }
 
 /**
- * @brief Free owned pixels and retain the page layout so it can be reused.
- * @param texture Initialized texture, already cleared record or NULL.
+ * @brief Release the one allocation behind both pages of a Home image.
+ *
+ * The bottom address points inside the top allocation. Passing it to free
+ * would try to release a block that was never allocated separately. Clear
+ * both addresses and leave the dimensions ready for the next load.
+ *
+ * @param image Theme-owned picture, already empty picture or NULL.
  */
-void themeFreeTexture(TexturePage *texture) {
-	/* A NULL texture means there is nothing to release. */
-	if (texture == NULL) {
-		return;
-	}
+void themeFreeTexture(ThemeImage *image) {
+	/* No record means there are no addresses to clear. */
+	if (!image) return;
 
-	/* free(NULL) is valid, so this also handles already-empty textures. */
-	free(texture->pixels);
-	texture->pixels = NULL;
+	/* free(NULL) is safe, including after an earlier cleanup. */
+	free(image->top.pixels);
+	image->top.pixels = NULL;
+	image->bottom.pixels = NULL;
 }

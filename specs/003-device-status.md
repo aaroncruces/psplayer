@@ -75,30 +75,33 @@ skip PSPLink screenshots until Finished.
 
 ## Function review
 
-### [`psp_status_read`](../src/lib/psp_status.c#L22)
+### [`psp_status_read`](../src/lib/psp_status.c#L34)
 
-The UI already reads the controller. Passing the complete mask reuses that
-sample and lets the switch stay visible until released. The compiler includes
-the volume import only in the hardware test variant. The regular build can
-still report a plug or HOLD without the helper.
+The system reads the headphone jack directly. The [input reader](functions/controls.md#controls_read)
+already checked the HOLD switch for this turn. Reusing that value lets
+the status display update without reading the controller twice. The
+volume build also asks the system for its current listening level.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-PspStatus psp_status_read(unsigned int buttons) {
+PspStatus psp_status_read(int hold) {
     /* The jack reports a connected plug, not whether audio is playing.
-     * Preserve an error so the UI can omit an uncertain output label. */
+     * Preserve an error so the main thread can omit an uncertain output label. */
     PspStatus status;
     status.headphones = sceHprmIsHeadphoneExist();
-    /* A switch stays active across frames. A rising edge alone would
-     * make HOLD vanish on the next sample. */
-    status.hold = (buttons & PSP_CTRL_HOLD) != 0;
+    /* The switch stays visible even on a turn with no new press. */
+    status.hold = hold;
 #ifdef PSPLAYER_VOLUME_READER
-    /* Only the test player has a matching reader loaded by PSPLink. */
+    /* The build script defines PSPLAYER_VOLUME_READER for the player
+     * linked to the separate PSPLink reader. Only that build can ask
+     * whether the system is muted and which level is saved. */
     status.volume = psplayer_system_volume();
 #else
-    /* The fixed channel gain tells us nothing about system volume. */
+    /* The player sends sound at full strength even when the listener
+     * turns the speakers down. We cannot infer the saved system setting
+     * from the samples, so leave the volume display blank here. */
     status.volume = PSP_VOLUME_UNKNOWN;
 #endif
     /* Copy all three small integers back to the caller. */
@@ -108,45 +111,55 @@ PspStatus psp_status_read(unsigned int buttons) {
 
 </details>
 
-### [`now_playing_poll`](../src/screens/now_playing.c#L37)
+### [`now_playing_poll`](../src/screens/now_playing.c#L51)
 
-The first call samples immediately. Five UI updates separate subsequent
-reads. These updates still run while the display is idle. A changed field
-requests one presentation. An unchanged reading causes no extra draw.
+These values can change without any of the navigation buttons going down. We
+check right away, then skip five calls and check on the sixth. At about 60
+calls per second that gives about ten checks per second. If all readings are
+the same we keep the old picture.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-int now_playing_poll(unsigned int buttons) {
-    /* Zero on first entry samples immediately. Skipping five more updates
-     * gives roughly ten reads per second at 60 frames per second. */
+int now_playing_poll(int hold) {
+    /* A static variable remembers its value between calls. C starts skip
+     * at zero so we read the PSP immediately the first time. */
     static int skip;
+    /* While skip is positive, subtract one and leave the screen alone.
+     * After five such visits it reaches zero and the next call reads the
+     * hardware again. */
     if (skip > 0) {
         --skip;
         return 0;
     }
     skip = 5;
 
-    /* Compare fields explicitly. Padding bytes in a C struct may be
-     * unspecified even when all three integers match. */
-    PspStatus next = psp_status_read(buttons);
+    /* Compare the actual numbers below. The compiler may leave unused
+     * bytes between fields in a struct, so comparing every byte could
+     * find a difference the listener cannot see. */
+    PspStatus next = psp_status_read(hold);
+    /* All three fields must match to reuse the old frame. A change to any
+     * one of them falls through to the assignment. */
     if (next.headphones == device.headphones && next.hold == device.hold &&
         next.volume == device.volume) return 0;
 
     /* Keep this reading for every draw until the next hardware change. */
     device = next;
+    /* The display now has new data. Return one so main schedules a single
+     * redraw. */
     return 1;
 }
 ```
 
 </details>
 
-### [`draw_device_status`](../src/screens/now_playing.c#L151)
+### [`draw_device_status`](../src/screens/now_playing.c#L209)
 
-The left edge of the bar is x = 362. Step 18 paints 54 blue pixels and
-leaves 36 gray. The maximum is 90 pixels. Checking the value before scaling
-prevents a driver error from becoming a negative rectangle width.
+Think of a PSP muted at volume 15. The saved number is still 15, but drawing
+a half-full bar would hide the reason you hear nothing. We show Muted
+instead. A level of zero and an unavailable reading have their own outcomes,
+an empty meter and no meter.
 
 <details>
 <summary>Read the full function</summary>
@@ -156,19 +169,28 @@ static void draw_device_status(void) {
     /* A disconnected wired jack normally means the built-in speakers.
      * Leave unknown readings blank. HOLD is visible only while engaged. */
     if (device.headphones == 1) framebuffer_text(208, 205, "Headphones", GRAY);
+    /* Only a confirmed disconnected jack implies speakers. An error code
+     * must leave both labels absent. */
     else if (device.headphones == 0) framebuffer_text(208, 205, "Speakers", GRAY);
+    /* HOLD can accompany either output device. Test it independently of
+     * the jack label. */
     if (device.hold) framebuffer_text(291, 205, "HOLD", BLUE);
 
     /* Mute is a system flag, distinct from a volume setting of zero.
      * Neither mute nor a missing reading should draw a misleading level. */
     if (device.volume == PSP_VOLUME_MUTED) {
         framebuffer_text(423, 205, "Muted", BLUE);
+        /* Muted already describes the output. Leave before the numeric
+         * meter can overwrite that message. */
         return;
     }
+    /* Reject an unknown or out-of-range reading before scaling it into a
+     * width. */
     if (device.volume < 0 || device.volume > PSP_VOLUME_STEPS) return;
 
-    /* Each of the 30 steps fills three pixels. Two digits and a trailing
-     * zero fit in the local label. The screen uses the PSP's native scale. */
+    /* At level 15 the filled width is 15 times 3, or 45 of 90 pixels. %2d
+     * reserves room for two digits. The array needs one more byte for the
+     * zero that ends the text. */
     char level[3];
     snprintf(level, sizeof(level), "%2d", device.volume);
     framebuffer_text(336, 205, "Vol", GRAY);
@@ -180,10 +202,11 @@ static void draw_device_status(void) {
 
 </details>
 
-### [`module_start`](../tests/psplink/volume_reader.c#L23)
+### [`module_start`](../tests/psplink/volume_reader.c#L34)
 
-The PSP loader calls this once. Returning zero leaves the module available
-to the test player. The reader does no work between calls.
+The PSP expects a standard entry point when it loads this module. We have no
+files to open or settings to change. Returning zero makes the reader
+available. The first actual reading waits until the screen asks for it.
 
 <details>
 <summary>Read the full function</summary>
@@ -199,10 +222,11 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`module_stop`](../tests/psplink/volume_reader.c#L36)
+### [`module_stop`](../tests/psplink/volume_reader.c#L52)
 
-The matching stop entry completes immediately. The module has no audio
-channel to release and no worker to join.
+Reading a value takes one direct call. No background thread or audio channel
+is left running between calls, so there is nothing to close when the test
+module goes away.
 
 <details>
 <summary>Read the full function</summary>
@@ -218,11 +242,12 @@ int module_stop(SceSize args, void *argp) {
 
 </details>
 
-### [`psplayer_system_volume`](../tests/psplink/volume_reader.c#L47)
+### [`psplayer_system_volume`](../tests/psplink/volume_reader.c#L69)
 
-Two fixed queries suffice. Checking mute first avoids presenting a stored
-level as audible. The UI receives a small integer and handles unavailable
-data by hiding the meter. Neither call sets the system volume.
+The system can remember level 25 while muted. Asking for mute first avoids
+drawing a nearly full bar while the listener hears silence. If the first
+answer is unclear, report Unknown. Only a confirmed unmuted state makes the
+level useful.
 
 <details>
 <summary>Read the full function</summary>
@@ -232,31 +257,40 @@ int psplayer_system_volume(void) {
     /* Mute takes priority over the saved volume. Reject errors and
      * unexpected flag values without issuing another driver call. */
     int muted = sceImposeGetParam(PSP_IMPOSE_MUTE);
+    /* A saved level is irrelevant while muted. Return the dedicated label
+     * immediately. */
     if (muted == 1) return PSP_VOLUME_MUTED;
+    /* Only exactly zero means unmuted here. An error or unknown flag
+     * cannot justify displaying a numeric level. */
     if (muted != 0) return PSP_VOLUME_UNKNOWN;
 
     /* Only a known, unmuted level can determine the bar's pixel width. */
     int level = sceImposeGetParam(PSP_IMPOSE_MAIN_VOLUME);
+    /* A valid meter spans zero through the maximum inclusive. Never turn a
+     * negative driver result into a bar width. */
     if (level < 0 || level > PSP_VOLUME_STEPS) return PSP_VOLUME_UNKNOWN;
+    /* The returned integer is the system step. The application's audio
+     * channel stays at full gain. */
     return level;
 }
 ```
 
 </details>
 
-### [`__wrap_psp_status_read`](../tests/psplink/status_preview.c#L16)
+### [`__wrap_psp_status_read`](../tests/psplink/status_preview.c#L29)
 
-The preview links this function in place of the normal status query. A
-change of playback state drives repeatable examples even when the emulator
-has no physical headphone jack. This substitution applies only to the preview.
+The three numbers in each PspStatus are the headphone reading, HOLD and
+volume, in that order. A playing song gives us a partly filled bar. At the
+end we can see whether the bar reaches its full width and whether HOLD
+appears. The default case checks the distinct Muted label.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-PspStatus __wrap_psp_status_read(unsigned int buttons) {
-    /* Select each example by the state observed by the UI thread. */
-    (void)buttons;
+PspStatus __wrap_psp_status_read(int hold) {
+    /* Select each example by the state observed by the main thread. */
+    (void)hold;
     PlaybackState state = mp3_state();
     /* The piano frame uses a partial bar with the headphones plugged in. */
     if (state == PLAYBACK_PLAYING) return (PspStatus){1, 0, 18};

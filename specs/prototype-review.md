@@ -11,16 +11,18 @@ and local artwork stay in place.
   texture slots the app loads. The [theme loader](functions/theme.md)
   keeps only pixels and stride after reading them. The 32-bit framebuffer
   remains unchanged.
-- The [HOME fallback](functions/block-font.md#block_font_draw_home)
-  draws its four letters directly. The old FILE placeholder no longer
-  needs glyphs or a text dispatcher.
+- The [startup cleanup](004-mvp-alignment.md#startup-cleanup) removed
+  the last placeholder letters. With no pictures installed, the menu
+  sits on a white background. The regular font atlas draws every label.
+  Main requests digital buttons, and the [settings reader](functions/settings.md)
+  checks each location once.
 - Use `scripts/psplink-run.sh` for a managed build and run. It starts
   the Python session directly. The old build-run, run-and-wait and
   session wrappers have no remaining project callers. Use
   `scripts/prepare-theme-assets.sh` for the active asset workflow.
   The standalone sync wrapper and its unused mode were removed.
 
-PPSSPP showed zero changed pixels on Home with the default theme, the
+Before the startup cleanup, PPSSPP showed zero changed pixels on Home with the default theme, the
 local temporal theme and missing theme files. The default EBOOT shrank
 from 287,322 to 282,662 bytes with the project SDK. Folder navigation,
 playback, cover fallback, device indicators and the clean build passed.

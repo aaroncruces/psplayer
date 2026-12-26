@@ -1,11 +1,20 @@
 /**
- * @file
- * @brief Read one INI value with a fixed line buffer. The caller owns the
- *        result and the reader closes its file before returning.
+ * @file store.h
+ * @brief Read a single value from a settings.ini file.
+ *
+ * Suppose a file contains [theme] on one line and active=blue on the next.
+ * Pass "theme" as the section and "active" as the key. Provide a writable
+ * character array and its size. On success that array now contains "blue"
+ * even after you close the file. Open it for reading before calling and
+ * close it yourself on both success and failure.
+ *
+ * C puts a zero byte after the last character of a string. Even this
+ * four-letter value needs five bytes. Check the return value before using
+ * the result, especially when keeping an existing default.
  */
 #pragma once
 
-#include <stddef.h>
+#include <stdio.h>
 
 /** Bytes per fgets buffer, including the terminator. Keep each INI line
  *  within 255 bytes including its newline. Longer lines can be split and
@@ -13,20 +22,24 @@
 #define STORE_LINE_MAX 256
 
 /**
- * @brief Read the first matching key in an INI section. Names are case
- *        sensitive. Blank lines and lines starting with # or a semicolon are
- *        ignored.
- * @param path Borrowed, zero-terminated settings file path.
+ * @brief Find a key inside the requested section and copy its value.
+ *
+ * Use a real output array and pass its capacity in bytes, including the
+ * final zero. The first matching key ends the search. If its value is too
+ * long or no match is found, keep your default. This simple reader expects
+ * short settings lines.
+ *
+ * @param file Open file to read from its current position. The caller closes it.
  * @param section Section name without brackets.
  * @param key Name to the left of the equals sign.
- * @param output Caller-owned destination for a terminated string.
+ * @param output Array where we can write the answer and its final zero.
  * @param outputSize Capacity in bytes including the final zero.
- * @return 1 if copied, 0 for invalid arguments, an unreadable file, a missing
- *         key or insufficient space. With valid arguments a failed read
- *         leaves an empty string.
+ * @return 1 if copied, 0 for invalid arguments, a read error, a missing key
+ *         or insufficient space. With valid arguments a failed search leaves
+ *         an empty string.
  */
 int storeReadString(
-	const char *path,
+	FILE *file,
 	const char *section,
 	const char *key,
 	char *output,

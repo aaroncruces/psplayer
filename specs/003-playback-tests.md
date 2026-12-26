@@ -14,6 +14,17 @@ actual buffer changes and GE lists separately. These messages were verified
 on PPSSPP Headless 1.20.4 with software graphics. If the log format changes,
 check the filter in the launcher and the parser together.
 
+## Home texture boundaries
+
+Run `bash scripts/ppsspp-test.sh --home` after building the player.
+The launcher copies the EBOOT into a private folder without a demo song.
+It writes a different color at each step across and down both images.
+The test compares the entire displayed buffer with the result recorded
+before [splitting the images](theme-design.md#texture-pages-and-coordinates).
+If it fails, inspect `home.png` around LCD rows 204 and 256. A missing
+row shifts the pattern below it. A repeated row can darken the panel
+because the graphics chip blends it twice.
+
 ## One-song demo
 
 Run `bash scripts/ppsspp-test.sh` against an existing build. If the EBOOT
@@ -28,7 +39,7 @@ stages the [piano recording and cover](../tests/fixtures/README.md).
 | Visual check | The saved frames showed the cover and title, playback in progress and completion at 01:34. The demo captures do not enforce reference hashes. |
 | Still open | The test prints the peak, channel differences and block count without asserting their values. See the [hardware listening check](#psp-3000-listening-check) for the separate audio result. |
 
-### [`checkDecoder`](../tests/ppsspp-navigation.mjs#L186)
+### [`checkDecoder`](../tests/ppsspp-navigation.mjs#L190)
 
 The launcher retains decoder, output and worker events. Each playable
 track initializes the MP3 pool, reserves one output channel and releases
@@ -70,7 +81,7 @@ function checkDecoder(tracks) {
 
 </details>
 
-### [`checkFileWorker`](../tests/ppsspp-navigation.mjs#L217)
+### [`checkFileWorker`](../tests/ppsspp-navigation.mjs#L221)
 
 The file event and thread IDs differ from the audio worker IDs. One
 startup probe runs in the demo. The folder scenario includes the probe,
@@ -107,7 +118,7 @@ function checkFileWorker(text) {
 
 </details>
 
-### [`checkWorker`](../tests/ppsspp-navigation.mjs#L244)
+### [`checkWorker`](../tests/ppsspp-navigation.mjs#L248)
 
 The launcher retains kernel transitions. Each audio event flag identifies
 one worker lifetime. Only an explicit cancellation may leave the final
@@ -151,7 +162,7 @@ function checkWorker(job) {
 
 </details>
 
-### [`checkExit`](../tests/ppsspp-navigation.mjs#L278)
+### [`checkExit`](../tests/ppsspp-navigation.mjs#L282)
 
 Run `bash scripts/ppsspp-test.sh --exit` to press START during active
 output. The test follows the log through teardown because process exit
@@ -183,7 +194,7 @@ async function checkExit() {
 
 </details>
 
-### [`checkAlbum`](../tests/ppsspp-navigation.mjs#L302)
+### [`checkAlbum`](../tests/ppsspp-navigation.mjs#L306)
 
 The client verifies silence at startup by counting logged calls, presses Cross and samples one output buffer. A channel release alone cannot establish audible sound or an exact duration.
 The clock test counts full 1,152-frame stereo blocks at 44.1 kHz. The
@@ -337,6 +348,26 @@ PSPLink volume module. The listener confirmed that the meter responded,
 the piano played and START exited. Both modules were absent from the
 final module list and the host bridge was closed.
 
+### Listening after separating the controls
+
+The [controls change](004-mvp-alignment.md#step-7-evidence) kept the
+existing bindings. We repeated the [piano demo](../tests/fixtures/README.md)
+with the original 44.1 kHz stereo MP3 and JPEG. Both PPSSPP indicator
+runs submitted 3,609 blocks each. All six indicator checks passed.
+
+On the PSP-3000, PSPLink served the same files from `host0:/demo/`.
+The volume reader loaded before `psplayer-volume.prx`. We left the debugger
+idle during playback. The listener reported normal sound and responsive
+controls, confirmed Finished at 01:34 and exited with START. The player
+and reader were absent from the module list afterwards. We closed the
+bridge and removed the temporary demo from the launch directory.
+
+The cover looked a little bigger to the listener. The visible square
+remains 168 × 168 at (19, 47). In PPSSPP the Ready, Playing and Finished
+cover pixels matched the earlier controls build exactly. We did not
+capture the physical LCD during the listening run. Physical HOLD and
+the individual volume steps were not separately confirmed on this run.
+
 ## Folder artwork
 
 Run [`bash tests/check-folder-art.sh`](../tests/check-folder-art.sh) after
@@ -355,11 +386,16 @@ border and the placeholder text.
 | Broken JPEG and a half-opaque black grayscale PNG | Gray `7B7D7B` |
 | Broken JPEG and a 513 × 2 PNG | Placeholder `DFE4E8` |
 | Both files broken | Placeholder `DFE4E8` |
+| 240 × 168 indexed PNG with green side margins | Red left half and blue right half |
+| Same indexed PNG using Adam7 interlacing | Identical centered square |
+| Progressive 512 × 512 JPEG | Red `FF0000` |
+| CMYK JPEG | Blue `0000FF` |
+| JPEG missing its end marker beside an intact green PNG | Green `00FF00` |
 
-All seven cases passed in PPSSPP. The normal demo JPEG also matched the
-previous Ready capture pixel for pixel. These tests check the displayed
-result and the audio API calls. They do not measure physical PSP memory
-use or how long it takes to load a cover from a Memory Stick.
+All twelve cases passed in PPSSPP. The two crop cases also compare every
+pixel in the 168 × 168 square against a reference at each playback stage.
+The [device measurements](004-mvp-alignment.md#step-6-evidence) cover
+decoder allocations and time with the image bytes already in memory.
 
 ## Folder playback
 
@@ -373,10 +409,12 @@ logged six releases. Some calls to `capture` supply no expected digest.
 Those calls check stability and save a picture for visual review.
 The automatically checked frames are the calls with an expected digest.
 
-### [`checkFolders`](../tests/ppsspp-navigation.mjs#L350)
+### [`checkFolders`](../tests/ppsspp-navigation.mjs#L354)
 
+Start with a fresh folder. Home should have a plain white surround and
+the player should have written the two lines of `store/settings.ini`.
 Check that Home, Files and the album use alternating buffers and match
-their original reference images. Up on Home, Up on the first row, a
+their reference images. Up on Home, Up on the first row, a
 paused interval and an out-of-bounds skip must leave both counts unchanged.
 During playback on Home, 40 full blocks last more than one second, so this
 also tests that a hidden clock costs no draws.
@@ -389,6 +427,11 @@ Follow the cursor as it leaves the original album. Next and Previous must still 
 ```js
 async function checkFolders() {
     const home = await capture('home', idleHome);
+    // This copy of the player started in an empty application folder.
+    // By the first frame, it should have written exactly two lines and
+    // left the C string's terminating zero out of the editable file.
+    assert.equal(readFileSync(process.argv[2] + '/store/settings.ini', 'utf8'),
+                 '[theme]\nactive=default\n');
     // Count actual latched frames and command lists instead of inferring
     // redraws from screenshots. Home has no action assigned to Up.
     const startup = displayStats();

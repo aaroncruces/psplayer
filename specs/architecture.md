@@ -25,6 +25,12 @@ Measure peak usage during track changes while browsing.
 
 ## Memory management
 
+Prioritize responsive playback, RAM, VRAM and battery life. Storage on the
+Memory Stick is a separate concern. For example, a prepared texture can
+take more space on disk and still save work at startup. Measure how much
+memory it occupies after loading and how quickly the screen becomes usable.
+Keep the simpler implementation when measurements show no useful benefit.
+
 Use hybrid allocation. Reserve and reuse buffers for recurring work.
 Allow bounded dynamic allocations during initialization and occasional
 operations such as opening a track. Keep routine rendering and steady
@@ -177,9 +183,10 @@ copy ordinary MP3s and covers directly to the PSP.
 - Have the worker check source dimensions and estimated peak memory before
   decoding. Downsample within the PSP-1000 budget where possible. Skip
   oversized or malformed inputs safely and continue to the next source.
-- Start with libpng and libjpeg. Evaluate the native JPEG path for compatible
-  images on hardware. The [PSPSDK JPEG API](https://pspdev.github.io/pspsdk/pspjpeg_8h.html)
-  restricts supported sampling formats.
+- Use [libpng and libjpeg scanlines](006-artwork.md) for the current
+  folder thumbnail. The [PSPSDK JPEG API](https://pspdev.github.io/pspsdk/pspjpeg_8h.html)
+  restricts sampling formats. The [PSP-3000 trial](004-mvp-alignment.md#step-6-evidence)
+  found a further failure on a baseline JPEG accepted by the emulator.
 - On refresh, check the source path, size, modification time, and texture
   format version. Reuse unchanged entries, rebuild changed entries, and
   reclaim unused files after the updated library index is saved. Recheck

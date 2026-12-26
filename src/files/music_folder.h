@@ -1,26 +1,39 @@
 /**
- * @file
- * @brief Fixed storage for a sorted browser listing and its playback order.
+ * @file music_folder.h
+ * @brief Describe the rows you see when you open a music folder.
  *
- * A worker fills an unpinned folder. After publication the UI and queue
- * can share it read-only, even when playback outlives the browser view.
+ * Imagine a folder with one subfolder named Live and two songs named A.mp3
+ * and B.mp3. Files shows three rows. In C we count from zero, so entries[0]
+ * is Live, entries[1] is A and entries[2] is B. The count is 3 and
+ * directories is 1. Because folders always come first, that 1 also tells the
+ * player where the songs begin.
+ *
+ * The file thread fills one MusicFolder and then tells main that it is
+ * ready. Choosing a song keeps the whole list available for Next and
+ * Previous. While you browse elsewhere, the file thread fills a different
+ * list so it cannot replace your playing order.
  */
 #pragma once
 
-/** Limit all visible rows together, including subdirectories. */
+/** Keep at most this many rows, including folders. Reserving the space up
+ * front keeps a huge directory from using up memory. The first extra
+ * matching item turns on the plus sign beside the count. */
 #define FOLDER_CAPACITY 128
-/** Capacities include the terminating zero byte. */
+/** Bytes for one file or folder name. One byte has to hold the zero that
+ * tells C where the name ends. */
 #define TRACK_NAME_SIZE 256
-/** Space for the device prefix and the directory path. */
+/** Bytes for the directory path leading to a row. The song name and the
+ * separating slash need their own space when we build a full filename. */
 #define MUSIC_PATH_SIZE 1024
 
-/** The directory reader reuses its buffer, so each retained row owns a name. */
+/** Save a copy of each name before the next directory read replaces it. */
 typedef struct music_entry {
     char name[TRACK_NAME_SIZE]; /**< Name without the parent directory. */
     int folder;                 /**< One for a directory, zero for an MP3. */
 } MusicEntry;
 
-/** Directories come first. Rows [directories, count) are the playable queue. */
+/** After sorting, directories is the first possible song index. The last
+ * row is count minus one. */
 typedef struct music_folder {
     char path[MUSIC_PATH_SIZE];         /**< Actual directory, including fallback. */
     MusicEntry entries[FOLDER_CAPACITY]; /**< Only the first count rows are live. */

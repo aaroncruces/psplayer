@@ -1,31 +1,51 @@
 /**
- * @file
- * @brief Single-stream decoder interface for the audio worker.
+ * @file decoder.h
+ * @brief Open one MP3 and read its sound a little at a time.
  *
- * Open once, consume each borrowed block before the next read, then close.
- * Only the audio worker calls this API. No SDK handles cross this boundary.
+ * Use these calls from the audio thread. First get the song's speed from
+ * decoder_open(). A result of 44100 means 44,100 pairs of left and right
+ * samples make one second of sound. Each decoder_read() returns a count of
+ * those pairs and gives you their location in memory.
+ *
+ * Play the samples before asking for more. The decoder can write over the
+ * same memory on its next call. Once output has finished with the last
+ * samples, call decoder_close(), including when the listener stops early.
  */
 #pragma once
 
 #include <stdint.h>
 
 /**
- * @brief Open a resolved track path and prepare stereo PCM output.
- * @param path Borrowed, terminated PSP device path, needed only during open.
- * @return Sample rate in stereo frames per second, or -1 on failure.
+ * @brief Prepare one MP3 for the audio thread and find its playback speed.
  *
- * A failed setup releases everything it acquired. An attempt to open a
- * second stream fails without changing the existing one.
+ * Pass a full PSP filename. Keep a positive result to configure audio output
+ * and time the song. A failed setup gives its resources back. Asking to open
+ * a second song while one is in use fails without disturbing the first.
+ *
+ * @param path Full path to the MP3. Needed only until this call returns.
+ * @return Stereo frames per second on success, or -1 if the song could not
+ *        be opened.
  */
 int decoder_open(const char *path);
 
 /**
- * @brief Read one block of interleaved signed 16-bit left and right samples.
- * @param[out] samples Receives a borrowed block, or NULL on end or failure.
- *        Leave the data unchanged. Its lifetime ends at the next read or close.
- * @return Positive stereo frame count, zero at end of stream, -1 on failure.
+ * @brief Get the next piece of sound and tell the caller where it is.
+ *
+ * If your variable is int16_t *block, call decoder_read(&block). A positive
+ * count lets you read that many pairs at block. Use them before the next
+ * read or close. Never free the pointer. Zero and -1 both leave block empty.
+ *
+ * @param[out] samples Address of a pointer that will receive the start of
+ *        the sound, or NULL if there is no sound.
+ * @return Number of stereo frames available, 0 at the end, or -1 on failure.
  */
 int decoder_read(int16_t **samples);
 
-/** @brief Release the worker's decoder and file after draining audio output. */
+/**
+ * @brief Release the parts of the decoder that we managed to set up.
+ *
+ * Finish playing the last block before closing. Any sample address you saved
+ * from decoder_read() stops being yours to use. Calling close again is
+ * harmless because the first call resets stage to CLOSED.
+ */
 void decoder_close(void);

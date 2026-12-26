@@ -14,9 +14,9 @@ position, embedded artwork and a persistent cover cache.
 | --- | --- | --- |
 | Boot | If `demo/track.mp3` opens, prepare a one-song queue and show Now Playing. Otherwise open Home. | File worker reads, main selects |
 | Ready | The title, artist, album, length and thumbnail can already be visible. No audio thread exists yet. | Queue and track information |
-| Cross | Copy the resolved path and start the decoder. | Main thread |
-| First output | Report Playing after the PSP audio API accepts a block. | Audio worker |
-| One second passes | Present one frame if the current screen shows a clock. Home keeps its frame. | Main thread |
+| Cross | Save the full filename and ask the PSP to start the audio thread. The screen can show Loading while that thread opens the song. | Main thread |
+| First output | Tell main the PSP has accepted the first piece of sound. Main can now show Playing. | Audio thread |
+| One second passes | Draw the new time if the current screen shows a clock. Home can keep its old picture. | Main thread |
 | End | Try to advance once per update while Finished. The demo has no next item, so Cross replays the selection. | Main loop and queue |
 
 A file that opens can still fail to decode. The UI distinguishes **Ready**
@@ -29,7 +29,23 @@ from **Playing** because these are separate steps. See the
 Expand each function to read the implementation. The name above each
 excerpt links to the same function in the source file.
 
-### [`main`](../src/main.c#L130)
+### [`main`](../src/main.c#L169)
+
+Read the while loop as one turn of the player. Check the buttons, find out
+what the audio and file threads finished, then decide whether the picture
+needs to change. The PSP can play many blocks of sound while the same
+picture stays on the LCD.
+
+Order matters. Suppose the listener presses Stop just as a song ends. We
+handle Stop first. That way a late message about the song ending cannot
+start the next song against the listener's wishes.
+
+<details>
+<summary>Read the full function</summary>
+
+Before the first frame, main sets up [button sampling](functions/startup.md#button-sampling).
+It [reads settings](functions/settings.md#initsettingsstate) once so the
+[theme loader](functions/theme.md#initthemestate) knows which folder to open.
 
 Main starts the [file worker](005-file-worker.md) and requests the demo.
 START can end startup while the probe runs. Once the first screen is known,
@@ -49,37 +65,54 @@ cannot request a frame because Home shows no clock.
 when a frame is due. After drawing, [present it](functions/framebuffer.md#framebuffer_swap_buffers)
 before allowing another track to replace the cover pixels.
 
-<details>
-<summary>Read the full function</summary>
-
 ```c
 int main(void) {
-	/* Only the UI changes this flag. The callback has a separate exit flag. */
+	/* is_running starts at 1. START changes it to 0. The PSP can also ask us
+	 * to quit through a separate function, called a callback. */
 	int is_running = 1;
 
-	/* Initialize PSP/platform services before app state starts using them. */
+	/* Listen for system exit requests even while startup is in progress. */
 	psp_setup_callbacks();
-	init_sampling_analog();
+	/* Zero uses the PSP's usual controller timing. Screens receive
+	 * actions derived from buttons and the D-pad. Digital mode leaves out
+	 * the stick coordinates that no control uses. */
+	sceCtrlSetSamplingCycle(0);
+	sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
+
+	/* Prepare the screen, choose a theme name, then load its pictures.
+	 * A missing settings file still leaves us with the default name. */
 	framebuffer_init();
-	init_store();
 	initSettingsState();
 	initThemeState();
 
-	/* Probe the optional album on the file worker. A missing worker
-	 * leaves Home available and Files can report an open failure. */
+	/* If the background file thread starts, give it one job before choosing
+	 * a screen. Look for the optional demo. Keep preparing at 1 until that
+	 * thread has an answer. */
 	int preparing = file_worker_start();
+	/* A missing worker cannot send a reply. Skip the request in that case
+	 * so the loop can reach Home. */
 	if (preparing) file_worker_track("demo/track.mp3");
-	/* One flag coalesces input, status and time changes. Start with a
-	 * request so even a silent launch presents its first frame. */
+	/* Start at 1 so the first screen appears even if nobody touches a
+	 * button. Later a new press and a change of song time can both set this
+	 * to 1 in the same turn. We still draw only once. */
 	int redraw = 1;
-	/* Poll system exit at the frame boundary. START can also end this
-	 * iteration immediately, before any more audio or drawing requests. */
+	/* Each trip handles one controller reading and any replies that have
+	 * arrived. The loop continues only while we want to run AND the PSP has
+	 * not requested exit. The ! turns an exit request into a false
+	 * condition. */
 	while (is_running && !psp_exit_requested()) {
-		/* Decide the first screen before sampling its device indicators.
-		 * Missing demo files leave Home and the empty queue intact. */
+		/* During startup use the first file reply to choose Home or Now
+		 * Playing. file_worker_poll() checks once and returns immediately, so a
+		 * slow file cannot stop us reading START. */
 		if (preparing) {
 			const FileResult *demo = file_worker_poll();
+			/* NULL means that the worker has no answer yet. Leave
+			 * preparing set so the next frame tries again. */
 			if (demo) {
+				/* demo is an address. The expression demo->opened reads the
+				 * opened field at that address. A reply saying the song was
+				 * missing is still an answer. Keep Home in that case, then
+				 * clear preparing for either outcome. */
 				if (demo->opened) {
 					folder_queue_prepare_demo(&demo->track);
 					app_state.active_screen = AUDIO_PLAYER;
@@ -87,8 +120,16 @@ int main(void) {
 				preparing = 0;
 			}
 		}
+		/* The & here means "address of". The button handler can set our redraw
+		 * variable directly. Its separate return value tells us whether START
+		 * was pressed. */
 		is_running = update_current_screen(&redraw, preparing);
+		/* START also works while we check for the demo. Break goes to
+		 * the cleanup calls after the loop, skipping the rest of this turn. */
 		if (!is_running) break;
+		/* While the first file is still being checked, wait for the next
+		 * display refresh. continue goes straight back to the while condition.
+		 * We can check START again without trying to draw a screen too early. */
 		if (preparing) {
 			/* Keep START responsive while waiting for startup file I/O. */
 			sceDisplayWaitVblankStart();
@@ -98,6 +139,9 @@ int main(void) {
 		 * over completion of the old song in the same frame. */
 		mp3_update();
 		PlaybackState status = mp3_state();
+		/* First check whether the song finished by itself. Only then does &&
+		 * call folder_queue_skip(1). If another song exists, read its new state
+		 * immediately so its title never appears beside Finished. */
 		if (status == PLAYBACK_FINISHED && folder_queue_skip(1)) {
 			status = mp3_state();
 			redraw = 1;
@@ -106,48 +150,66 @@ int main(void) {
 		/* Apply file results after selection changes. A newer request
 		 * invalidates old work before it can reach the visible state. */
 		const FileResult *files = file_worker_poll();
+		/* files is NULL when there is no reply. C checks the left side of &&
+		 * first, so it only looks inside a real reply. A folder address means
+		 * the worker has finished listing a directory. */
 		if (files && files->folder) {
 			file_browser_accept(files->folder);
+			/* Remember the listing while away from Files, but redraw it
+			 * only when its rows are visible. */
 			if (app_state.active_screen == FILE_BROWSER) redraw = 1;
 		} else if (files) {
-			/* Only Now Playing shows tags and the cover. The other screens
-			 * use the filename and need no extra frame for metadata. */
+			/* The remaining kind of reply describes a song. Assignment copies the
+			 * letters of the title and artist into app_state. For the picture it
+			 * copies just an address. The actual picture stays in the file
+			 * thread's memory. Save the reply now because the next poll can reuse
+			 * it. */
 			app_state.track = files->track;
+			/* A title arriving in the background should not wake a screen
+			 * that never displays it. */
 			if (app_state.active_screen == AUDIO_PLAYER) redraw = 1;
 		}
 
+		/* Zero keeps invisible timer ticks from triggering a redraw. */
+		unsigned int elapsed = 0;
 		/* Home never displays a timer. Files hides it while idle or in
 		 * error. Now Playing also shows progress when paused or finished. */
-		unsigned int elapsed = 0;
 		if (app_state.active_screen == AUDIO_PLAYER ||
 		    (app_state.active_screen == FILE_BROWSER &&
 		     status != PLAYBACK_IDLE && status != PLAYBACK_ERROR)) {
 			elapsed = mp3_seconds();
 		}
-		/* Render from this exact sample. A worker update during drawing
-		 * will be detected on the next pass through the loop. */
+		/* Use one reading for the whole screen. If the sound thread counts
+		 * another second while we draw, we will notice on the next trip. This
+		 * keeps the clock and the progress bar in agreement. */
 		if (status != app_state.playback || elapsed != app_state.elapsed) {
 			app_state.playback = status;
 			app_state.elapsed = elapsed;
 			redraw = 1;
 		}
-		/* Keep the pending redraw until all visible rows belong to the UI.
-		 * The idle branch yields a frame even when scanning a slow folder. */
+		/* Two things must be true before drawing. Something changed, and the
+		 * current screen has enough information to draw safely. Files has to
+		 * wait for complete rows or an error message. Leave redraw set while it
+		 * waits. */
 		if (redraw && (app_state.active_screen != FILE_BROWSER || file_browser_ready())) {
-			/* Every screen paints the full visible area. The previous
-			 * front buffer can keep its older image until the next change. */
+			/* Draw into the image the LCD is not showing. Swap the two images only
+			 * once the new one is complete. Clear redraw so an unchanged screen
+			 * takes no drawing work next time. */
 			framebuffer_begin_frame();
 			render_current_screen();
 			framebuffer_swap_buffers();
 			redraw = 0;
 		} else {
-			/* Yield until the next display refresh instead of polling
-			 * continuously. */
+			/* Let the PSP sleep until the LCD starts its next refresh. Otherwise
+			 * we would keep asking the same questions as fast as the processor
+			 * could run. */
 			sceDisplayWaitVblankStart();
 		}
 	}
 
-	/* Only final shutdown waits for workers, with a deadline for each. */
+	/* We have left the loop, so there are no more button presses to handle.
+	 * Give each background thread a short time to stop using its files and
+	 * memory before exiting. */
 	mp3_shutdown();
 	file_worker_shutdown();
 	/* End GPU use before freeing the textures it sampled. */
@@ -161,19 +223,20 @@ int main(void) {
 
 </details>
 
-### [`folder_queue_prepare_demo`](../src/audio/folder_queue.c#L43)
+### [`folder_queue_prepare_demo`](../src/audio/folder_queue.c#L62)
 
-Only a successful startup file result installs this one-song listing.
-The UI copies the record before the next poll. A missing demo leaves
-the initial empty selection on Home.
+The worker already opened demo/track.mp3 and read its details. Fill row zero
+with that name, then set the listener's position to 1 of 1. Nothing calls
+the audio thread yet. That is why Ready is silent until Cross.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 void folder_queue_prepare_demo(const TrackInfo *info) {
-    /* Startup precedes all scans. Static initialization leaves zero
-     * directories and a single playable row at index zero. */
+    /* This is the first list we create. C set the unused fields of these
+     * long-lived arrays to zero before main() ran. In particular there
+     * are no directory rows before this one song. */
     MusicFolder *demo = &folders[0];
     strcpy(demo->path, "demo");
     strcpy(demo->entries[0].name, "track.mp3");
@@ -186,131 +249,171 @@ void folder_queue_prepare_demo(const TrackInfo *info) {
 
 </details>
 
-### [`update_current_screen`](../src/main.c#L40)
+### [`update_current_screen`](../src/main.c#L58)
 
-The expression `pad.Buttons & ~previous` keeps only buttons that just went
-down. The return after dispatching Now Playing input prevents one Square
+Cross opens Files on Home and selects a song in Files. If we acted on every
+reading of a held button, one long press could do both. We remember which
+buttons were already down and pass along only the ones that just went down.
+
+There are two answers to give main(). The return value says whether to keep
+running. Writing 1 through the redraw pointer says that something visible
+changed. A press can change the screen and still let the program keep
+running.
+
+<details>
+<summary>Read the full function</summary>
+
+The [input reader](functions/controls.md#controls_read) remembers the last
+good reading across screen changes and picks the actions for this turn.
+The return after dispatching Now Playing input prevents one Square
 press from invoking both Stop in the player and Pause in the browser.
 The function returns whether the application should continue. Its pointer
 parameter lets the caller keep a pending redraw while input adds another
 reason to draw. Ignored input leaves that flag untouched.
 The [device poll](003-device-status.md#now_playing_poll) receives the
-complete sample so a held switch remains visible across updates.
-
-<details>
-<summary>Read the full function</summary>
+current position of HOLD so the label stays visible until release.
 
 ```c
 static int update_current_screen(int *redraw, int preparing) {
-	/* A static local starts at zero and keeps the last successful button
-	 * mask between calls. The pad structure holds just this sample. */
-	static unsigned int previous;
-	SceCtrlData pad;
-	/* A failed or empty read leaves pad unusable. Keep running and preserve
-	 * the previous mask until a valid sample arrives. */
-	if (sceCtrlReadBufferPositive(&pad, 1) <= 0) return 1;
-	/* The bitwise complement ~previous masks out buttons already held. */
-	unsigned int pressed = pad.Buttons & ~previous;
-	previous = pad.Buttons;
-	/* START wins over every screen action. Zero asks main to leave its
-	 * loop. */
-	if (pressed & PSP_CTRL_START) return 0;
-	/* Only exit is meaningful before the first screen is known. */
+	/* Keep the actions and HOLD position only for this turn. */
+	InputSample input;
+	/* On failure neither field is ready. Try again on the next turn. */
+	if (!controls_read(&input)) return 1;
+
+	/* A single number can contain several actions, one per bit. */
+	unsigned int actions = input.actions;
+	/* Allow exit even before the first screen is ready. */
+	if (actions & ACTION_EXIT) return 0;
+	/* We still read the controller above so holding Cross through startup
+	 * cannot accidentally start the demo when it appears. */
 	if (preparing) return 1;
-	/* Now Playing gives Cross and Square different meanings. Returning
-	 * here prevents either action leaking through to the browser. */
+
+	/* Now Playing owns the device indicators as well as its commands. */
 	if (app_state.active_screen == AUDIO_PLAYER) {
-		/* Poll devices even without a press. Combine simultaneous changes
-		 * into one request without skipping the input handler. */
-		if (now_playing_poll(pad.Buttons)) *redraw = 1;
-		if (pressed && now_playing_update(pressed)) *redraw = 1;
+		/* HOLD and the headphone jack can change on a turn with no action.
+		 * Set the flag through main's pointer so its next draw includes them. */
+		if (now_playing_poll(input.hold)) *redraw = 1;
+		/* A change in volume must never swallow a simultaneous command.
+		 * Skip the handler only when there is nothing to do. */
+		if (actions && now_playing_update(actions)) *redraw = 1;
+		/* Finish here so a Play action cannot also pause in the browser. */
 		return 1;
 	}
-	/* Other screens have no device indicators. With no rising edge the
-	 * only possible update is playback, checked separately by main. */
-	if (!pressed) return 1;
-	/* A shoulder button needs a selection to show. Consume the whole sample
-	 * on a transition so the new screen gets no extra action. */
-	if ((pressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) && app_state.queue.count) {
+
+	/* Home and Files have no device indicators. With no action there is
+	 * nothing left to check here. Main still checks for playback changes. */
+	if (!actions) return 1;
+	/* A shoulder request reaches us only when a song is selected. End
+	 * this turn before the newly opened player can interpret the request. */
+	if (actions & ACTION_SHOW_PLAYER) {
 		app_state.active_screen = AUDIO_PLAYER;
 		*redraw = 1;
 		return 1;
 	}
-	/* Square is independent. In the next chain, Stop wins over Previous,
-	 * which in turn wins over Next when buttons arrive together. */
-	if (pressed & PSP_CTRL_SQUARE) mp3_toggle_pause();
-	if (pressed & PSP_CTRL_TRIANGLE) mp3_stop();
-	else if (pressed & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT)) {
-		/* A successful skip can replace the title without changing status.
-		 * At either end, the queue returns zero and we keep the old frame. */
-		int direction = (pressed & PSP_CTRL_LEFT) ? -1 : 1;
+
+	/* Outside Now Playing, Pause affects an existing song only. It can
+	 * arrive together with another command, such as moving down a row. */
+	if (actions & ACTION_PLAY_PAUSE) mp3_toggle_pause();
+	/* The input reader gives us at most one of Stop, Previous and Next.
+	 * Main will see Stop in the playback state it reads later this turn. */
+	if (actions & ACTION_STOP) mp3_stop();
+	else if (actions & (ACTION_PREVIOUS | ACTION_NEXT)) {
+		/* The queue uses -1 for the song before this one and +1 for the
+		 * song after it. */
+		int direction = (actions & ACTION_PREVIOUS) ? -1 : 1;
+		/* A rejected skip at either end leaves the picture unchanged. */
 		if (folder_queue_skip(direction)) *redraw = 1;
 	}
-	/* Files handles its own Cross action. From Home, Cross opens the list
-	 * and changes screens without selecting a row. */
+
+	/* Files alone owns the highlight. Let it apply movement before Confirm. */
 	if (app_state.active_screen == FILE_BROWSER) {
-		if (file_browser_screen_update(pressed)) *redraw = 1;
-	} else if (pressed & PSP_CTRL_CROSS) {
+		/* Only a visible change, such as a different row, needs a frame. */
+		if (file_browser_screen_update(actions)) *redraw = 1;
+	} else if (actions & ACTION_CONFIRM) {
+		/* Confirm on Home opens the list. File selection waits for a new
+		 * action after the browser has received its rows. */
 		file_browser_open();
 		app_state.active_screen = FILE_BROWSER;
 		*redraw = 1;
 	}
-	/* A handled press and a quiet frame both allow the loop to continue. */
+	/* Navigation and playback both leave the app running. */
 	return 1;
 }
 ```
 
 </details>
 
-### [`now_playing_update`](../src/screens/now_playing.c#L64)
+### [`now_playing_update`](../src/screens/now_playing.c#L94)
 
-The first matching branch wins. Cross resumes an existing paused worker,
+Cross means Pause while playing, Resume while paused and Play or Replay when
+stopped or finished. A second Cross while the file is still opening should
+not start the whole job again. Square stops. Left and Right choose
+neighbors. Circle or a shoulder button takes you to Files.
+
+If Square and Cross arrive together, the [input reader](functions/controls.md#controls_read)
+sends only Stop. The screen never receives a second request to start over.
+
+<details>
+<summary>Read the full function</summary>
+
+The Play/Pause action resumes an existing paused worker,
 starts a prepared song or retries after an error. During Loading it does
 nothing. Returning to Files calls the [browser](002-folder-playback.md)
 without rebuilding a populated list. The handler reports navigation and
 successful skips. A blocked skip returns zero. Main observes pause, replay
 and stop through the playback sample taken after input.
 
-<details>
-<summary>Read the full function</summary>
-
 ```c
-int now_playing_update(unsigned int pressed) {
-    /* The first matching action wins if two buttons rise together.
-     * The main loop returns after this call so Square cannot also pause. */
-    if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) {
+int now_playing_update(InputAction action) {
+    /* Back returns to browsing without stopping the song. Other actions
+     * stay on this screen and operate on the current selection. */
+    if (action == ACTION_BACK) {
         /* Restore the browser's previous rows or load the initial list when
          * the app started directly in the demo. */
         file_browser_resume();
         app_state.active_screen = FILE_BROWSER;
         /* The browser replaces the whole screen, even with no rows. */
         return 1;
-    } else if (pressed & PSP_CTRL_SQUARE) {
-        /* Stop releases playback but keeps the selection for another Cross. */
+    } else if (action == ACTION_STOP) {
+        /* Square stops the current attempt but leaves the folder selection
+         * available for replay. */
         mp3_stop();
-    } else if (pressed & PSP_CTRL_CROSS) {
-        /* Cross preserves position while playing or paused. During loading
-         * ignore it to avoid restarting a worker that has just launched.
-         * All other states start the selection from the beginning. */
+    } else if (action == ACTION_PLAY_PAUSE) {
+        /* Cross has different meanings depending on whether a worker already
+         * owns the selected song. */
         PlaybackState state = mp3_state();
+        /* Playing and Paused share one toggle that preserves position. */
         if (state == PLAYBACK_PLAYING || state == PLAYBACK_PAUSED) mp3_toggle_pause();
+        /* Loading already has a pending request. Ignore Cross until it
+         * completes. All remaining states can replay the saved selection. */
         else if (state != PLAYBACK_LOADING) folder_queue_play();
-    } else if (pressed & PSP_CTRL_LEFT) {
-        /* A signed step of -1 or +1 lets the queue enforce both boundaries. */
+    } else if (action == ACTION_PREVIOUS) {
+        /* Left asks for the preceding track. The queue returns zero at the
+         * beginning so the screen stays put.
+         * A signed step of -1 or +1 lets the queue enforce both boundaries. */
         return folder_queue_skip(-1);
-    } else if (pressed & PSP_CTRL_RIGHT) {
-        /* A rejected skip at the end leaves the display unchanged. */
+    } else if (action == ACTION_NEXT) {
+        /* Right uses the same boundary rule at the far end of the folder.
+         * A rejected skip at the end leaves the display unchanged. */
         return folder_queue_skip(1);
     }
-    /* Main compares playback after input. A pause, stop or replay can
-     * change the status without changing the selected song. */
+    /* A command like Pause does not need to repaint here. Main compares
+     * the old and new playback states after handling input, so the same
+     * change will still get a frame. */
     return 0;
 }
 ```
 
 </details>
 
-### [`folder_queue_play`](../src/audio/folder_queue.c#L80)
+### [`folder_queue_play`](../src/audio/folder_queue.c#L116)
+
+Stop leaves the position unchanged, so Cross can use the same name again.
+Pass zero to play_track() to keep the current title and cover. Position zero
+is different. It means there is no song to replay.
+
+<details>
+<summary>Read the full function</summary>
 
 The queue retains the directory, names and position across Stop.
 [play_track](002-folder-playback.md#play_track) rebuilds the path and calls
@@ -318,9 +421,6 @@ The queue retains the directory, names and position across Stop.
 before starting a worker. When replacing a song, the UI keeps the most
 recent path until the retiring worker releases the decoder. Pause retains
 the current decoder.
-
-<details>
-<summary>Read the full function</summary>
 
 ```c
 void folder_queue_play(void) {
@@ -346,11 +446,11 @@ let metadata parsing stop early without moving the audio stream.
 | TLEN | Whole seconds converted from milliseconds | Empty progress bar and `--:--` |
 | `cover.jpg` then `cover.png` | Square RGB565 thumbnail | PSPlayer placeholder |
 
-### [`track_info_defaults`](../src/audio/track_info.c#L227)
+### [`track_info_defaults`](../src/audio/track_info.c#L163)
 
-This routine uses no file access. Both the immediate UI view and the
-unpublished worker result begin with the same fallback text. Clearing
-the entire record also removes the old borrowed cover pointer.
+Erase the previous song's details first. Otherwise a song without an artist
+could appear to be by the previous singer. Looking for the last slash gives
+us both a short title and a folder name without reading the Memory Stick.
 
 <details>
 <summary>Read the full function</summary>
@@ -360,8 +460,10 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path) 
     /* Install fallback strings before opening the file. A failed read
      * must never leave the old song's artist, duration or cover visible. */
     memset(info, 0, sizeof(*info));
-    /* name and album point at the last slash in each path. If a slash is
-     * absent, use the entire input as the fallback label. */
+    /* strrchr finds the last slash. For Piano/01.mp3, name points at the
+     * slash and name + 1 points at the digit 0 at the start of 01.mp3. If
+     * there is no slash, the question mark selects the original path
+     * instead. */
     const char *name = strrchr(path, '/');
     snprintf(info->title, sizeof(info->title), "%s", name ? name + 1 : path);
     const char *album = strrchr(folder, '/');
@@ -371,25 +473,32 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path) 
 
 </details>
 
-### [`track_info_load`](../src/audio/track_info.c#L246)
+### [`track_info_load`](../src/audio/track_info.c#L193)
 
-The worker reads into its own result slot. Opening the file is enough
-for success even if no tags or cover exist. The main thread decides
-whether the result still describes the selected song.
+A playable MP3 can have no tag, no picture or both. Begin with the same
+labels the screen can already show. Read any useful text, close this copy of
+the song and then look for artwork. Only failure to open the MP3 makes the
+function return zero.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-int track_info_load(TrackInfo *info, const char *folder, const char *path) {
+int track_info_load(TrackInfo *info, const char *folder, const char *path,
+                    const atomic_uint *cancelled) {
     track_info_defaults(info, folder, path);
     /* Open a separate read stream so seeking here cannot disturb audio.
      * Failure leaves the defaults in place and skips the cover lookup. */
     FILE *file = fopen(path, "rb");
+    /* A NULL handle cannot be read or closed. Return zero to the startup
+     * probe with the path-based defaults intact. */
     if (!file) return 0;
     read_tags(info, file);
     fclose(file);
-    info->cover = load_cover(folder);
+    /* A new selection can arrive during tag parsing. Pass the same
+     * cancellation word into the decoder so it can also stop between
+     * rows. Main discards the entire result when that flag is set. */
+    info->cover = cover_load(folder, cancelled);
     /* Opening the track is enough for success even when artwork is missing. */
     return 1;
 }
@@ -397,7 +506,20 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path) {
 
 </details>
 
-### [`read_tags`](../src/audio/track_info.c#L164)
+### [`read_tags`](../src/audio/track_info.c#L67)
+
+An ID3 tag is a group of small records called frames. Here a frame means a
+named piece of information, such as the title. Each starts with a ten-byte
+header that tells us its name and how much data follows.
+
+Imagine reading a title with five bytes of data. If its header starts at
+byte 10, the data begins at 20 and the next header begins at 25. Follow pos
+through the loop to see those two moves. We move past a frame even if we
+cannot display its contents, so the following artist or album can still be
+read.
+
+<details>
+<summary>Read the full function</summary>
 
 The scratch buffer is static and holds the first 4,096 bytes of the file,
 including the ten-byte header. The parser handles plain ID3v2.3 and v2.4
@@ -405,49 +527,68 @@ text frames. It stops at a partial frame, skips unsupported encodings and
 substitutes a question mark for each byte outside printable ASCII. A large
 picture before a title can therefore leave the filename visible.
 
-<details>
-<summary>Read the full function</summary>
-
 ```c
 static void read_tags(TrackInfo *info, FILE *file) {
-    /* Only inspect the first 4 KiB. Larger tags still play through stream_start. */
+    /* Keep just the first 4,096 bytes in reusable memory. A field that
+     * starts farther into a large tag will be missing here. The audio
+     * decoder can still skip the entire tag to reach the music. */
     static unsigned char tag[4096];
     /* Only the bytes returned by fread belong to this track. Require a full
      * header, ID3 signature and supported major version before indexing it. */
     size_t bytes = fread(tag, 1, sizeof(tag), file);
+    /* Test the length first. A short read must never reach the version byte
+     * at tag[3]. Only ID3v2.3 and v2.4 use the frame layouts below. */
     if (bytes < 10 || memcmp(tag, "ID3", 3) || (tag[3] != 3 && tag[3] != 4)) return;
-    /* Unsynchronisation and extended headers require extra parsing.
-     * In either case use the filename rather than guessing frame offsets. */
+    /* The mask 0xc0 picks out the two top bits of the tag's flags. Either
+     * flag changes the way we would have to read the tag. Keep the
+     * filename as the title instead of guessing where a field begins. */
     if (tag[5] & 0xc0) return;
     /* end is the first byte outside the tag. Clamp it to the bytes actually
      * read so a large tag cannot expose stale scratch data. */
     size_t end = 10 + read_size(tag + 6, 7);
+    /* Clamp to this read. Bytes beyond it can still hold the previous
+     * track's tag because the scratch array is static. */
     if (end > bytes) end = bytes;
-    /* pos skips the tag header. Each iteration needs a complete frame
-     * header, then advances by the variable payload length inside the loop. */
+    /* pos starts after the ten-byte tag header. There is no increment in
+     * the for statement because each frame has a different byte length.
+     * Stop when another complete frame header cannot fit. */
     for (size_t pos = 10; pos + 10 <= end;) {
-        /* frame points at the four-byte field name. Only version 4 frame
-         * sizes use seven bits per byte. Version 3 uses all eight. */
+        /* frame points at this field's four-letter name. The next four
+         * bytes hold the length. Version 4 gives us seven useful bits per
+         * byte and version 3 gives us eight. Move pos past all ten header
+         * bytes. */
         const unsigned char *frame = tag + pos;
         unsigned int size = read_size(frame + 4, tag[3] == 4 ? 7 : 8);
         pos += 10;
-        /* pos now points past the ten-byte frame header. Subtraction
-         * lets us check an untrusted size before adding it to pos. */
+        /* A size of zero can mark unused space. A size larger than the
+         * bytes remaining means we do not have the complete field. Stop
+         * here in either case to avoid reading outside the array. */
         if (!size || size > end - pos) break;
-        /* Keep a pointer to this payload and advance pos first. A later
-         * continue will therefore begin at the next frame. */
+        /* Keep data pointing at the field while moving pos on to the next
+         * header. A continue below jumps straight back to the loop test.
+         * Without this move we could read the same unsupported field
+         * forever. */
         const unsigned char *data = tag + pos;
         pos += size;
-        /* Byte zero selects the text encoding. Only printable ASCII
-         * bytes survive the Latin-1 and UTF-8 paths. A multibyte character
-         * can produce several question marks. Skip flagged formats. */
+        /* We need at least an encoding byte and one character. Skip
+         * special frame formats and text in unsupported encodings. The
+         * size test comes before data[0] so C never reads a missing byte.
+         * Values 0 and 3 indicate Latin-1 and UTF-8. */
         if (frame[9] || size < 2 || (data[0] != 0 && data[0] != 3)) continue;
-        /* n counts copied bytes. Skip the encoding marker, stop at a zero
-         * byte or either buffer limit, and leave room for the final zero. */
+        /* text is temporary space for this one field. n counts how many
+         * bytes have already been placed in it. Keep one place for the
+         * zero that ends a C string. */
         char text[96];
         unsigned int n = 0;
+        /* n counts accepted characters. The source starts one byte later
+         * because data[0] describes the encoding. Stop at the terminator
+         * or either limit. */
         while (n + 1 < size && n + 1 < sizeof(text) && data[n + 1]) {
-            /* Replace a nonprintable byte with one visible question mark. */
+            /* Keep bytes 32 through 126, the printable ASCII range. Show
+             * a question mark for any other byte. A single accented
+             * letter stored in several bytes may therefore show up as
+             * several question marks. The ++ moves to the next output
+             * position after writing this one. */
             unsigned char ch = data[n + 1];
             text[n++] = ch >= 32 && ch < 127 ? ch : '?';
         }
@@ -457,8 +598,13 @@ static void read_tags(TrackInfo *info, FILE *file) {
         /* Empty fields preserve defaults. Compare exactly four bytes
          * because these frame IDs have no C string terminator. */
         if (!n) continue;
+        /* TIT2 means song title. memcmp returns zero when the four bytes
+         * match, so ! turns a match into true. We use four bytes exactly
+         * because no zero separates the name from its length. */
         if (!memcmp(frame, "TIT2", 4)) strcpy(info->title, text);
+        /* TPE1 names the performing artist. */
         else if (!memcmp(frame, "TPE1", 4)) strcpy(info->artist, text);
+        /* TALB supplies an album label in place of the folder name. */
         else if (!memcmp(frame, "TALB", 4)) strcpy(info->album, text);
         /* TLEN stores milliseconds as decimal text. The demo's 94200
          * becomes 94 whole seconds, displayed as 01:34. */
@@ -469,23 +615,28 @@ static void read_tags(TrackInfo *info, FILE *file) {
 
 </details>
 
-### [`read_size`](../src/audio/track_info.c#L143)
+### [`read_size`](../src/audio/track_info.c#L32)
 
-ID3 stores some lengths in four groups of seven bits. For example,
-`00 00 08 00` denotes 1,024 bytes in the demo's tag header. The same
-bytes would mean 2,048 for a v2.3 frame length. The high-bit check prevents
-a malformed seven-bit group from extending the scan.
+Some tag versions use seven bits of each byte for a number and others use
+all eight. Take the four bytes 0, 0, 1, 0. With seven bits per step they
+mean 128. With eight bits they mean 256. Choosing the wrong rule would land
+us in the middle of the next piece of text.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 static unsigned int read_size(const unsigned char *bytes, int bits) {
-    /* Append four groups in file order. In seven-bit mode, 128 and above
-     * set a forbidden bit, so return the parser's stop value. */
+    /* Start at zero. We know the length occupies exactly four bytes, so i
+     * takes the values 0 through 3. Each turn makes space for one more
+     * group of bits on the right of the answer. */
     unsigned int value = 0;
     for (int i = 0; i < 4; ++i) {
+        /* This validation applies only to seven-bit groups. An eight-bit
+         * frame length can legitimately contain 0x80. */
         if (bits == 7 && bytes[i] > 127) return 0;
+        /* The shift multiplies value by 128 or 256. The vertical bar puts
+         * the new byte into the space the shift just cleared. */
         value = (value << bits) | bytes[i];
     }
     /* The complete value is a byte count. The frame reader treats zero as
@@ -496,141 +647,28 @@ static unsigned int read_size(const unsigned char *bytes, int bits) {
 
 </details>
 
-### [`load_cover`](../src/audio/track_info.c#L81)
-
-The UI checks the folder key before opening any image. On a miss, the
-loop tries `cover.jpg` first. A missing, corrupt or oversized JPEG lets
-the loop try `cover.png`. A successful decode ends the loop immediately.
-The input limit is 512 pixels on each axis. If both attempts fail, the
-empty key lets the next selection try again and the screen shows a placeholder.
-
-The demo's 250 × 250 image becomes a 168 × 168 thumbnail. A rectangular
-image is cropped around its center. The loader reads only the sampled
-pixels from the decoded buffer, calls [cover_pixel](#cover_pixel) for
-each one and then frees that buffer. A 256 × 256 RGB565 page costs 131,072 bytes.
-The visible 168 × 168 crop occupies 56,448 bytes within that page.
-The loader writes back the populated rows to RAM for the GE. An edit to an already loaded cover becomes visible after switching
-folders or restarting the app. Embedded pictures and the
-[disk cache](architecture.md#album-artwork-cache) are still pending.
-
-<details>
-<summary>Read the full function</summary>
-
-```c
-static const TextureRegion *load_cover(const char *folder) {
-    /* strcmp returns zero on a match. Clear a mismatched key before
-     * decoding so failure cannot attach the old pixels to the new folder. */
-    if (!strcmp(folder, cover_folder)) return &cover_region;
-    cover_folder[0] = 0;
-    /* The order preserves existing JPEG covers. The names are constant
-     * across calls, while the temporary path belongs to this selection. */
-    static const char *const names[] = {"cover.jpg", "cover.png"};
-    char path[MP3_PATH_SIZE];
-    /* A successful decode sets the dimensions in pixels and channel count.
-     * Keep the native byte layout so RGB covers need no extra alpha byte. */
-    int width, height, channels;
-    unsigned char *image = NULL;
-    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
-        /* snprintf counts bytes excluding the terminating zero. Skip errors
-         * and truncated paths so we never open a partial filename. */
-        int length = snprintf(path, sizeof(path), "%s/%s", folder, names[i]);
-        if (length < 0 || (size_t)length >= sizeof(path)) continue;
-
-        /* Missing, invalid and oversized files leave image NULL. Stop at
-         * the first success so only one decoded image needs storage. */
-        image = stbi_load(path, &width, &height, &channels, STBI_default);
-        if (image) break;
-    }
-    /* Leave the key empty and let the screen draw its placeholder. */
-    if (!image) return NULL;
-
-    /* Sample a centered square. A 400 by 300 cover drops 50 columns on
-     * each side. Integer division picks one source pixel per output pixel. */
-    int side = width < height ? width : height;
-    /* y and x count destination pixels. Compute the source row once per
-     * output row, then map each column within the same crop. */
-    for (int y = 0; y < COVER_SIZE; ++y) {
-        int row = (height - side) / 2 + y * side / COVER_SIZE;
-        for (int x = 0; x < COVER_SIZE; ++x) {
-            int col = (width - side) / 2 + x * side / COVER_SIZE;
-            /* Convert the source pixel index to a byte offset using the
-             * decoded layout. Only sampled pixels need conversion. */
-            const unsigned char *p = image + channels * (row * width + col);
-            /* Skip texture padding between adjacent visible rows. */
-            pixels[y * COVER_TEXTURE_SIZE + x] = cover_pixel(p, channels);
-        }
-    }
-    /* The static thumbnail now holds every output pixel. Free the temporary
-     * image before marking this folder reusable and lending out the pixels. */
-    stbi_image_free(image);
-    /* The GE reads RAM directly. Write back only the populated rows,
-     * once per successful conversion, before publishing the folder key. */
-    sceKernelDcacheWritebackRange(pixels, COVER_TEXTURE_SIZE * COVER_SIZE * sizeof(*pixels));
-    snprintf(cover_folder, sizeof(cover_folder), "%s", folder);
-    return &cover_region;
-}
-```
-
-</details>
-
-### [`cover_pixel`](../src/audio/track_info.c#L50)
-
-The decoder reports the number of bytes per pixel. For a grayscale PNG,
-one byte supplies all three colors. A second byte supplies opacity. For
-color images, the first three bytes hold red, green and blue and an
-optional fourth byte supplies opacity. Keeping this layout saves one byte
-per RGB pixel compared with expanding every cover to RGBA.
-
-The PSP thumbnail has no space for opacity, so the conversion blends
-transparent pixels with white once during selection. For example, red
-with opacity 128 becomes (255, 127, 127). Packing into five red bits,
-six green bits and five blue bits loses some precision. When the screen
-expands those values it shows (255, 125, 123), the pink pixel checked by
-the [folder artwork test](003-playback-tests.md#folder-artwork).
-
-<details>
-<summary>Read the full function</summary>
-
-```c
-static unsigned short cover_pixel(const unsigned char *p, int channels) {
-    /* Gray images store brightness in byte zero. Repeat it for all three
-     * colors. Only RGB and RGBA have separate green and blue bytes. */
-    unsigned int red = p[0];
-    unsigned int green = channels >= STBI_rgb ? p[1] : red;
-    unsigned int blue = channels >= STBI_rgb ? p[2] : red;
-
-    /* Only gray-alpha and RGBA store opacity in the last byte. RGB565 has
-     * no alpha bits, so blend with the white Now Playing background once.
-     * Alpha 0 gives white and 255 keeps the color. Add 127 to round the
-     * division by 255 to the nearest integer. */
-    if (channels == STBI_grey_alpha || channels == STBI_rgb_alpha) {
-        unsigned int alpha = p[channels - 1];
-        red = 255 - ((255 - red) * alpha + 127) / 255;
-        green = 255 - ((255 - green) * alpha + 127) / 255;
-        blue = 255 - ((255 - blue) * alpha + 127) / 255;
-    }
-
-    /* Keep the high bits of each channel. Red occupies bits 0..4,
-     * green 5..10 and blue 11..15 in the PSP's RGB565 layout. */
-    return (red >> 3) | ((green >> 2) << 5) | ((blue >> 3) << 11);
-}
-```
-
-</details>
+The worker passes the same cancellation flag from the request through
+the [row decoders](006-artwork.md#cover_load). Follow that walkthrough for
+the complete JPEG and PNG functions, a worked crop and the texture lifetime.
 
 ## Drawing the screen
 
-### [`render_current_screen`](../src/main.c#L103)
+### [`render_current_screen`](../src/main.c#L132)
 
-One screen draws each frame. The main loop owns the swap, so no screen can present a half-drawn frame through this dispatch.
+Suppose Cross just changed active_screen from HOME to FILE_BROWSER. The
+switch now calls only the file browser. Its drawing goes into a second image
+in memory while the LCD keeps showing Home. Main shows the new image after
+the whole screen is ready.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 static void render_current_screen(void) {
-	/* Each break ends this dispatch after one renderer. Falling through
-	 * would let the next screen paint over the first. */
+	/* C starts at the matching case and keeps running down the page until
+	 * break. Without the break after HOME we would also draw Files on top of
+	 * it. The default gives us a usable screen even if the saved number is
+	 * wrong. */
 	switch (app_state.active_screen) {
 		case HOME:
 			home_screen_render();
@@ -651,7 +689,18 @@ static void render_current_screen(void) {
 
 </details>
 
-### [`now_playing_render`](../src/screens/now_playing.c#L180)
+### [`now_playing_render`](../src/screens/now_playing.c#L256)
+
+Follow the calls from top to bottom as if looking at the screen. The heading
+says what is happening now. The button label says what Cross will do next.
+For example, when the heading says Playing the button should say Pause.
+
+The main loop has already gathered the information for this frame. All the
+drawing calls use those same values so a song change cannot put the new
+title next to the old artist.
+
+<details>
+<summary>Read the full function</summary>
 
 The screen borrows `app_state.track` and reads main's playback sample.
 Its clock and bar use `app_state.elapsed` even if another block of audio
@@ -661,9 +710,6 @@ pixel apart for weight. The UI shows 35 bytes per line even though the
 metadata record has space for 95 plus the terminating zero.
 The [status row](003-device-status.md#draw_device_status) reads the
 latest cached device snapshot just below the playback controls.
-
-<details>
-<summary>Read the full function</summary>
 
 ```c
 void now_playing_render(void) {
@@ -678,8 +724,10 @@ void now_playing_render(void) {
      * field after drawing the preceding string. */
     char text[48];
     framebuffer_clear(WHITE);
-    /* Paint 30 horizontal strips. The base intensity c decreases by two per
-     * row and the small channel offsets give the header a cool tint. */
+    /* The graphics chip draws one thin rectangle per turn. Start at row 0
+     * and finish at 29. Each row lowers c by two, so the top is lighter
+     * than the bottom. Small differences in red, green and blue give the
+     * strip a cool tint. */
     for (int y = 0; y < 30; ++y) {
         unsigned int c = 251 - 2 * y;
         framebuffer_fill_rect(0, y, 480, 1, framebuffer_rgb(c, c + 1, c + 4));
@@ -687,18 +735,19 @@ void now_playing_render(void) {
     framebuffer_fill_rect(0, 30, 480, 1, 0xff9c938b);
     framebuffer_text(15, 11, states[state], BLUE);
     framebuffer_text(201, 11, "Now Playing", INK);
-    /* Align the end of the queue label at x = 465 by subtracting its full
-     * width, seven pixels per byte. */
+    /* Keep the right edge fixed as the song count grows. Each letter
+     * advances seven pixels, so a six-character label starts 42 pixels to
+     * the left of 465. */
     snprintf(text, sizeof(text), "%d of %d", app_state.queue.position, app_state.queue.count);
     framebuffer_text(465 - 7 * (int)strlen(text), 11, text, INK);
 
     draw_cover(track);
     snprintf(text, sizeof(text), "%.35s", track->title);
-    /* The SDK bitmap font advances seven pixels per byte. Limit each
+    /* The PSP font advances seven pixels per byte. Limit each
      * line to 35 bytes and offset a second title pass by one pixel for weight. */
     framebuffer_text(208, 72, text, INK);
     framebuffer_text(209, 72, text, INK);
-    /* A zero first byte marks an empty artist. Use a display-only fallback
+    /* A zero in the first byte means an empty artist. Use a display-only fallback
      * without changing the stored tag. */
     snprintf(text, sizeof(text), "%.35s", track->artist[0] ? track->artist : "Unknown artist");
     framebuffer_text(208, 95, text, BLUE);
@@ -709,8 +758,9 @@ void now_playing_render(void) {
     framebuffer_text(416, 170, "Next >", GRAY);
     framebuffer_fill_rect(279, 159, 108, 30, BLUE);
     framebuffer_fill_rect(280, 160, 106, 1, 0xfff6bc71);
-    /* Point at a literal for the current action. The default label covers
-     * Ready, Loading and Error, although input ignores Cross while loading. */
+    /* Pick the words that describe the next press. The first matching
+     * question mark wins. Loading also shows Play, but the button handler
+     * ignores that press until opening finishes. */
     const char *action = state == PLAYBACK_PLAYING ? "X  Pause" :
                          state == PLAYBACK_PAUSED ? "X  Resume" :
                          state == PLAYBACK_FINISHED ? "X  Replay" : "X  Play";
@@ -727,12 +777,12 @@ void now_playing_render(void) {
 
 </details>
 
-### [`draw_cover`](../src/screens/now_playing.c#L107)
+### [`draw_cover`](../src/screens/now_playing.c#L148)
 
-The border and shadow sit behind the image. The loader defines a
-168 × 168 region on a 256-wide texture. Rows start 512 bytes apart.
-The screen places that region at (19, 47). The destination has its
-own 512-pixel stride with four bytes per pixel.
+The photo starts at LCD position (19, 47). The shadow and border extend past
+that square. Drawing them first lets us put the photograph on top. While a
+cover is loading or if the folder has none, fill exactly the same space so
+the rest of the layout stays still.
 
 <details>
 <summary>Read the full function</summary>
@@ -748,6 +798,8 @@ static void draw_cover(const TrackInfo *track) {
     if (track->cover) {
         framebuffer_draw_region(COVER_X, COVER_Y, track->cover);
     } else {
+        /* Pending, missing and unusable artwork all use this same fallback. No
+         * file lookup runs during rendering. */
         framebuffer_fill_rect(COVER_X, COVER_Y, COVER_SIZE, COVER_SIZE, 0xffe8e4df);
         framebuffer_text(77, 127, "PSPlayer", GRAY);
     }
@@ -756,12 +808,12 @@ static void draw_cover(const TrackInfo *track) {
 
 </details>
 
-### [`draw_progress`](../src/screens/now_playing.c#L127)
+### [`draw_progress`](../src/screens/now_playing.c#L176)
 
-The sample has a TLEN value of 94,200 ms. At 47 elapsed seconds the
-348-pixel bar is half full. Integer division gives whole seconds. A
-missing duration still allows elapsed time to advance, and a duration
-shorter than the audio cannot overflow the bar.
+The audio thread knows how many seconds it has sent to the PSP. The total
+length is a separate piece of text inside some MP3s. We can always show
+elapsed time. We can only calculate a fraction when the total is known. That
+is why you can see a moving clock beside an empty bar.
 
 <details>
 <summary>Read the full function</summary>
@@ -776,11 +828,15 @@ static void draw_progress(unsigned int duration, unsigned int elapsed) {
     /* A zero duration means the tag supplied no usable length. The elapsed
      * clock still works and the total becomes a placeholder. */
     if (duration) snprintf(text, sizeof(text), "%02u:%02u", duration / 60, duration % 60);
+    /* A missing duration means unknown length. Show dashes so the user can
+     * distinguish it from a zero-second recording. */
     else strcpy(text, "--:--");
     framebuffer_text(423, 231, text, GRAY);
-    /* The 350-pixel outline leaves 348 pixels inside. At 47 of 94
-     * seconds the fill is 174 pixels. Guard zero and cap late audio at
-     * the right edge because the metadata is only an estimate. */
+    /* The one-pixel border at each end leaves 348 pixels to fill. At 47
+     * of 94 seconds we fill 174. Read the outer question mark first.
+     * Unknown length gives zero. Otherwise the inner question mark caps
+     * the bar at 348 if the song outlasts its tag. Multiply before
+     * dividing so integer division does not turn 47/94 into zero. */
     int width = duration ? (elapsed >= duration ? 348 : (int)(348 * elapsed / duration)) : 0;
     framebuffer_fill_rect(65, 230, 350, 10, 0xffb9aea6);
     framebuffer_fill_rect(66, 231, 348, 8, 0xffe7e4e1);

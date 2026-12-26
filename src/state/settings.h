@@ -1,6 +1,11 @@
 /**
- * @file
- * @brief Keep the validated theme name in main-thread storage.
+ * @file settings.h
+ * @brief Get the theme name the player decided to use.
+ *
+ * At startup call initSettingsState(), then ask getActiveThemeName() for the
+ * current name. If the settings file was missing or contained a name we
+ * cannot use, the getter still supplies a built-in choice. The returned name
+ * lives in settings.c and should be left unchanged.
  */
 #pragma once
 
@@ -10,14 +15,23 @@
 #define SETTINGS_ACTIVE_THEME_MAX 32
 
 /**
- * @brief Restore defaults, then try the runtime, release and source settings
- *        in order.
- * @return 1 if a valid theme name was loaded, 0 if defaults remain active.
+ * @brief Choose the first usable theme setting or keep the built-in name.
+ *
+ * Call once before loading pictures. If no file opens, the player tries
+ * to create store/settings.ini beside the application. A readable file
+ * with a bad name stays untouched. In both cases getActiveThemeName()
+ * still gives the loader a usable name, even if writing failed.
  */
-int initSettingsState(void);
+void initSettingsState(void);
 
 /**
- * @brief Borrow the current theme directory name.
+ * @brief Return the folder name chosen during startup.
+ *
+ * Use this when building the path to a picture. The name belongs to
+ * settings.c. Leave it unchanged and do not free it. Copy the letters
+ * yourself if you need to keep an earlier choice through another
+ * initialization.
+ *
  * @return Static string whose contents can change on settings initialization.
  */
 const char *getActiveThemeName(void);

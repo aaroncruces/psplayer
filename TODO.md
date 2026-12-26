@@ -62,6 +62,7 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [ ] Set separate PSP-1000 RAM and VRAM budgets, including thread stacks and temporary decoding space.
 - [ ] Preallocate audio and graphics buffers and reuse library pages, artwork storage, and worker scratch space.
 - [ ] Keep playback and the current track list independent of the visible tab.
+- [x] Separate the [current controls](specs/functions/controls.md) from screen behavior. Keep the existing commands and HOLD display.
 - [ ] Implement the [default controls](specs/controls.md), including tap, hold, and release handling.
 - [ ] Load one editable `store/controls.ini` at startup. Test missing and conflicting bindings and update button prompts.
 
@@ -106,6 +107,7 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 - [x] Choose [folder artwork before embedded front covers](specs/first-release.md#album-artwork).
 - [x] Load `cover.jpg` then `cover.png` on selection, reuse the folder thumbnail and [check fallback during MP3 playback in PPSSPP](specs/003-playback-tests.md#folder-artwork).
+- [x] [Measure the decoders](specs/004-mvp-alignment.md#step-6-evidence) and sample rows into a reusable texture with cancellation between rows.
 - [ ] Build the [texture cache](specs/architecture.md#album-artwork-cache) during discovery. Share folder covers across tracks.
 - [ ] Enforce a build-time disk limit (initially 64 MiB). Test a full cache with a reduced limit and least-recently-used eviction.
 - [ ] Test a folder with different embedded pictures. Confirm one folder texture and zero embedded picture extractions. Remove the folder cover and refresh to verify per-track fallback.
@@ -134,7 +136,7 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [ ] Define the logical sizes of PSP button and playback icons and their screen anchors before packing those assets.
 - [ ] Draw text, icons, album art, controls, and overlays on the GPU using reusable textures and geometry.
 - [x] Skip unchanged frames and verify that playback and input remain responsive.
-- [ ] Create the iPod Classic-inspired default theme and document how to override individual elements.
+- [ ] Create the iPod Classic-inspired default theme and document how to override individual elements. Review [Home without a demo](specs/theme-design.md#current-visual-baseline), Files and Now Playing together.
 - [ ] Build the [desktop theme converter](specs/theme-design.md) for PNG and BMP sources.
 - [ ] Pack compatible UI elements into shared texture atlases and test drawing each region. Measure GPU memory separately from the artwork disk cache.
 - [ ] Load prepared textures at startup with fallbacks for missing or invalid assets.
@@ -146,7 +148,9 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [ ] Test first launch, playback, browsing, and restart in PPSSPP targeting the PSP-1000.
 - [ ] Repeat on the PSP-3000 with PSPLink. Check audio continuity while scrolling and switching tabs.
 - [ ] Verify on a physical PSP-1000 when available and record results separately.
-- [ ] Measure memory use, responsiveness, and battery drain during playback.
+- [x] Compare [PSP-3000 playback timing, heap and stack readings](specs/004-mvp-alignment.md#runtime-measurements) at `-O0` and `-O2`.
+- [x] [Save 304 KiB on Home](specs/004-mvp-alignment.md#home-texture-memory) with the same pixels and no extra file reads during drawing.
+- [ ] Measure whole-player peak memory during browsing and playback, physical button response and untethered battery drain.
 - [ ] Instrument heap calls and verify zero allocations and frees in steady-state audio and rendering loops.
 
 ## Later releases

@@ -12,17 +12,30 @@ linker's naming convention. The normal build goes straight to the SDK.
 
 ## 1. Read the physical controller and add one tap
 
-[`__wrap_sceCtrlReadBufferPositive`](../../tests/psplink/usb_input.c#L77)
+[`__wrap_sceCtrlReadBufferPositive`](../../tests/psplink/usb_input.c#L102)
 runs when the main loop asks for a controller sample. The first call
 registers a 4 KiB queue on PSPLink channel 5. If another client owns the
 channel, physical input still works. The driver updates the queue size,
 so the C declaration uses `volatile` to read the current value.
 
+
+For example, the computer sends 0xAE for Cross. The A at the front marks a
+request, and E is hexadecimal for 14. Shifting a single 1 left by 14 places
+selects the Cross bit. If that bit is allowed, turn it on for this reading
+and send 0xBE back to acknowledge it.
+
+The next reading comes from the real controller again. A single test press
+therefore releases on its own unless the listener is holding the physical
+button.
+
 ```c
 int __wrap_sceCtrlReadBufferPositive(SceCtrlData *pad, int count) {
-    /* Preserve the physical read result. The -2 sentinel limits
-     * registration to the initial read, even when the channel is busy. */
+    /* Ask the real PSP controller for its readings first. samples counts
+     * how many it returned. We must give that same number back because we
+     * edit a reading in place rather than adding another one. */
     int samples = __real_sceCtrlReadBufferPositive(pad, count);
+    /* Register on the first read only. The value -2 changes even if
+     * registration fails, keeping later controller polls inexpensive. */
     if (channel == -2) {
         channel = usbAsyncRegister(INPUT_CHANNEL, &endpoint);
     }
@@ -34,16 +47,20 @@ int __wrap_sceCtrlReadBufferPositive(SceCtrlData *pad, int count) {
 
     /* One byte per tap avoids partial packets and stuck buttons on disconnect. */
     unsigned char tap;
-    /* Only a complete byte with high nibble A is a tap. Its low nibble
-     * specifies the bit position, so 0xAE selects bit 14 for Cross. */
+    /* Request one byte with a timeout of zero so an empty connection
+     * cannot freeze the buttons. The mask 0xf0 keeps the upper four bits.
+     * Accept only the A pattern there. The second mask 0x0f keeps the
+     * lower four bits for the button number. */
     if (usbAsyncReadWithTimeout(channel, &tap, 1, 0) == 1 && (tap & 0xf0) == 0xa0) {
         unsigned int button = 1u << (tap & 0x0f);
-        /* Ignore unlisted bits. OR preserves any buttons held on the
-         * device. */
+        /* Check the requested bit against the buttons allowed above. The
+         * operation |= turns on the new bit while preserving every button
+         * already held on the PSP. */
         if (button & ALLOWED_BUTTONS) {
             pad[0].Buttons |= button;
-            /* Set bit 4 to turn the A request into a B receipt for the same
-             * button. */
+            /* Turning on bit 4 changes A to B and leaves the button
+             * number untouched. The computer can match the answer to the
+             * button it asked for. */
             unsigned char receipt = tap | 0x10;
             usbAsyncWrite(channel, &receipt, 1);
         }
@@ -67,11 +84,16 @@ incorrect receipt makes the task fail. The sender never retries a tap.
 
 ## 2. Release the USB channel on exit
 
-[`__wrap_sceKernelExitGame`](../../tests/psplink/usb_input.c#L114)
+[`__wrap_sceKernelExitGame`](../../tests/psplink/usb_input.c#L149)
 handles the final exit call from the main loop. The PSP callback only
 sets the flag that tells the loop to shut down.
 The queue lives in the test program's memory. Detaching it before exit
 keeps the driver from referring to that storage once the program ends.
+
+
+The PSPLink driver has the address of the test program's input storage. Tell
+it to stop using that address before the program goes away. Then call the
+ordinary exit function, even if we could never open the test channel.
 
 ```c
 void __wrap_sceKernelExitGame(void) {

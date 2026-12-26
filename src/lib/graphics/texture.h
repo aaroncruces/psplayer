@@ -1,23 +1,35 @@
 /**
- * @file
- * @brief Describe a GPU texture and the elements that share it.
+ * @file texture.h
+ * @brief Describe which part of a stored picture to draw.
  *
- * Pages live with their owner (theme, font or current cover). Regions
- * borrow a page and specify a crop in texels. The screen supplies the LCD
- * position separately, so one element can appear in several places.
+ * Imagine a picture that holds a whole alphabet in a grid. That picture is a
+ * texture page. The rectangle around one letter is a region. A single
+ * picture shared this way is called a texture atlas. We can draw the same
+ * letter in two places without storing it twice.
+ *
+ * The coordinates u and v say where to read inside the picture. The drawing
+ * function's x and y say where to put it on the LCD. Both start at the top
+ * left and increase to the right and down. A picture pixel is also called a
+ * texel. The stride counts how many texels separate the starts of
+ * consecutive rows.
+ *
+ * A region holds an address, so anyone using that region still needs the
+ * original picture. Keep it in memory until the graphics chip has finished
+ * drawing.
  */
 #pragma once
 
-/** Both layouts store two bytes per texel. Only RGBA4444 carries opacity. */
+/** Both formats fit a color into 16 bits. RGB565 assigns five bits to
+ * red, six to green and five to blue. RGBA4444 gives four bits to each
+ * and uses the last four for how much of the background shows through. */
 typedef enum texture_format {
 	TEXTURE_RGB565,
 	TEXTURE_RGBA4444
 } TextureFormat;
 
-/**
- * One linear, power-of-two texture. Its full width is also its row stride.
- * Keep this record and the aligned pixels stable until the GE finishes.
- */
+/** For example, a 168-pixel cover sits in a 256-pixel row. To find its
+ * second row, skip all 256 stored colors. Reading at 168 would put us in
+ * the unused right margin of row one. */
 typedef struct texture_page {
 	void *pixels;           /**< 64-byte aligned storage, NULL until loaded. */
 	unsigned short stride;  /**< Stored width in texels, including padding. */
@@ -25,9 +37,11 @@ typedef struct texture_page {
 	TextureFormat format;   /**< One pixel layout shared by every region. */
 } TexturePage;
 
-/** A rectangle measured from the top left of an existing texture page. */
+/** Select a rectangle without copying the image. Several regions can
+ * point at the same page, so releasing that page affects every region
+ * that refers to it. */
 typedef struct texture_region {
-	const TexturePage *page; /**< Borrowed page. Regions own no pixel data. */
+	const TexturePage *page; /**< The page holding the colors. Keep it alive while using this region. */
 	unsigned short u, v;     /**< First source column and row, both inclusive. */
 	unsigned short width;    /**< Number of columns sampled at natural size. */
 	unsigned short height;   /**< Number of rows sampled at natural size. */

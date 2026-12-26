@@ -18,7 +18,9 @@ behavior before expanding the player. The table describes the wider roadmap.
 | Find and recognize music | Add All Songs, Albums and Artists, then cover art and a bounded cache. |
 | Personalize it | Refine the iPod-inspired interface, tabs and menus. Add editable controls, theme packages and preferences. |
 
-Measure memory, battery and responsiveness as features land. Follow
+Compare playback continuity, control response, RAM, VRAM and battery use
+as features land. Keep the code concise. Saving space on the Memory Stick
+is a low priority. Follow
 the [architecture](architecture.md) for GPU rendering and thread ownership.
 Use the PSP-1000 budget throughout. Test in PPSSPP first and check for an
 existing PSPLink connection before requesting one for a hardware test.

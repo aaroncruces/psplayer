@@ -1,23 +1,35 @@
 // Code originally from https://psp-dev.org/doku.php?id=tutorial:hello_world
 /**
- * @file
- * @brief Turn a system exit callback into a request polled by the UI.
+ * @file psp_callbacks.c
+ * @brief Let the PSP ask the player to close while music is playing.
  *
- * Only the main loop joins the audio worker and releases the theme.
- * The callback thread can return promptly after setting its flag.
+ * The PSP can request exit through its own system menu, independently of the
+ * player's START button. A callback is a function we give to the system so
+ * it can call us later. Here the PSP calls exit_callback() and that function
+ * sets one number to 1.
+ *
+ * On the next turn main sees the number and leaves its loop. Main can then
+ * stop the audio and file threads and finish using the screen in the usual
+ * order. The callback does not try to take those things away while they are
+ * in use.
  */
 #include "psp_callbacks.h"
 
 #include <pspkernel.h>
 
-/* Static storage starts at zero. The callback sets the flag once and the
- * main loop reads it each frame. volatile keeps the reads visible to the
- * compiler. */
+/* The flag starts at zero and exists for the whole run. volatile tells
+ * the compiler to look at the variable again when main checks it. It can
+ * change inside the callback even if main never writes to it. */
 static volatile int exit_requested;
 
 /**
- * @brief Signal the main loop to shut down after it regains control. Only the
- *        UI joins the audio worker.
+ * @brief Record the system's request to leave the player.
+ *
+ * The PSP may call us while the main loop is still drawing or while audio is
+ * being sent to the speakers. Set the flag and return immediately. Main will
+ * see the flag before it starts another turn and can close the player at a
+ * safe point.
+ *
  * @param arg1 Unused SDK callback argument.
  * @param arg2 Unused SDK callback argument.
  * @param common Unused context registered as NULL.
@@ -36,8 +48,13 @@ static int exit_callback(int arg1, int arg2, void *common) {
 }
 
 /**
- * @brief Register the exit callback and sleep in callback-aware mode so the
- *        kernel can deliver it.
+ * @brief Give the PSP a place to deliver its exit message.
+ *
+ * We register the function we want the system to call, then let this thread
+ * sleep. The CB at the end of sceKernelSleepThreadCB matters. This type of
+ * sleep still lets the PSP run the callback. An ordinary loop looking for an
+ * exit would keep the processor busy while nothing was happening.
+ *
  * @param args Startup argument size in bytes, unused.
  * @param argp Unused startup data, passed as NULL.
  * @return Zero if the sleep returns. Registration failures are not
@@ -48,8 +65,9 @@ static int callback_thread(SceSize args, void *argp) {
 	(void)args;
 	(void)argp;
 
-	/* cbid identifies the callback, separate from the thread ID. Pass that
-	 * ID to the kernel as the handler for system exit requests. */
+	/* cbid is the number the PSP gives to our exit function. Register that
+	 * number so the PSP knows which function to call when the listener
+	 * chooses to exit from the system menu. */
 	int cbid = sceKernelCreateCallback("Exit Callback", exit_callback, NULL);
 	sceKernelRegisterExitCallback(cbid);
 
@@ -62,13 +80,20 @@ static int callback_thread(SceSize args, void *argp) {
 }
 
 /**
- * @brief Create the callback thread and request startup only for a valid ID.
+ * @brief Create and start the small thread that listens for a system exit.
+ *
+ * Asking the PSP to create a thread gives us a number. Starting the thread
+ * is a second step. Only a valid number can be started. This function
+ * returns the creation result, so it cannot tell main whether the later
+ * registration succeeded.
+ *
  * @return Thread ID or negative creation error. Startup and registration are
  *         unchecked.
  */
 int psp_setup_callbacks(void) {
-	/* thid identifies the new thread. The SDK arguments specify priority
-	 * 0x11 and a 0xFA0-byte (4,000-byte) stack for registration and sleep. */
+	/* thid identifies the thread that will run callback_thread(). The
+	 * numbers beginning with 0x are hexadecimal. Here 0x11 means priority 17
+	 * and 0xFA0 reserves 4,000 bytes of working space for this thread. */
 	int thid = sceKernelCreateThread("update_thread", callback_thread, 0x11, 0xFA0, 0, 0);
 
 	/* Start the callback thread only when creation succeeded. */
@@ -81,7 +106,12 @@ int psp_setup_callbacks(void) {
 }
 
 /**
- * @brief Poll the shared flag without clearing it.
+ * @brief Check whether the PSP has asked us to quit.
+ *
+ * Reading the flag leaves it alone. If the request arrives just after one
+ * check, the next trip around the main loop will still see it. That is all
+ * main needs to decide whether to begin another frame.
+ *
  * @return Zero until the callback requests exit, then one.
  */
 int psp_exit_requested(void) {

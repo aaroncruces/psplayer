@@ -1,5 +1,19 @@
 # Theme design
 
+## Current visual baseline
+
+The [first release design](first-release.md#themes) calls for a light
+iPod Classic-inspired theme across screens. The current Now Playing screen
+draws its silver header, blue controls and side-by-side cover layout directly.
+The current Home screen still uses the prototype's background and panel
+from `themes/default/`. Without a demo song the player opens that Home
+screen first. The word `default` currently selects a folder of Home assets.
+It does not mean the full visual design is implemented.
+
+Keep the existing [Home regression checks](004-mvp-alignment.md#startup-cleanup)
+separate from visual acceptance of the first release. Review Home, Files
+and Now Playing together, including a launch without the demo.
+
 ## Requirements
 
 - Prioritize easy creation and sharing. Designers work in a source folder.
@@ -80,13 +94,23 @@ The right and bottom edges are exclusive.
 
 | Element | Stored page and format | Source (u, v) | Width × height | Destination (x, y) |
 | --- | --- | --- | --- | --- |
-| Home background | 512 × 512 RGB565 | (0, 0) | 480 × 272 | (0, 0) |
-| Home panel | 512 × 256 RGBA4444 | (0, 0) | 320 × 190 | (144, 76) |
+| Home background, top | 512 × 256 RGB565 | (0, 0) | 480 × 256 | (0, 0) |
+| Home background, bottom | 512 × 16 RGB565 | (0, 0) | 480 × 16 | (0, 256) |
+| Home panel, top | 512 × 128 RGBA4444 | (0, 0) | 320 × 128 | (144, 76) |
+| Home panel, bottom | 512 × 64 RGBA4444 | (0, 0) | 320 × 62 | (144, 204) |
 | Current cover | 256 × 256 RGB565 | (0, 0) | 168 × 168 | (19, 47) |
 | SDK glyph with byte code n | 128 × 128 RGBA4444 | (8 × (n % 16), 8 × floor(n / 16)) | 8 × 8 | Line origin plus 7 pixels per preceding byte |
 
-The [theme state](../src/state/theme.c) defines the two large image regions.
-[Home](../src/screens/home_screen.c) positions the panel. The [cover loader](../src/audio/track_info.c)
+The [theme state](../src/state/theme.c) defines the dimensions of both
+Home pictures. Each file keeps its original padded size on disk. The
+[loader](functions/theme.md#themeloadtexture) checks for all 512 background
+rows and 256 panel rows, then reads only 272 and 192 respectively. Each
+pair of pages shares one allocation. Row zero of the second panel page
+is row 128 of the file. [Home](playback-review.md#draw_home_image) places
+it at LCD row 204 and stops after 62 rows to leave the padding hidden.
+This split applies only to the two large prototype pictures.
+
+The [cover loader](../src/audio/track_info.c)
 keeps the cover page separate so changing songs cannot invalidate theme
 elements. [Now Playing](../src/screens/now_playing.c) positions the crop.
 The [font atlas](functions/framebuffer.md#prepare_font) is the first shared

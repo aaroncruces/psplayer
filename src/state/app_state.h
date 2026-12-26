@@ -1,17 +1,23 @@
 /**
- * @file
- * @brief Shared application state for the main thread.
+ * @file app_state.h
+ * @brief Describe the information that the player's screens share.
  *
- * Input handlers choose the screen. The folder queue changes selection
- * and sets fallback labels. Main applies matching file results. Neither
- * the file worker nor the audio worker accesses this object.
+ * Suppose Files highlights a different album while song 2 of 8 keeps
+ * playing. The highlight belongs to Files, so moving it leaves
+ * app_state.queue.position at 2. Returning to Now Playing shows the same
+ * song and time.
+ *
+ * AppState describes which screen to draw, which song is selected and what
+ * to show about it. app_state.c creates the one shared variable. Only the
+ * main thread changes it. The file and audio threads report their results to
+ * main instead of changing a screen while it is being drawn.
  */
 #pragma once
 
 #include "audio/mp3_player.h"
 #include "audio/track_info.h"
 
-/** UI destinations. Each value has an input handler and a renderer. */
+/** The three screens. Main uses this choice for both buttons and drawing. */
 typedef enum active_screen {
     HOME,         /**< Initial screen when there is no demo. */
     FILE_BROWSER, /**< Its cursor can move independently of playback. */
@@ -24,16 +30,19 @@ typedef struct queue_selection {
     int count;    /**< Number of saved MP3 names, at most FOLDER_CAPACITY. */
 } QueueSelection;
 
-/** Small shared values have one home. Large buffers stay with their owners. */
+/** A struct groups related values. app_state.track.title means "look in
+ * app_state, then in its track, then read that track's title". */
 typedef struct app_state {
-    ActiveScreen active_screen; /**< Destination for the next UI dispatch. */
+    ActiveScreen active_screen; /**< Which screen should handle the next button and draw the next picture? */
     QueueSelection queue;       /**< Preserved across Stop and browsing. */
-    TrackInfo track;            /**< Selected song's labels and borrowed cover. */
-    /* Main samples these once for drawing. They replace its old comparison
-     * variables and keep all labels in a frame on the same reading. */
-    PlaybackState playback;     /**< Status used for the last UI update. */
+    TrackInfo track;            /**< Title, artist and album text plus the address of the cover. */
+    /* Keep the playback label and the number of seconds from the same
+     * trip through main's loop. A change to either tells main to draw
+     * again. */
+    PlaybackState playback;     /**< Status used for the last screen update. */
     unsigned int elapsed;       /**< Displayed whole seconds, zero when hidden. */
 } AppState;
 
-/** A declaration in each translation unit refers to one definition in app_state.c. */
+/** extern lets any file that includes this header refer to the same
+ * variable. The line in app_state.c is what allocates the memory. */
 extern AppState app_state;

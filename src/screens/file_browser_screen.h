@@ -1,56 +1,77 @@
 /**
- * @file
- * @brief Main-thread directory listing, selection and playback strip.
+ * @file file_browser_screen.h
+ * @brief Open the music browser and show a list once it is safe to read.
  *
- * This screen borrows a published list. The playback queue retains it
- * when the user picks a song and then opens another folder.
+ * A directory can take longer to read than one display refresh. After
+ * file_browser_open(), main can keep handling buttons while the file thread
+ * prepares the rows. Pass its answer to file_browser_accept(). Once
+ * file_browser_ready() is true, the drawing function can use the list.
+ *
+ * The browser remembers its own folder and highlight. Leave them alone when
+ * showing Now Playing so that coming back can return the listener to the
+ * same row.
  */
 #pragma once
 
 #include "files/music_folder.h"
+#include "input/controls.h"
 
 /**
- * @brief Request the current folder, resetting the cursor and scroll position.
+ * @brief Ask for a fresh list of the current directory.
  *
- * Start at ms0:/MUSIC and try the app-relative MUSIC directory if opening
- * that root fails. Keep at most FOLDER_CAPACITY entries before sorting.
- * Empty, inaccessible and truncated lists are indicated on screen.
+ * Call after changing folders or to refresh the current one. This starts the
+ * request. Wait for file_browser_ready() before trying to show the answer.
  */
 void file_browser_open(void);
 
 /**
- * @brief Accept completed rows and their resolved path on the UI thread.
+ * @brief Start using the list the background reader just finished.
+ *
+ * Pass the completed folder from the worker reply. The browser reads the
+ * rows where they already live. Keep that memory intact until
+ * file_browser_open() gives it up.
+ *
  * @param result Static worker result, valid until the next scan.
  */
 void file_browser_accept(const MusicFolder *result);
 
 /**
- * @brief Check whether a Files redraw can use the current listing.
+ * @brief Tell main whether Files has something safe to draw.
+ *
+ * When false, keep the last image on the LCD and continue accepting Back and
+ * START. A true answer can mean a completed empty directory or an error
+ * message.
+ *
  * @return 1 when safe to draw, 0 while waiting for the worker.
  */
 int file_browser_ready(void);
 
 /**
- * @brief Restore the browser when leaving Now Playing.
+ * @brief Return to the folder the listener was browsing.
  *
- * Reuse populated rows and their cursor. Reload an empty listing, including
- * the first visit and a previous failed read.
+ * Call on the way back from Now Playing. A populated list keeps its scroll
+ * position. If a scan starts, keep checking file_browser_ready() before
+ * drawing.
  */
 void file_browser_resume(void);
 
 /**
- * @brief Move the cursor, open a directory or select a song.
- * @param pressed Newly pressed PSP_CTRL_* bits from one controller sample.
- * @return 1 if navigation, selection or a notice needs a frame, otherwise 0.
+ * @brief Move the highlight, go back, open a folder or start a song.
  *
- * Circle goes up a directory or returns Home at the root. Cross on a song
- * pins the current order, keeping the cursor in place.
+ * Pass one set of actions from controls_read(). Use the return value to
+ * request a new picture. Moving the cursor alone does not change the playing
+ * order. Pressing Cross on a song does.
+ *
+ * @param actions InputAction bits for this turn, supplied by controls_read().
+ * @return 1 if navigation, selection or a notice needs a frame, otherwise 0.
  */
-int file_browser_screen_update(unsigned int pressed);
+int file_browser_screen_update(unsigned int actions);
 
 /**
- * @brief Draw up to eight rows and the playback strip into the back buffer.
+ * @brief Draw the folder name, up to eight rows and the playback summary.
  *
- * Reads cached rows and the UI playback sample. The main loop owns buffer swaps.
+ * Call inside an open drawing frame once file_browser_ready() returns true.
+ * This uses the rows main already received and never opens a file while
+ * drawing.
  */
 void file_browser_screen_render(void);

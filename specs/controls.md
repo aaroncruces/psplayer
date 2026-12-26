@@ -1,8 +1,24 @@
 # PSPlayer controls
 
+## Current player
+
+The [current button table](../README.md#try-it-in-ppsspp) describes the
+playable build. START still exits. Square pauses or resumes from Home
+and Files, and stops from Now Playing. The [input reader](functions/controls.md)
+chooses the action before the screen handles it. The buttons are fixed in
+this build. The prompts are still part of the screen layouts.
+
+Holding a button through a screen change produces no second press.
+The HOLD switch is read on each successful sample, even when no new
+buttons went down. [Main](003-now-playing.md#update_current_screen)
+checks for exit during startup and ignores other requests until the
+initial screen is known.
+
+## First release plan
+
 Use familiar PSP game controls by default. Let users change button assignments
-in a plain text file without rebuilding the player. Screens and prompts use
-the current mapping for each action.
+in a plain text file without rebuilding the player. Screens and prompts will
+use the current mapping for each action.
 
 ## Default bindings
 

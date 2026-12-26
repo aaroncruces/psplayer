@@ -6,6 +6,41 @@ The user is learning C and PSP development. Follow the
 [development and review agreement](specs/conventions.md) on every change.
 Keep the scope to one small, testable behavior.
 
+**Teach the reader before checking the format.** The user wants plain
+language they can understand while learning C. Start with something a
+listener can see, hear or do. Walk through a real example in the code.
+Introduce a technical term by explaining what it means here. A reader
+should never need another file just to translate the opening sentence.
+
+Before signing off, hide the chat and reread the changed file and its
+header separately. Can you predict the result of one normal case and one
+failure from the comments alone? Trace both against the implementation,
+including the caller. Correct any disagreement. If the explanation just
+renames a line of C, replace it with the reason, a worked value or the
+consequence of leaving that line out. Use the
+[worked example](specs/conventions.md#check-an-explanation-by-hand).
+
+Assume the next reader has only the open file, with no chat history and
+little C experience. This applies to every .c and .h, including private
+helpers and PSP test code. A short synopsis or a link alone is insufficient.
+Start with a named Doxygen @file block explaining purpose, callers, data
+flow and resource lifetime. In a header explain how to use the interface.
+In the implementation explain how it works and why the choices matter.
+Give each function a teaching paragraph as well as its API contract.
+
+Before closing a change, read it from top to bottom. Check every for,
+while, if, else, switch, early return, break, continue and cleanup jump
+against an adjacent explanation. Say what advances a loop, what stops it,
+why the branch exists and what the caller or next iteration observes.
+Explain compact C expressions with a concrete example when useful. Include
+variables, dimensions, constants, macros, flag masks and pointer lifetimes.
+Keep these explanations in the source even when the review repeats them.
+Check the requirements in specs/conventions.md after any context reset.
+Run `python3 -B tests/check-c-docs.py` from the project root after edits.
+This check only verifies structure and excerpts. Its pass count cannot
+establish clarity or accuracy. In the review, show one explanation the
+reader can try and mention any behavior you could not verify.
+
 1. Before coding, explain the behavior, where it fits, and how to verify it.
 2. Document the code as you write it. Give each module a purpose, use
    Doxygen for public APIs, and explain the C and PSP details near the code.
@@ -53,5 +88,10 @@ During [MVP alignment](specs/004-mvp-alignment.md), preserve observable
 behavior, track verification there and keep new features in the backlog.
 
 Prioritize a working MP3 player and refine it through small, testable changes.
+Judge performance by responsive controls, uninterrupted playback, RAM and
+VRAM use, and battery life. Keep the code concise and the explanations
+clear. Storage space is ample. A smaller EBOOT alone is no reason to change
+compiler flags or complicate the application. Compare the same workload on
+the PSP before recommending a performance change.
 Use the [roadmap](specs/roadmap.md) for priorities and the [C conventions](specs/conventions.md)
 for readable code and function reviews. Keep planning brief.

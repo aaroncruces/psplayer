@@ -2,121 +2,29 @@
 
 [Function index](README.md)
 
-Follow [init_store](#init_store) to see when a file is written. Next,
-[initSettingsState](#initsettingsstate) tries candidate paths until
-[storeReadString](#storereadstring) returns a usable name. The current reader uses
-only the active theme.
-
-## `src/lib/init_subsystems/init_store.c`
-
-### [`fileExists`](../../src/lib/init_subsystems/init_store.c#L34)
-
-Opening the file tests readability under the current working directory. The FILE
-pointer belongs to this function, which closes it before returning the answer.
-
-<details>
-<summary>Read the full function</summary>
-
-```c
-static int fileExists(const char *path) {
-	/* Opening for read is enough to prove the settings file is visible. */
-	FILE *file = fopen(path, "r");
-
-	/* An open failure only means unreadable. Let the caller try another
-	 * candidate before creating defaults. */
-	if (file == NULL) {
-		return 0;
-	}
-
-	/* Close immediately; this helper only checks presence. */
-	fclose(file);
-	return 1;
-}
-```
-
-</details>
-
-### [`writeDefaultSettings`](../../src/lib/init_subsystems/init_store.c#L56)
-
-Opening with mode "w" can erase an existing file. This is why init_store checks
-candidates first. The return value covers fputs but misses errors reported only
-when closing.
-
-<details>
-<summary>Read the full function</summary>
-
-```c
-static int writeDefaultSettings(const char *path) {
-	/* Create or replace the runtime default settings file. */
-	FILE *file = fopen(path, "w");
-
-	/* No stream was acquired, so failure here needs no close. */
-	if (file == NULL) {
-		return 0;
-	}
-
-	/* A negative fputs result means the write failed. The open stream still
-	 * belongs to this function on both paths. */
-	if (fputs(defaultSettingsText, file) < 0) {
-		fclose(file);
-		return 0;
-	}
-
-	/* Request a flush on close. This return value reports success of fputs
-	 * only, since the close result is ignored. */
-	fclose(file);
-	return 1;
-}
-```
-
-</details>
-
-### [`init_store`](../../src/lib/init_subsystems/init_store.c#L84)
-
-The first readable file prevents a write. Parsing happens later in
-initSettingsState, so even an invalid but readable file stays available for the
-user to edit.
-
-<details>
-<summary>Read the full function</summary>
-
-```c
-int init_store(void) {
-	/* Divide total array bytes by one pointer's size to count paths. This
-	 * works here because the full array is in scope. */
-	int candidateCount = sizeof(settingsPathCandidates) / sizeof(settingsPathCandidates[0]);
-
-	/* Preserve whichever settings file is already visible in this runtime. */
-	for (int index = 0; index < candidateCount; index++) {
-		if (fileExists(settingsPathCandidates[index])) {
-			return 1;
-		}
-	}
-
-	/* The octal mode 0777 requests all permission bits. The directory may
-	 * already exist. Try opening the file either way and pass its write
-	 * result back to startup. */
-	sceIoMkdir(DEFAULT_STORE_DIR, 0777);
-	return writeDefaultSettings(DEFAULT_SETTINGS_FILE);
-}
-```
-
-</details>
+Start with [initSettingsState](#initsettingsstate). It opens each settings
+file at most once and asks [storeReadString](#storereadstring) for the
+value of `active` under `[theme]`. The reader copies the name before the
+caller closes the file. A name still has to pass the
+[folder name check](#issafethemename) before it can become part of a path.
 
 ## `src/lib/store.c`
 
-### [`skipWhitespace`](../../src/lib/store.c#L16)
+### [`skipWhitespace`](../../src/lib/store.c#L32)
 
-Incrementing a char pointer advances one byte. The parser can ignore indentation
-without shifting the rest of the line or allocating another string.
+For a line starting with two spaces and the word active, start at the first
+space. Advancing the pointer twice reaches the letter a. The two spaces are
+still in the array. Returning the new address makes the next reader start
+after them.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 static char *skipWhitespace(char *text) {
-	/* Dereferencing text reads one byte. Incrementing the pointer skips
-	 * indentation in place. A zero byte fails both tests and ends the loop. */
+	/* Read *text as "the character here". text++ moves to the next one. Stop
+	 * on the first ordinary character or the zero that ends a line
+	 * consisting entirely of blanks. */
 	while (*text == ' ' || *text == '\t') {
 		text++;
 	}
@@ -128,30 +36,37 @@ static char *skipWhitespace(char *text) {
 
 </details>
 
-### [`trimRight`](../../src/lib/store.c#L31)
+### [`trimRight`](../../src/lib/store.c#L54)
 
-Check length before looking at length minus one. This keeps the loop inside the
-array even if the entire value consists of spaces.
+Reading a line from a file can bring the newline along with it. Starting at
+the last character lets us remove that newline and any spaces immediately
+before it. Stop at the first ordinary character so a space in the middle of
+a name is left alone.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 static void trimRight(char *text) {
-	/* strlen excludes the final zero. The last text byte is therefore at
-	 * length - 1, which is safe only while length is positive. */
+	/* strlen counts the characters before the final zero. For "blue" the
+	 * count is four but the last letter sits at position three. */
 	int length = strlen(text);
 
-	/* Walk backward over whitespace that should not be part of names/values. */
+	/* Check that at least one character remains before taking one away from
+	 * length. Otherwise an empty line would make us look before the start of
+	 * the array. */
 	while (length > 0) {
 		char last = text[length - 1];
 		/* The first non-whitespace byte from the right is the last one to
 		 * keep. break leaves the rest of the string intact. */
 		if (last != ' ' && last != '\t' && last != '\r' && last != '\n') {
+			/* This character belongs to the value. Stop before erasing it
+			 * or any embedded spaces farther left. */
 			break;
 		}
 
-		/* Shorten the string by replacing the trailing byte with terminator. */
+		/* Write the end marker over this trailing blank. Subtract one so the
+		 * next turn inspects the preceding character. */
 		text[length - 1] = '\0';
 		length--;
 	}
@@ -160,10 +75,12 @@ static void trimRight(char *text) {
 
 </details>
 
-### [`trim`](../../src/lib/store.c#L57)
+### [`trim`](../../src/lib/store.c#L90)
 
-The pointer from skipWhitespace moves the start. Passing that pointer to trimRight
-changes where the string ends. Both operations use the same line buffer.
+Two different things happen to the same array. We step over the spaces at
+the front and write an earlier end marker at the back. For the line " blue "
+the returned pointer starts at b and the new zero byte follows e. Use the
+returned address to see just "blue".
 
 <details>
 <summary>Read the full function</summary>
@@ -175,61 +92,31 @@ static char *trim(char *text) {
 	char *start = skipWhitespace(text);
 
 	trimRight(start);
+	/* start still points into the original line. Read it before that array
+	 * gets reused. */
 	return start;
 }
 ```
 
 </details>
 
-### [`copyValue`](../../src/lib/store.c#L74)
+### [`storeReadString`](../../src/lib/store.c#L122)
 
-A seven-byte name such as "default" needs eight bytes in a C string. The last byte
-stores the zero that tells functions like strcpy where to stop.
+Think of isInSection as the answer to "are we reading [theme] right now?"
+Each header changes that answer. While it is true we look for an equals sign
+on each ordinary line.
 
-<details>
-<summary>Read the full function</summary>
-
-```c
-static int copyValue(const char *value, char *output, size_t outputSize) {
-	/* Count bytes before the terminator. For example, "default" needs seven
-	 * bytes of text and an eighth byte for zero. */
-	size_t valueLength;
-
-	/* The caller must provide writable space for at least the terminator. */
-	if (output == NULL || outputSize == 0) {
-		return 0;
-	}
-
-	/* Refuse oversized values instead of truncating settings silently. */
-	valueLength = strlen(value);
-	if (valueLength + 1 > outputSize) {
-		/* A truncated theme name could select a different folder. Leave an
-		 * empty result and report failure instead. */
-		output[0] = '\0';
-		return 0;
-	}
-
-	strcpy(output, value);
-	/* Success means the entire string, including its terminator, was
-	 * copied. */
-	return 1;
-}
-```
-
-</details>
-
-### [`storeReadString`](../../src/lib/store.c#L112)
-
-Replacing the first equals sign with a zero turns one buffer into two strings. The
-value must be copied before the next fgets reuses that buffer. Each read can hold
-255 bytes plus its terminator, so a longer line can be parsed in pieces.
+For active=blue, replacing the equals sign with a zero turns the first part
+of the array into the string active. The address one place past that zero is
+the start of blue. We can compare one and copy the other without allocating
+a separate array for each half.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 int storeReadString(
-	const char *path,
+	FILE *file,
 	const char *section,
 	const char *key,
 	char *output,
@@ -237,27 +124,21 @@ int storeReadString(
 ) {
 	/* Keep the stream open for one scan. line is reused for each read.
 	 * isInSection stays false until a matching header is seen. */
-	FILE *file;
 	char line[STORE_LINE_MAX];
 	int isInSection = 0;
 
 	/* Validate the caller-owned buffers before touching them. */
-	if (path == NULL || section == NULL || key == NULL || output == NULL || outputSize == 0) {
+	if (file == NULL || section == NULL || key == NULL || output == NULL || outputSize == 0) {
 		return 0;
 	}
 
 	/* Default to an empty result so callers never read stale output. */
 	output[0] = '\0';
 
-	/* Missing settings files are allowed; callers can keep their defaults. */
-	file = fopen(path, "r");
-	if (file == NULL) {
-		return 0;
-	}
-
-	/* Each successful fgets fills at most one buffer. Pointers into line
-	 * are valid only until the next read. A long physical line may take
-	 * several reads. */
+	/* fgets reads until it finds a newline, fills the available space or
+	 * reaches the end. Each successful read replaces line. A very long line
+	 * can therefore arrive in pieces. A continue in this loop means read
+	 * again. End of file or a read error ends the search. */
 	while (fgets(line, sizeof(line), file) != NULL) {
 		char *text = trim(line);
 		char *equals;
@@ -277,11 +158,13 @@ int storeReadString(
 				continue;
 			}
 
-			/* Replace the closing bracket with a zero and skip the opening
-			 * one. strcmp returns zero for equality. A header can never be
-			 * a key. */
+			/* Turn the closing bracket into a zero and advance one place past the
+			 * opening bracket. Now [theme] can be compared to "theme". strcmp
+			 * returns zero when the words are equal. */
 			*sectionEnd = '\0';
 			isInSection = strcmp(trim(text + 1), section) == 0;
+			/* Header processing has already updated the search state. Only
+			 * a later line can supply a key. */
 			continue;
 		}
 
@@ -293,25 +176,34 @@ int storeReadString(
 		/* Without an equals sign there is no value to copy. Continue at the
 		 * next read before dereferencing the separator pointer. */
 		equals = strchr(text, '=');
+		/* A line can contain text but no separator. Skip it before trying
+		 * to split the buffer. */
 		if (equals == NULL) {
 			continue;
 		}
 
 		/* Split key and value in-place, then compare the trimmed key. */
 		*equals = '\0';
+		/* strcmp returns zero for equality. A different key falls through
+		 * to the next read, leaving the current section active. */
 		if (strcmp(trim(text), key) == 0) {
-			/* The first matching key ends the scan even if the value is too
-			 * large. Save the copy result so the file can be closed before
-			 * returning. */
-			int copied = copyValue(trim(equals + 1), output, outputSize);
-			fclose(file);
-			return copied;
+			/* Skip the separator and remove spaces around the first match.
+			 * The resulting address still points inside line. */
+			const char *value = trim(equals + 1);
+			/* strlen counts four letters in "blue". A four-byte array
+			 * leaves no room for the final zero. Reject even an exact
+			 * tie so we never select a folder using a shortened name. */
+			if (strlen(value) >= outputSize) return 0;
+
+			/* Copy while line is still alive. The caller now has the full
+			 * name and can close the file before checking its characters. */
+			strcpy(output, value);
+			return 1;
 		}
 	}
 
-	/* EOF and read failure both end the loop without a match. Close the
-	 * stream and let the caller keep its default. */
-	fclose(file);
+	/* No match before the file ended or a read failed. The caller closes
+	 * this file and can try the next path. */
 	return 0;
 }
 ```
@@ -320,10 +212,12 @@ int storeReadString(
 
 ## `src/state/settings.c`
 
-### [`isSafeThemeName`](../../src/state/settings.c#L31)
+### [`isSafeThemeName`](../../src/state/settings.c#L42)
 
-The theme name becomes part of a path. Checking every byte excludes directory
-separators and dot components before the loader sees the name.
+A name like blue_2 fits between themes/ and the image filename. A slash
+would introduce another folder and two dots could point to a parent. Allow
+only letters, digits, underscores and dashes. If a single character fails,
+reject the entire name.
 
 <details>
 <summary>Read the full function</summary>
@@ -339,18 +233,25 @@ static int isSafeThemeName(const char *themeName) {
 		return 0;
 	}
 
-	/* Check every byte so the name remains a simple relative folder segment. */
+	/* index advances by one accepted byte. A forbidden byte returns
+	 * immediately. Reaching the zero terminator means all preceding
+	 * characters passed. */
 	while (themeName[index] != '\0') {
-		/* Classify this byte using four ASCII tests. One match suffices, so
-		 * reject only when all four flags are false. */
+		/* Each comparison makes a yes or no answer about one character. For
+		 * example, '7' is between '0' and '9' so isDigit becomes 1 while the
+		 * other three answers are zero. */
 		char value = themeName[index];
 		int isLower = value >= 'a' && value <= 'z';
 		int isUpper = value >= 'A' && value <= 'Z';
 		int isDigit = value >= '0' && value <= '9';
 		int isAllowedSymbol = value == '_' || value == '-';
 
-		/* Reject slashes, dots, spaces, and other path-shaping characters. */
+		/* The ! signs mean "is not". All four have to be true together to
+		 * reject the character. A slash, for example, passes none of the four
+		 * allowed tests. */
 		if (!isLower && !isUpper && !isDigit && !isAllowedSymbol) {
+			/* A single disallowed character invalidates the whole name. Do
+			 * not use the valid prefix as a different directory. */
 			return 0;
 		}
 
@@ -364,74 +265,81 @@ static int isSafeThemeName(const char *themeName) {
 
 </details>
 
-### [`loadSettingsFromPath`](../../src/state/settings.c#L68)
+### [`initSettingsState`](../../src/state/settings.c#L89)
 
-Only a successful parse and validation replace the active theme. The
-local array expires on return, so the code copies its name into static storage.
-
-<details>
-<summary>Read the full function</summary>
-
-```c
-static int loadSettingsFromPath(const char *path) {
-	/* Validate a temporary candidate so neither a failed read nor an unsafe
-	 * name can overwrite the active choice. */
-	char loadedThemeName[SETTINGS_ACTIVE_THEME_MAX];
-
-	/* Read only the setting currently needed by app state. */
-	if (!storeReadString(path, "theme", "active", loadedThemeName, sizeof(loadedThemeName))) {
-		return 0;
-	}
-
-	/* Keep invalid theme names from becoming filesystem paths. */
-	if (!isSafeThemeName(loadedThemeName)) {
-		return 0;
-	}
-
-	/* Copy the validated name before the local buffer leaves scope. */
-	strcpy(activeThemeName, loadedThemeName);
-	return 1;
-}
-```
-
-</details>
-
-### [`initSettingsState`](../../src/state/settings.c#L93)
-
-Dividing the size of the whole array by the size of one element gives the number
-of candidate paths. This works here because the array itself is in scope.
+Try following a file that says `active=../blue`. Opening it sets `opened`
+to one. Reading the text succeeds, but the dots and slash fail the folder
+name check. We can still use a valid name from a later location. If none
+works, `if (opened) return;` keeps the original file safe and the player
+uses `default`. Only a first launch with no readable file reaches creation.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-int initSettingsState(void) {
-	/* Divide array storage by one element's size to bound the search even
-	 * if another candidate is added. */
-	int candidateCount = sizeof(settingsPathCandidates) / sizeof(settingsPathCandidates[0]);
-
-	/* Defaults stay active if no settings file can be read. */
+void initSettingsState(void) {
+	/* Try the installed file first. Dividing the size of the whole array
+	 * by the size of one path pointer gives three places to look. */
+	static const char *const paths[] = {
+		DEFAULT_SETTINGS_PATH, "release/store/settings.ini", "src/store/settings.ini"
+	};
+	const size_t count = sizeof(paths) / sizeof(paths[0]);
+	/* Keep a possible name separate until it passes the folder name check.
+	 * Even an empty file counts as an existing file we should preserve. */
+	char candidate[SETTINGS_ACTIVE_THEME_MAX];
+	int opened = 0;
 	strcpy(activeThemeName, DEFAULT_ACTIVE_THEME);
 
-	/* Try the next location after a missing or malformed setting. Return
-	 * immediately on the first valid name. */
-	for (int index = 0; index < candidateCount; index++) {
-		if (loadSettingsFromPath(settingsPathCandidates[index])) {
-			return 1;
+	/* Move to the next path after each missing or invalid setting. The
+	 * first usable name ends the search before a later copy can replace it. */
+	for (size_t i = 0; i < count; ++i) {
+		FILE *file = fopen(paths[i], "r");
+		/* A failed open gives us nothing to read or close at this path. */
+		if (!file) continue;
+
+		opened = 1;
+		/* Read from this same file while it is open. The parser copies
+		 * the text into candidate, so closing the file cannot erase it. */
+		int found = storeReadString(file, "theme", "active", candidate, sizeof(candidate));
+		fclose(file);
+		/* Check the letters only when we received a complete value. Copy
+		 * the approved name before the temporary array goes out of scope. */
+		if (found && isSafeThemeName(candidate)) {
+			strcpy(activeThemeName, candidate);
+			return;
 		}
 	}
 
-	/* No file loaded; callers still get safe default settings. */
-	return 0;
+	/* Leave existing files untouched even if all their names failed.
+	 * The built-in name is already available to the theme loader. */
+	if (opened) return;
+
+	/* First launch. The directory may already exist, so try the file
+	 * either way. The octal modes request directory access (0777) and
+	 * file read/write access (0666). EXCL with CREAT asks for a new file
+	 * only, in case an existing file was impossible to read. */
+	sceIoMkdir("store", 0777);
+	SceUID file = sceIoOpen(DEFAULT_SETTINGS_PATH, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_EXCL, 0666);
+	/* A negative handle means creation failed. Startup can carry on using
+	 * the same default name, even on a read-only Memory Stick. */
+	if (file < 0) return;
+
+	/* Adjacent strings form the two lines of settings.ini. Leave the last
+	 * zero byte in memory. Even a short write must be followed by a close.
+	 * We already have the name, so startup never needs to read it back. */
+	static const char settings[] = "[theme]\nactive=" DEFAULT_ACTIVE_THEME "\n";
+	sceIoWrite(file, settings, sizeof(settings) - 1);
+	sceIoClose(file);
 }
 ```
 
 </details>
 
-### [`getActiveThemeName`](../../src/state/settings.c#L117)
+### [`getActiveThemeName`](../../src/state/settings.c#L153)
 
-The returned pointer refers to the same array on every call. Copy the name if it
-must survive a later settings reload unchanged.
+This array lives outside any function. Returning the address of its first
+character is enough to let the theme loader read the name after this call
+ends. A later initialization can replace the letters at that same address.
 
 <details>
 <summary>Read the full function</summary>

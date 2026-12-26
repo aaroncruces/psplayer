@@ -1,9 +1,14 @@
 /**
- * @file
- * @brief Retain a published folder for playback while browsing elsewhere.
+ * @file folder_queue.h
+ * @brief Use the songs in a folder as the playback queue.
  *
- * The UI owns the two buffer lifetimes. The file worker may fill only the
- * unselected folder. The decoder receives a private path, never a row.
+ * A queue is the list the player follows when you press Next or a song
+ * finishes. In Files you select a row, which might be a folder or a song. In
+ * Now Playing you see a song number, which leaves out the folders.
+ *
+ * Ask folder_queue_scan_target() where the file thread may put the next
+ * list. After it has finished, pass the chosen row to folder_queue_start().
+ * You can then browse other folders without changing what comes next.
  */
 #pragma once
 
@@ -11,37 +16,59 @@
 #include "track_info.h"
 
 /**
- * @brief Choose a writable buffer after the browser gives up its current rows.
- * @return Static folder that is independent of the current playback order.
+ * @brief Choose the list that is safe to overwrite with new filenames.
  *
- * Pass it to file_worker_scan. The worker serializes writes, including
- * cancellation followed by a new request for the same buffer.
+ * Ask again before each scan. Starting playback can change which of the two
+ * lists the player is using. Wait for the file worker to finish before
+ * reading the rows it places here.
+ *
+ * @return Address of the list that playback is not using. It stays in
+ *         memory for the whole run, but later scans can replace its rows.
  */
 MusicFolder *folder_queue_scan_target(void);
 
 /**
- * @brief Install the optional one-song selection without starting playback.
- * @param info Completed metadata from the successful startup probe.
+ * @brief Make the startup demo look like an ordinary one-song folder.
+ *
+ * Use only at startup, before Files has begun scanning. Give it the
+ * successful demo reply while that reply is still available. The text is
+ * copied, and the picture stays in the cover buffer.
+ *
+ * @param info Details of the demo song found at startup.
  */
 void folder_queue_prepare_demo(const TrackInfo *info);
 
-/** @brief Replay the current selection, reusing its metadata. Ignore an empty queue. */
+/**
+ * @brief Start the selected song again from the beginning.
+ *
+ * Call for a fresh start after Stop or Finished. To continue at a paused
+ * position use mp3_toggle_pause(). An empty queue ignores this request.
+ */
 void folder_queue_play(void);
 
 /**
- * @brief Adopt the playable suffix of a sorted, published folder.
- * @param folder Static listing obtained from folder_queue_scan_target().
+ * @brief Make the selected row the current song and keep its folder for
+ *        playback.
+ *
+ * Pass the completed list and the highlighted row from Files. After a
+ * successful choice, get a new scan target before filling another list. A
+ * directory or an invalid row leaves the current song alone.
+ *
+ * @param folder Completed list from folder_queue_scan_target().
  * @param selected Zero-based browser row including directories.
  * @return 1 after requesting playback, 0 for an invalid row or folder.
  */
 int folder_queue_start(const MusicFolder *folder, int selected);
 
 /**
- * @brief Start an adjacent track without moving the browser cursor.
+ * @brief Move to the previous or next song if it exists.
+ *
+ * Use -1 for Left and 1 for Right or automatic advance. A successful move
+ * starts the new song even if the previous song was paused. Going past an
+ * end leaves the selection unchanged.
+ *
  * @param direction -1 for previous or 1 for next.
  * @return 1 when a new selection was requested, 0 for idle playback,
  *         an invalid direction or a position outside the list.
- *
- * Moving while paused starts the new song. The list never wraps.
  */
 int folder_queue_skip(int direction);

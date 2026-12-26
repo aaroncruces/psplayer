@@ -150,10 +150,10 @@ async function checkTone() {
               'Expected a non-silent 440 Hz tone in the PSP output buffer');
 }
 
-// Reference images from the original two-draw build, including the
-// hidden columns. Home and Album occupy the same buffer one swap apart
-// from Files, so an old Home frame must fail the Album comparison.
-const idleHome = 'e9395cff663b0d882f452bd7fa2403aaae1288737d8168e60c4d565645691f08';
+// The folder fixture has no theme. Expect a white surround and the menu,
+// including all 32 hidden columns in the comparison. Home and Album reuse
+// the same buffer, so a stale Home frame must fail the Album comparison.
+const idleHome = '4895aee444c1f8402b8ac76de1f2481b758b6bffeaeaa88e6fc38901e8298361';
 const albumView = '1c7184372316250adc5060d807386341a5b6c701326fe98e9673b48f0603d84c';
 const files = '4b38d530d56bb3d0bc2e83f92bee5c10e07f17724c393434c50df9d3af698e44';
 const browsing = 'd7485042b7956b52f94e5caf9c7a9c0a32a600efd0b9d669ae05d260b3886df8';
@@ -171,6 +171,10 @@ try {
         await checkAlbum();
     } else if (process.argv[3] === 'exit') {
         await checkExit();
+    } else if (process.argv[3] === 'home') {
+        // This frame came from the original single-page images. Check both
+        // boundaries and the translucent panel at the same time.
+        await capture('home', '342f0c65ec13ea4b7a081c8990aaedc1375c09cb6002986a25f85cc0903f6ffb');
     } else {
         await checkFolders();
     }
@@ -349,6 +353,11 @@ async function checkAlbum() {
  */
 async function checkFolders() {
     const home = await capture('home', idleHome);
+    // This copy of the player started in an empty application folder.
+    // By the first frame, it should have written exactly two lines and
+    // left the C string's terminating zero out of the editable file.
+    assert.equal(readFileSync(process.argv[2] + '/store/settings.ini', 'utf8'),
+                 '[theme]\nactive=default\n');
     // Count actual latched frames and command lists instead of inferring
     // redraws from screenshots. Home has no action assigned to Up.
     const startup = displayStats();

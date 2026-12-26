@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the MP3 player in a private Linux network namespace. PPSSPP's
 # debugger listens on every interface, so expose only a private loopback.
-# Usage: bash scripts/ppsspp-test.sh [--folders|--exit] [path/to/EBOOT.PBP]
+# Usage: bash scripts/ppsspp-test.sh [--folders|--exit|--home] [path/to/EBOOT.PBP]
 # The default uses the one-song demo. The optional folder test creates
 # several files to exercise queue behavior. See specs/003-playback-tests.md.
 set -euo pipefail
@@ -11,6 +11,7 @@ mode=demo
 case ${1:-} in
     --folders) mode=folders; shift ;;
     --exit) mode=exit; shift ;;
+    --home) mode=home; shift ;;
 esac
 eboot=$(realpath "${1:-release/EBOOT.PBP}")
 test -f "$eboot" || { echo "Build PSPlayer before testing." >&2; exit 1; }
@@ -20,7 +21,27 @@ done
 mkdir -p tmp/ppsspp-tests
 out=$(mktemp -d "$PWD/tmp/ppsspp-tests/run.XXXXXXXX")
 mkdir -p "$out/.ppsspp/MUSIC"
-if [[ "$mode" != folders ]]; then
+if [[ "$mode" == home ]]; then
+    # Keep the user's theme and demo out of this test. Both images change
+    # color on every row so a missing or repeated row leaves a visible seam.
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    python3 - "$out/themes/default/images/backgrounds" <<'PY'
+from pathlib import Path
+import struct
+import sys
+
+folder = Path(sys.argv[1])
+folder.mkdir(parents=True)
+for name, rows in (("generic_screen_background_512x512.rgb565", 512),
+                   ("home_menu_background_512x256.rgba4444", 256)):
+    # Pack one 16-bit color per pixel in PSP byte order. Vary columns too
+    # so an incorrect distance between row starts also changes the image.
+    with (folder / name).open("wb") as image:
+        for y in range(rows):
+            image.write(struct.pack("<512H", *((y * 2079 + x * 521) & 65535 for x in range(512))))
+PY
+elif [[ "$mode" != folders ]]; then
     if [[ ! -f "$(dirname "$eboot")/demo/track.mp3" ]]; then
         cp "$eboot" "$out/EBOOT.PBP"
         cp -R tests/fixtures/demo "$out/demo"

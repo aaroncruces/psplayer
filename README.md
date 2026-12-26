@@ -6,13 +6,15 @@ You can keep browsing while it plays.
 
 The [function index](specs/functions/README.md) links each function to its
 explanation, full code and source location. To follow one button press,
-start with [the main loop](specs/003-now-playing.md#main).
+start with [what happens when you press Cross](specs/functions/README.md#what-happens-when-i-press-cross).
 
 The [MVP alignment tracker](specs/004-mvp-alignment.md) records the
 current architecture work. The [renderer walkthrough](specs/functions/framebuffer.md)
 shows how the PSP draws the existing screens with libGU. The
 [file worker walkthrough](specs/005-file-worker.md) explains how folder
 scans, tags and covers reach the UI while playback continues.
+The [artwork walkthrough](specs/006-artwork.md) follows one cover from
+its file through the crop and into a reusable PSP texture.
 
 ## Try it in PPSSPP
 
@@ -72,6 +74,7 @@ and `release/`. The installer preserves local edits and seeds missing settings.
 ./pspdev.sh make clean all         # Rebuild without resetting settings
 python3 -B tests/check-build.py    # Disposable build and asset checks
 python3 -B -m unittest discover -s tests
+python3 -B tests/check-c-docs.py
 bash scripts/ppsspp-test.sh        # One-song demo with the existing EBOOT
 bash scripts/ppsspp-test.sh --folders  # Separate queue and error checks
 bash tests/check-folder-art.sh    # Seven cover cases with MP3 playback

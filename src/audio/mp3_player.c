@@ -1,10 +1,22 @@
 /**
- * @file
- * @brief Hand one track at a time to the PSP audio worker.
+ * @file mp3_player.c
+ * @brief Keep a song playing while the listener uses the rest of the player.
  *
- * The UI owns the latest request. Only the worker touches the decoder and
- * output. A skip replaces the waiting path while the old worker drains.
- * Only application exit can wait for a thread, with a finite time limit.
+ * Suppose you press Play and immediately open Files. The file list can
+ * respond because main() never sits in a loop playing the whole song. It
+ * asks the PSP to run audio_thread() separately. That thread reads a little
+ * sound, sends it to the speakers and repeats until the song ends or you
+ * stop it.
+ *
+ * To follow one song, start with mp3_play(). It saves the name and asks
+ * start_worker() to run the audio thread. Inside that thread, decoder.c
+ * turns MP3 data into sound samples and audio_output.c sends the samples to
+ * the PSP. Back in the main loop, mp3_update() checks whether sound has
+ * started or ended.
+ *
+ * The hardest case is Next. The PSP must finish with the old song before we
+ * give its decoder to a new song. Look for retiring below. It means "we have
+ * asked the old thread to stop and are still waiting for it".
  */
 #include "mp3_player.h"
 #include "audio_output.h"
@@ -15,170 +27,282 @@
 #include <string.h>
 #include <unistd.h>
 
-/* One kernel flag per active track. Bits stay set until explicitly
- * cleared or the flag is deleted. STOP always wins over RUN. */
+/* Both threads use the same five on/off signals. The PSP groups them into
+ * an event flag, a number where each bit has its own meaning. Shifting 1u
+ * to the left by 0, 1, 2, 3 and 4 places the ones at 1, 2, 4, 8 and 16.
+ * Several signals can be on at once without overwriting each other. */
 enum playback_event {
-    AUDIO_RUN      = 1u << 0, /**< UI permits the next block. Pause clears it. */
-    AUDIO_STOP     = 1u << 1, /**< UI cancels this worker, even while paused. */
+    AUDIO_RUN      = 1u << 0, /**< screen permits the next block. Pause clears it. */
+    AUDIO_STOP     = 1u << 1, /**< screen cancels this worker, even while paused. */
     AUDIO_STARTED  = 1u << 2, /**< Worker submitted at least one block. */
     AUDIO_FINISHED = 1u << 3, /**< Natural end after closing the decoder. */
     AUDIO_FAILED   = 1u << 4  /**< Cancelled or failed. Never auto-advance. */
 };
 
-/* The UI owns the IDs. The worker borrows events until it exits. A
- * negative worker means no thread or event object needs collecting. */
+/* The PSP returns small numbers called IDs when we create a thread and
+ * its signal storage. Save them here so main can refer to those same
+ * objects later. A worker ID of -1 means no audio thread to manage. */
 static SceUID worker = -1;
 static SceUID events;
-/* One pending slot. While retiring is set, Loading requests a replacement.
- * Idle and Error discard the old result without starting another song. */
+/* path holds the newest requested song. state is what we show the
+ * listener. If retiring is 1, the old song is still closing. Loading
+ * means there is a replacement to play after it closes. Idle means just
+ * stop. */
 static char path[MP3_PATH_SIZE];
 static PlaybackState state;
 static int retiring;
-/* Only the active worker writes the clock. A single atomic word lets
- * the UI read a whole second without locking across an audio call. */
+/* The audio thread writes seconds while main reads it. Declaring it
+ * atomic lets main read a complete old or new number even if the PSP
+ * switches threads at precisely that moment. */
 static atomic_uint seconds;
 
 /**
- * @brief Wait for permission to decode a block or for cancellation.
+ * @brief Let the sound thread run, sleep while paused or leave on Stop.
+ *
+ * Think about pressing Stop on a paused song. The thread is asleep, so
+ * checking a variable inside its playing loop would be too late. The PSP can
+ * wake it for either of two signals. RUN means continue the song. STOP means
+ * leave the loop, even if RUN is also set.
+ *
  * @return 1 to continue, 0 on Stop or kernel failure.
  */
 static int wait_for_playback(void) {
-    /* RUN stays set throughout playback, so the normal path returns
-     * immediately. With neither bit set, sleep without a timer. OR lets
-     * Stop wake a paused thread. The returned pattern can contain both. */
+    /* bits receives the signals that are on when we wake. During play RUN
+     * stays on, so usually this function has no waiting to do. During
+     * Pause both bits are off and the PSP lets other threads use the
+     * processor. */
     u32 bits;
+    /* Combining the bits with a vertical bar tells the PSP which signals
+     * interest us. WAITOR means either one will do. The final NULL means
+     * no time limit. If the wait itself fails, stop playing. */
     if (sceKernelWaitEventFlag(events, AUDIO_RUN | AUDIO_STOP, PSP_EVENT_WAITOR,
                                &bits, NULL) < 0) return 0;
+    /* The & picks out just STOP. The ! turns zero into 1 and any other
+     * value into 0. That is why a simultaneous RUN and STOP still ends
+     * the loop. */
     return !(bits & AUDIO_STOP);
 }
 
 /**
- * @brief Submit stereo blocks until stop, error or natural completion.
+ * @brief Play one song a small piece at a time and count how much has
+ *        played.
+ *
+ * A stereo frame is a pair of numbers, one for the left speaker and one for
+ * the right, at one instant. At 44,100 frames per second it takes 44,100
+ * pairs to make one second of sound. We send many pairs together as a block
+ * to reduce the number of calls to the PSP.
+ *
+ * One trip through the loop gets the next block, checks again for Pause or
+ * Stop and gives that block to the audio output. Only then do we count it
+ * toward the clock. The output call waits when the PSP is busy, so we
+ * naturally follow the pace of the music.
+ *
  * @param rate Positive stereo frame rate returned by decoder_open().
- * @return 0 only after nonempty playback, natural EOF and clean release.
+ * @return 0 after playing sound to the end and releasing the channel, otherwise -1.
  */
 static int output_track(int rate) {
-    /* The first block determines the output channel's reservation size.
-     * Until a nonempty track ends normally, assume the request failed. */
+    /* We know the song's speed but learn how many frames the PSP must
+     * accept per call only after decoding the first block. reserved
+     * starts at zero. frames totals the blocks we have sent. Keep result
+     * at -1 until we know we reached the end of real audio. */
     AudioOutput output = {.rate = rate, .reserved = 0};
     unsigned int frames = 0;
     int result = -1;
+    /* Each successful turn sends one more block. Pause waits here without
+     * spinning. Stop gives us zero and ends the loop. A break below also
+     * lands at audio_output_close(), so even a broken song gives the
+     * output channel back. */
     while (wait_for_playback()) {
-        /* Zero means EOF. A negative count means a decoder error. Both
-         * paths must drain any queued audio before releasing the decoder. */
+        /* samples will point at the first value in the decoder's memory.
+         * Passing &samples lets decoder_read() fill in that address. Its
+         * return value, count, says how many left/right pairs are
+         * available there. */
         int16_t *samples;
         int count = decoder_read(&samples);
+        /* Zero means end of file and a negative value means an error.
+         * Neither gives us samples to play. */
         if (count <= 0) {
+            /* Only end of file after real output counts as Finished. A
+             * file that never yielded a frame keeps the initial error
+             * result. */
             if (count == 0 && frames) result = 0;
+            /* Leave the loop through channel cleanup regardless of which
+             * end condition occurred. */
             break;
         }
-        /* Recheck after a potentially slow refill. A pause holds this
-         * borrowed block until resume. Stop discards it without output. */
+        /* Reading a slow file takes time. The listener might have pressed
+         * Pause since the top of the loop. In that case wait here with
+         * this exact block ready. Stop leaves without sending it. */
         if (!wait_for_playback()) break;
+        /* A rejected block did not play. Leave before counting its frames
+         * and before telling the main thread that playback started. */
         if (audio_output_write(&output, samples, count) < 0) break;
 
-        /* Count only accepted frames. The clock is independent of other
-         * data, so the atomic store needs no additional ordering barrier. */
+        /* Remember whether the total was zero before adding this block.
+         * Divide the new total by frames per second. Both numbers are
+         * integers, so the fractional second drops away. We share only
+         * this number, so memory_order_relaxed is enough. Seeing it never
+         * grants access to the sample buffer. */
         int first = frames == 0;
         frames += count;
         atomic_store_explicit(&seconds, frames / rate, memory_order_relaxed);
+        /* Only the first successful submission moves Loading to Playing.
+         * Later submissions update the clock alone. */
         if (first) sceKernelSetEventFlag(events, AUDIO_STARTED);
     }
     /* A release failure overrides even a clean end of stream. */
     if (audio_output_close(&output) < 0) return -1;
+    /* Preserve the distinction between a natural finish and a failed or
+     * interrupted stream for audio_thread(). */
     return result;
 }
 
 /**
- * @brief Run the private copy of one request and signal completion.
- * @param args Size in bytes of the terminated path copied by the kernel.
- * @param argp Path on the worker stack, valid for this invocation.
- * @return Zero to the kernel. The event carries the playback result.
+ * @brief Open the requested song, play it and tell the main loop how it
+ *        ended.
+ *
+ * The PSP starts here with a copy of the filename. If you press Next while
+ * this song is still opening, the new filename cannot overwrite the copy we
+ * are using. On the way out we close the song before telling main that it
+ * may start another one.
+ *
+ * @param args Bytes in the copy of the path, including the final zero.
+ * @param argp The thread's own copy of the filename. Use only while it runs.
+ * @return 0 to the PSP. A separate signal tells main how the song ended.
  */
 static int audio_thread(SceSize args, void *argp) {
-    /* A cancelled request can be superseded before its first time slice.
-     * Do not open it. A failed decoder setup unwinds its own resources. */
+    /* Default to failure. If Stop arrived before this thread even
+     * started, we can skip opening the file and let main discard the
+     * result. */
     int result = -1;
+    /* A missing argument or an early Stop skips file access entirely. */
     if (args && wait_for_playback()) {
         int rate = decoder_open(argp);
+        /* Only a successful open owns a stream. Close it even when
+         * output_track exits early. */
         if (rate > 0) {
             result = output_track(rate);
             decoder_close();
         }
     }
-    /* Signal only after releasing the stream. The UI discards this event
+    /* Signal only after releasing the stream. Main discards this event
      * if it has already asked for Stop or selected a replacement. */
     sceKernelSetEventFlag(events, result == 0 ? AUDIO_FINISHED : AUDIO_FAILED);
+    /* This zero reports that the thread itself ended. The event bits above
+     * carry the separate playback outcome. */
     return 0;
 }
 
 /**
- * @brief Release the active worker and event IDs on the UI thread.
+ * @brief Give back the PSP resources used by a thread that has ended.
+ *
+ * There is a small gap between sending the final message and actually
+ * returning from audio_thread(). If the PSP still sees a live thread, leave
+ * its message storage intact and try again on the next trip through main().
+ * This avoids making the buttons wait.
+ *
  * @return 1 when both are gone, 0 if the thread cannot yet be deleted.
  */
 static int collect_worker(void) {
-    /* A completion event can precede the thread's return. The kernel
-     * refuses deletion of a running thread. Leave its flag intact and
-     * retry on the next frame instead of waiting inside the UI loop. */
+    /* A still-running thread can use its event. Keep it alive and retry
+     * collection on a later poll. */
     if (sceKernelDeleteThread(worker) < 0) return 0;
     sceKernelDeleteEventFlag(events);
     worker = -1;
     retiring = 0;
+    /* The decoder slot is now free. A pending Play may start its own
+     * worker. */
     return 1;
 }
 
 /**
- * @brief Launch the latest resolved path when no other worker owns audio.
+ * @brief Ask the PSP to run audio_thread() for the saved song.
+ *
+ * First we need a way to exchange signals with the new thread. Then we ask
+ * the PSP for a thread and finally tell it to start. These are three
+ * separate operations that can fail. For instance, if creating the thread
+ * fails, we still have to give back the place we made for its signals.
  */
 static void start_worker(void) {
-    /* The worker can wait for RUN while the UI checks the result bits
-     * on the same object. Start enabled, with no stale completion bits. */
+    /* Start with Error so that any early return tells the screen setup
+     * failed. Create fresh signals with just RUN set. WAITMULTIPLE lets
+     * the audio thread wait for permission while main checks for a reply. */
     state = PLAYBACK_ERROR;
     events = sceKernelCreateEventFlag("psplayer_audio", PSP_EVENT_WAITMULTIPLE,
                                       AUDIO_RUN, NULL);
+    /* Without a shared event object the main thread could never stop the thread.
+     * Abort before creating it. */
     if (events < 0) return;
 
-    /* Retain priority 24 and the 32 KiB stack. The kernel copies the path
-     * including its terminator onto that stack before StartThread returns.
-     * Later UI requests may therefore reuse the one static path array. */
+    /* 0x18 is 24 written in hexadecimal. The PSP gives this thread
+     * priority over the main thread at 32 because delays can leave a gap
+     * in the sound. The 32 KiB is private working space for function
+     * calls and the copy of the path. */
     worker = sceKernelCreateThread("psplayer_audio", audio_thread, 0x18,
                                     32 * 1024, PSP_THREAD_ATTR_USER, NULL);
+    /* Thread creation failed after allocating the event. Delete that lone
+     * resource and keep the error state. */
     if (worker < 0) {
         sceKernelDeleteEventFlag(events);
         return;
     }
     atomic_store_explicit(&seconds, 0, memory_order_relaxed);
+    /* strlen counts letters up to the final zero. Add one so the PSP
+     * copies that zero too and the new thread knows where the path ends.
+     * A failed start still leaves a thread ID for us to release. */
     if (sceKernelStartThread(worker, strlen(path) + 1, path) < 0) {
         /* A never-started thread is dormant and still owns an ID. */
         collect_worker();
         return;
     }
-    /* Only the UI sets state. Even a fast completion waits in the flag. */
+    /* Only the main thread sets state. Even a fast completion waits in the flag. */
     state = PLAYBACK_LOADING;
 }
 
 /**
- * @brief Apply pending playback events once per UI update without waiting.
+ * @brief Check whether the current song has started or ended.
+ *
+ * Imagine pressing Next twice while A is playing. A is still closing, B was
+ * requested first, and C is now the saved choice. When A reports that it
+ * ended, we ignore its outcome and start C. Treating that same message as a
+ * normal end would skip another song.
+ *
+ * The function checks once and returns immediately when there is nothing to
+ * do. Main calls it again on the next turn, even if the listener is on Home.
  */
 void mp3_update(void) {
     /* No worker means no kernel query. The result bits remain readable
      * even if the first block and completion arrived in the same frame. */
     if (worker < 0) return;
     u32 bits;
+    /* Poll without waiting. A negative result supplies no new state, so
+     * let the main thread continue processing input. */
     if (sceKernelPollEventFlag(events, AUDIO_STARTED | AUDIO_FINISHED | AUDIO_FAILED,
                                PSP_EVENT_WAITOR, &bits) < 0) return;
+    /* We got a reply, but neither Finished nor Failed is set. That leaves
+     * Started. A song that started and ended before we checked would have
+     * both bits set, and must go through the end handling below. */
     if (!(bits & (AUDIO_FINISHED | AUDIO_FAILED))) {
         /* STARTED remains set. Apply it only once and never to a new
          * selection, a paused track or an explicit Stop. */
         if (!retiring && state == PLAYBACK_LOADING) state = PLAYBACK_PLAYING;
+        /* The worker is still playing or paused. Leave the collection code
+         * for a terminal event. */
         return;
     }
 
-    /* Snapshot cancellation before collecting the worker clears it.
-     * Only the latest pending Play can use the released decoder. */
+    /* Save the answer to "did we ask this song to stop?" before
+     * collect_worker resets retiring. We need it to distinguish a Skip
+     * from a song reaching the end on its own. */
     int cancelled = retiring;
+    /* A completion bit can precede actual thread termination. Retry on the
+     * next frame until the old resources are free. */
     if (!collect_worker()) return;
+    /* The old result belongs to a cancelled request. Never publish it as a
+     * natural finish. */
     if (cancelled) {
+        /* A replacement left Loading behind. Plain Stop left Idle instead,
+         * so in that case no new thread starts. */
         if (state == PLAYBACK_LOADING) start_worker();
         return;
     }
@@ -187,11 +311,17 @@ void mp3_update(void) {
 }
 
 /**
- * @brief Cancel output and any waiting request without joining the worker.
+ * @brief Stop the sound while remembering which track was selected.
+ *
+ * There are two moments to distinguish. Right now the screen can show Ready.
+ * A little later the sound thread finishes the samples already sent to the
+ * PSP and frees its resources. Mark it as retiring so mp3_update() knows to
+ * ignore its final song result.
  */
 void mp3_stop(void) {
-    /* Repeated Stop or Skip requests share a single cancellation. The
-     * old clock is hidden immediately and the selection stays replayable. */
+    /* If a thread exists and has not already been asked to stop, set STOP
+     * once. It wakes a paused thread too. The assignment after this block
+     * also cancels a replacement that was waiting to play. */
     if (worker >= 0 && !retiring) {
         retiring = 1;
         sceKernelSetEventFlag(events, AUDIO_STOP);
@@ -200,7 +330,12 @@ void mp3_stop(void) {
 }
 
 /**
- * @brief Cancel playback during application shutdown and bound the final wait.
+ * @brief Give the last song time to close before leaving the application.
+ *
+ * Ordinarily mp3_update() checks again later. Once main leaves its loop
+ * there is no later turn. Ask for Stop and wait up to half a second, even if
+ * the listener had paused. If the PSP is still busy, leave its live
+ * resources alone as the program exits.
  */
 void mp3_shutdown(void) {
     mp3_stop();
@@ -209,80 +344,130 @@ void mp3_shutdown(void) {
      * never make START wait forever. Leave live resources to process exit
      * on timeout rather than deleting an event a worker could still use. */
     SceUInt timeout = 500000;
+    /* Only wait if a thread exists. A successful wait means it can no
+     * longer touch its signals, so it is safe to give them back to the
+     * PSP. */
     if (worker >= 0 && sceKernelWaitThreadEnd(worker, &timeout) >= 0) {
         collect_worker();
     }
 }
 
 /**
- * @brief Replace the pending request, resolving relative paths on the UI.
- * @param file Borrowed device or relative path. NULL fails the request.
+ * @brief Remember the newest song request and arrange to play it.
+ *
+ * A path like demo/track.mp3 depends on which directory we start from. A new
+ * PSP thread does not inherit that directory. Resolve the name here while
+ * main still knows it. If another song is closing, leave the full name for
+ * mp3_update() to start later.
+ *
+ * @param file Song path to copy. NULL stops playback and signals an error.
  */
 void mp3_play(const char *file) {
     mp3_stop();
     /* Invalid requests also supersede the old track. Leave Error visible
      * and reserve space for the trailing zero on every successful copy. */
     state = PLAYBACK_ERROR;
+    /* Check for NULL first. The length must leave room for the terminating
+     * zero or the worker could read past the path. */
     if (!file || strlen(file) >= sizeof(path)) return;
     /* The new thread has no working directory. A device path already
-     * includes its prefix, while a relative name needs the UI's cwd. */
+     * includes its prefix, while a relative name needs the folder where
+     * main started. */
     if (strchr(file, ':')) {
         strcpy(path, file);
     } else {
+        /* Relative names need the directory prefix from this thread. Build it
+         * in the same buffer that the kernel later copies.
+         * An unknown working directory makes a relative filename
+         * ambiguous. Keep the failed request from reaching the worker. */
         if (!getcwd(path, sizeof(path))) return;
-        /* Budget one slash and the terminator. Check used before looking
-         * at the last character so an empty prefix cannot underflow. */
+        /* Count the letters in the folder we just found. We may need a
+         * slash before the filename, and we always need a final zero. */
         size_t used = strlen(path);
+        /* Leave space for a separator and the final zero. Check used
+         * before looking at the preceding character. */
         if (!used || used + 1 + strlen(file) >= sizeof(path)) return;
+        /* Add exactly one separator. Increment used only when we actually
+         * stored a slash. */
         if (path[used - 1] != '/') path[used++] = '/';
         strcpy(path + used, file);
     }
-    /* While draining, mp3_update will launch the most recent path.
-     * Otherwise the decoder is available immediately. */
+    /* A retiring worker still owns the codec. Leave the replacement in
+     * Loading for mp3_update, otherwise start immediately. */
     if (retiring) state = PLAYBACK_LOADING;
+    /* No previous owner remains. Hand the path to the kernel immediately. */
     else start_worker();
 }
 
 /**
- * @brief Change permission for the next block without losing decoder position.
+ * @brief Pause a playing song or continue a paused song at the same place.
+ *
+ * The decoder has already found our place in the song. To pause we let the
+ * sound thread go to sleep at its next check. To resume we wake the same
+ * thread, which still has its samples and its place in the file. No second
+ * file open or search is needed.
  */
 void mp3_toggle_pause(void) {
-    /* ClearEventFlag takes a mask of bits to KEEP. Preserve STOP and the
-     * result bits. Only reflect a change accepted by the kernel. */
+    /* This PSP call takes the bits to keep. Flipping RUN with ~ makes a
+     * number with every bit set except RUN. Passing it clears only
+     * permission to play, preserving any other message. */
     if (state == PLAYBACK_PLAYING) {
+        /* Update the screen only if the PSP really changed that
+         * permission. */
         if (sceKernelClearEventFlag(events, ~AUDIO_RUN) >= 0) state = PLAYBACK_PAUSED;
     } else if (state == PLAYBACK_PAUSED) {
-        /* Setting RUN wakes the sleeping worker. Other states ignore pause. */
+        /* A paused worker is waiting for a bit. Restoring RUN wakes it at its
+         * current block. */
         if (sceKernelSetEventFlag(events, AUDIO_RUN) >= 0) state = PLAYBACK_PLAYING;
     }
 }
 
 /**
- * @brief Read the UI's current playback decision.
+ * @brief Read the playback status that the screens should use.
+ *
+ * The audio thread sends messages. Only mp3_update() and the main thread's
+ * playback commands change this variable. That means the label cannot change
+ * halfway through drawing a screen just because a new audio message arrived.
+ *
  * @return Latest state after requests and the last mp3_update().
  */
 PlaybackState mp3_state(void) {
-    /* A worker event cannot change the UI halfway through a frame. */
+    /* A worker event cannot change the main thread halfway through a frame. */
     return state;
 }
 
 /**
- * @brief Sample the clock without waiting for a block or channel release.
- * @return Whole seconds submitted for the visible request.
+ * @brief Get the number of complete seconds to show on the clock.
+ *
+ * At 44,100 frames per second, 88,199 frames count as one whole second. The
+ * next frame brings the total to two. During a song change the counter may
+ * still belong to the old thread, so use zero until the new song starts.
+ *
+ * @return Whole seconds of sound sent to the PSP for the current song.
  */
 unsigned int mp3_seconds(void) {
-    /* Old audio may still be draining after Stop or a replacement. Never
-     * attribute that worker's clock to a new selection or failed request. */
+    /* Hide the old counter during a change of song. A paused or finished
+     * song still has a useful final time, so let those states read it. */
     if (retiring || state == PLAYBACK_IDLE || state == PLAYBACK_LOADING || state == PLAYBACK_ERROR) return 0;
+    /* The result belongs to the current displayable track. No pointer into
+     * the worker is returned. */
     return atomic_load_explicit(&seconds, memory_order_relaxed);
 }
 
 /**
- * @brief Find the last path separator without allocating a second string.
- * @return Borrowed filename inside the saved path until the next request.
+ * @brief Find the filename at the end of the saved path.
+ *
+ * For ms0:/MUSIC/Piano/First.mp3 the last slash sits right before First.mp3.
+ * Adding one moves from the slash to F. Returning that position lets the
+ * screen read the name without making a second string.
+ *
+ * @return Filename within the current path. The next Play can replace it.
  */
 const char *mp3_name(void) {
-    /* Both paths point inside the UI's array. Skip only a real separator. */
+    /* Both paths point inside the main thread's array. Skip only a real
+     * separator. */
     const char *slash = strrchr(path, '/');
+    /* With a separator, advance past it. A bare filename already starts at
+     * the correct byte. */
     return slash ? slash + 1 : path;
 }

@@ -1,9 +1,17 @@
 /**
- * @file
- * @brief UI-thread libGU rendering in two PSP VRAM buffers.
+ * @file framebuffer.h
+ * @brief Draw a complete picture for the LCD, one layer at a time.
  *
- * The visible area is 480 by 272 pixels. Each stored row has a stride
- * of 512 pixels. A screen draws the back buffer and main presents it.
+ * A screen is 480 pixels wide and 272 tall. Position (0, 0) is the top left.
+ * Increasing x moves right. Increasing y moves down. In memory each row has
+ * room for 512 pixels. The extra 32 places are padding. Always use the
+ * visible width to position text on screen.
+ *
+ * Initialize the graphics system once. For a changed screen, begin a frame,
+ * draw the background, add images and text, then swap the two screen
+ * buffers. Keep image memory valid until the swap finishes. Main handles the
+ * beginning and end of each frame so individual screens only need the
+ * drawing calls.
  */
 #pragma once
 
@@ -16,7 +24,12 @@
 #define PSP_FRAMEBUFFER_WIDTH 512
 
 /**
- * @brief Pack an opaque pixel for the PSP 8888 framebuffer.
+ * @brief Combine red, green and blue into a single screen color.
+ *
+ * Each argument ranges from 0 to 255. For example, framebuffer_rgb(255, 255,
+ * 255) makes white. Pass the result to any drawing function that takes a
+ * color.
+ *
  * @param red Red intensity from 0 to 255.
  * @param green Green intensity from 0 to 255.
  * @param blue Blue intensity from 0 to 255.
@@ -25,41 +38,73 @@
 unsigned int framebuffer_rgb(unsigned char red, unsigned char green, unsigned char blue);
 
 /**
- * @brief Set the LCD mode, initialize the bitmap font and clear both buffers.
- * Call once before the first draw. The buffers occupy fixed VRAM addresses.
+ * @brief Set up two screen images and prepare the font for the first draw.
+ *
+ * Call once on the main thread before the first frame. This sets up the
+ * screen and creates the reusable grid of font characters. Keep the graphics
+ * system running while any screen may still draw.
  */
 void framebuffer_init(void);
 
-/** @brief Start one GE list before drawing a changed frame on the UI thread. */
+/**
+ * @brief Start recording instructions for a new screen image.
+ *
+ * Call once before drawing a changed screen. Each drawing command affects
+ * the image being prepared. Finish with framebuffer_swap_buffers() when the
+ * last label or picture is in place.
+ */
 void framebuffer_begin_frame(void);
 
-/** @brief Terminate libGU between frames before releasing theme textures. */
+/**
+ * @brief Close the graphics library after the last picture is complete.
+ *
+ * Use once at application exit, between frames. Release the theme images
+ * afterwards. A screen change should keep the graphics system running.
+ */
 void framebuffer_shutdown(void);
 
 /**
- * @brief Queue the completed frame and wait for vertical blank.
- * Only after the switch may the UI reuse the previous front buffer.
+ * @brief Show the completed picture at the start of the next screen refresh.
+ *
+ * Call after all screen elements have been drawn. The graphics chip has
+ * finished reading this frame's textures by the time this returns. The
+ * previous display area can take the next drawing.
  */
 void framebuffer_swap_buffers(void);
 
 /**
- * @brief Fill the visible area, leaving each row's padding untouched.
- * @param color Packed 8888 pixel value.
+ * @brief Paint the visible screen one solid color.
+ *
+ * Use before drawing the first item on a screen whose background is a solid
+ * color. A full-screen background image can supply that first layer instead.
+ *
+ * @param color Color from framebuffer_rgb() or a matching 0xAABBGGRR value.
  */
 void framebuffer_clear(unsigned int color);
 
 /**
- * @brief Fill the portion of a rectangle inside the visible screen.
+ * @brief Draw a filled rectangle from a position, width, height and color.
+ *
+ * For a growing volume or progress bar, keep x and y fixed and vary width. A
+ * zero width draws nothing, so the same call also works at the start of a
+ * song.
+ *
  * @param x Left edge in pixels from the screen origin.
  * @param y Top edge in pixels from the screen origin.
  * @param width Rectangle width in pixels. Nonpositive values draw nothing.
  * @param height Rectangle height in pixels. Nonpositive values draw nothing.
- * @param color Packed 8888 pixel value.
+ * @param color Color from framebuffer_rgb() or a matching 0xAABBGGRR value.
  */
 void framebuffer_fill_rect(int x, int y, int width, int height, unsigned int color);
 
 /**
- * @brief Draw one element at its natural size. Missing or invalid crops are skipped.
+ * @brief Copy a chosen rectangle of a stored picture onto the screen.
+ *
+ * Use the same region at different screen locations by changing x and y.
+ * Keep the page and its pixel array alive until the frame has finished.
+ * Missing or invalid regions draw nothing, which also handles a missing
+ * optional theme panel.
+ *
  * @param x Left LCD coordinate in pixels.
  * @param y Top LCD coordinate in pixels.
  * @param region Borrowed source rectangle. The owner must write back the page
@@ -68,10 +113,16 @@ void framebuffer_fill_rect(int x, int y, int width, int height, unsigned int col
 void framebuffer_draw_region(int x, int y, const TextureRegion *region);
 
 /**
- * @brief Draw a string with the SDK font, stopping at the right edge.
+ * @brief Draw a line of text using the shared picture of letters.
+ *
+ * Use this for one line. Each character starts seven pixels after the last
+ * one. The final character still needs all eight pixels of its width. Keep y
+ * far enough above the bottom for all eight rows. The caller can reuse the
+ * string as soon as this call returns.
+ *
  * @param x Nonnegative left coordinate in pixels.
- * @param y Top coordinate in pixels. Leave room for the full glyph height.
- * @param text Borrowed zero-terminated byte string. Each byte advances 7 pixels.
- * @param color Packed 8888 foreground pixel value.
+ * @param y Top coordinate in pixels. Leave room for the full letter height.
+ * @param text Text to draw now. Each byte before the final zero advances 7 pixels.
+ * @param color Color to use for the letters, as returned by framebuffer_rgb().
  */
 void framebuffer_text(int x, int y, const char *text, unsigned int color);

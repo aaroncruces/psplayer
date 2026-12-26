@@ -1,21 +1,34 @@
 /**
- * @file
- * @brief Simulate PSP controls only in the PPSSPP indicator preview.
+ * @file status_preview.c
+ * @brief Give the emulator predictable examples of the PSP's volume and
+ *        switch readings.
  *
- * The linker redirects the status query in this build. Playback and its
- * 100% channel gain stay real. The fixture never sets any system options.
+ * This special test build connects calls to psp_status_read() to the
+ * function below. Instead of asking a real headphone jack or volume button,
+ * it chooses an example from the song's current state. That makes it
+ * possible to compare pictures from different runs at the same point in
+ * playback.
+ *
+ * A passing picture shows that we drew the example correctly. To verify a
+ * real button or jack we still need the physical PSP.
  */
 #include "audio/mp3_player.h"
 #include "lib/psp_status.h"
 
 /**
- * @brief Supply distinct, repeatable readings for the demo screenshots.
- * @param buttons Actual pad bits, ignored so the preview is reproducible.
- * @return A simulated snapshot for the current playback state.
+ * @brief Choose the example indicators for the current playback screen.
+ *
+ * The three numbers in each PspStatus are the headphone reading, HOLD and
+ * volume, in that order. A playing song gives us a partly filled bar. At the
+ * end we can see whether the bar reaches its full width and whether HOLD
+ * appears. The default case checks the distinct Muted label.
+ *
+ * @param hold Actual switch position, ignored for a repeatable preview.
+ * @return Example readings chosen to match the current song status.
  */
-PspStatus __wrap_psp_status_read(unsigned int buttons) {
-    /* Select each example by the state observed by the UI thread. */
-    (void)buttons;
+PspStatus __wrap_psp_status_read(int hold) {
+    /* Select each example by the state observed by the main thread. */
+    (void)hold;
     PlaybackState state = mp3_state();
     /* The piano frame uses a partial bar with the headphones plugged in. */
     if (state == PLAYBACK_PLAYING) return (PspStatus){1, 0, 18};

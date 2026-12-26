@@ -1,35 +1,49 @@
 /**
- * @file
- * @brief Controls and display for the selected track on the UI thread.
+ * @file now_playing.h
+ * @brief Tell Now Playing what the listener pressed and when to draw again.
  *
- * The queue retains the selection. TrackInfo supplies text and cover pixels.
- * The MP3 worker supplies playback state and elapsed time.
+ * There are two useful ways to read a button. For HOLD we want to know
+ * whether the switch is still on. For Cross we want to know whether it just
+ * went down. Pass the HOLD position to now_playing_poll() and the single
+ * action chosen by controls_read() to now_playing_update().
+ *
+ * Main combines requests from both calls with changes to the song or clock.
+ * It can then draw once, even if several things happened together.
  */
 #pragma once
 
+#include "input/controls.h"
+
 /**
- * @brief Refresh the UI's cached PSP indicators at a limited rate.
- * @param buttons Complete current controller mask, including HOLD.
+ * @brief Check whether the headphones, HOLD switch or volume display
+ *        changed.
+ *
+ * Call on each turn while Now Playing is visible, including turns with no
+ * new presses. A return of one means a displayed device value changed.
+ *
+ * @param hold Current position of the physical HOLD switch, 1 for on or 0 for off.
  * @return 1 if the indicators changed, otherwise 0.
  */
-int now_playing_poll(unsigned int buttons);
+int now_playing_poll(int hold);
 
 /**
- * @brief Dispatch a single action on the Now Playing screen.
- * @param pressed Bitmask of newly pressed PSP_CTRL_* buttons for this sample.
+ * @brief Apply one playback or navigation action on Now Playing.
+ *
+ * Send each press once. A zero result can still mean the player received a
+ * command. Main checks playback separately and draws when that command
+ * actually changes the state.
+ *
+ * @param action One Now Playing action from controls_read().
  * @return 1 for navigation or a changed selection. Main detects playback changes.
- *
- * Back or either shoulder opens Files first. Square stops. Cross toggles
- * pause, starts or replays the track, and is ignored during loading.
- * Left and Right request adjacent songs. START is handled by the main loop.
  */
-int now_playing_update(unsigned int pressed);
+int now_playing_update(InputAction action);
 
 /**
- * @brief Draw the selected song into the current back buffer.
+ * @brief Draw the title bar, song information, controls and clock for one
+ *        frame.
  *
- * Call after framebuffer initialization. Borrows in-memory display data,
- * draws a placeholder for a missing cover and shows --:-- for unknown length.
- * The main loop presents the completed frame.
+ * Call inside a drawing frame after main accepts any new song details or
+ * playback state. Missing information has a visible fallback. Drawing never
+ * waits for an MP3 or picture to finish loading.
  */
 void now_playing_render(void);

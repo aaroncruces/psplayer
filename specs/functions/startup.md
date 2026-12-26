@@ -2,31 +2,20 @@
 
 [Function index](README.md)
 
-At boot, main configures the controller and picks a screen. On each update the UI
-can switch screens by storing a different enum. See [the main
-loop](../003-now-playing.md#main) for the order of these calls.
+When PSPlayer starts, [main](../003-now-playing.md#main) tells the
+PSP how to read its buttons. It also chooses which screen to show.
+Follow `app_state.active_screen` as you press Cross on Home. It changes
+from `HOME` to `FILE_BROWSER`. The next drawing call uses that value
+to choose the list of folders, and the next button press goes to Files.
 
-## `src/lib/init_subsystems/init_sampling_analog.c`
+## Button sampling
 
-### [`init_sampling_analog`](../../src/lib/init_subsystems/init_sampling_analog.c#L14)
-
-The zero passed to sceCtrlSetSamplingCycle selects the default interval. Enabling
-analog sampling also leaves the digital buttons available to the main loop.
-
-<details>
-<summary>Read the full function</summary>
-
-```c
-void init_sampling_analog(void) {
-	/* Use the SDK default sampling cycle. */
-	sceCtrlSetSamplingCycle(0);
-
-	/* Enable analog stick data while keeping normal button reads available. */
-	sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
-}
-```
-
-</details>
+[Main](../003-now-playing.md#main) asks the PSP to record buttons at its
+usual interval. Pressing Down sets a bit in `pad.Buttons`.
+[controls_read](controls.md#controls_read) turns that bit into a request
+to move the highlight when Files is visible. Moving the stick
+would change a separate coordinate, which none of these screens reads.
+Digital mode keeps the button bits, including HOLD, and skips the stick.
 
 ## Shared application state
 
@@ -38,7 +27,7 @@ At a debugger breakpoint, `print app_state` shows the current selection,
 screen and labels together.
 
 ```c
-/** UI destinations. Each value has an input handler and a renderer. */
+/** The three screens. Main uses this choice for both buttons and drawing. */
 typedef enum active_screen {
     HOME,         /**< Initial screen when there is no demo. */
     FILE_BROWSER, /**< Its cursor can move independently of playback. */
@@ -51,18 +40,21 @@ typedef struct queue_selection {
     int count;    /**< Number of saved MP3 names, at most FOLDER_CAPACITY. */
 } QueueSelection;
 
-/** Small shared values have one home. Large buffers stay with their owners. */
+/** A struct groups related values. app_state.track.title means "look in
+ * app_state, then in its track, then read that track's title". */
 typedef struct app_state {
-    ActiveScreen active_screen; /**< Destination for the next UI dispatch. */
+    ActiveScreen active_screen; /**< Which screen should handle the next button and draw the next picture? */
     QueueSelection queue;       /**< Preserved across Stop and browsing. */
-    TrackInfo track;            /**< Selected song's labels and borrowed cover. */
-    /* Main samples these once for drawing. They replace its old comparison
-     * variables and keep all labels in a frame on the same reading. */
-    PlaybackState playback;     /**< Status used for the last UI update. */
+    TrackInfo track;            /**< Title, artist and album text plus the address of the cover. */
+    /* Keep the playback label and the number of seconds from the same
+     * trip through main's loop. A change to either tells main to draw
+     * again. */
+    PlaybackState playback;     /**< Status used for the last screen update. */
     unsigned int elapsed;       /**< Displayed whole seconds, zero when hidden. */
 } AppState;
 
-/** A declaration in each translation unit refers to one definition in app_state.c. */
+/** extern lets any file that includes this header refer to the same
+ * variable. The line in app_state.c is what allocates the memory. */
 extern AppState app_state;
 ```
 
@@ -71,7 +63,7 @@ omitted fields before main runs. Before a selection, both queue numbers
 are zero and the borrowed cover pointer is null.
 
 ```c
-/* Static storage lasts for the whole process. C initializes the omitted
+/* The .active_screen part chooses Home at startup. C initializes the omitted
  * fields to zero, so the queue starts empty and the cover pointer is NULL.
  * The optional demo can replace this initial screen before the first draw. */
 AppState app_state = {.active_screen = HOME};
