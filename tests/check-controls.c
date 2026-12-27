@@ -3,9 +3,9 @@
  * @brief Try short sequences of button presses without needing a PSP.
  *
  * Start at main(). Each expect_input() gives the real controls_read() one
- * reading. Only the SDK call that would fetch buttons from the PSP is
- * replaced here. This lets us keep Cross down across a screen change and
- * even make a read fail between two good readings.
+ * reading. Replace the controller and clock calls so we can reproduce a
+ * brief flicker in the switch without having to touch a real latch at
+ * exactly the right time. A failed reading can interrupt a release too.
  *
  * These variables live only in the desktop test. The player links the PSP
  * controller library and never includes this file.
@@ -20,6 +20,20 @@
  * supplies that reading. Zero means no data and a negative result fails. */
 static unsigned int buttons;
 static int result = 1;
+static unsigned int clock_us; /* Simulated microseconds, advanced by main. */
+
+/**
+ * @brief Give the input reader a repeatable clock for the release delay.
+ *
+ * The clock stands still between calls until the test moves it. That lets
+ * two successive samples fall just one microsecond apart at the deadline.
+ *
+ * @return The low 32 bits of simulated time, including a possible wrap.
+ */
+unsigned int sceKernelGetSystemTimeLow(void) {
+    /* Reading time has no side effects, just like checking a watch. */
+    return clock_us;
+}
 
 /**
  * @brief Supply a controller reading from the test instead of hardware.
@@ -78,9 +92,9 @@ int main(void) {
     expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
     expect_input(0, 0, 0);
 
-    /* With no song the shoulder has no destination. Cross still opens
-     * an album. Keeping it down must not start the first song inside. */
-    expect_input(PSP_CTRL_LTRIGGER | PSP_CTRL_CROSS, ACTION_CONFIRM, 0);
+    /* Even before choosing a song, the shoulder opens Now Playing.
+     * Cross pressed with it must never start the highlighted song. */
+    expect_input(PSP_CTRL_LTRIGGER | PSP_CTRL_CROSS, ACTION_SHOW_PLAYER, 0);
     expect_input(PSP_CTRL_CROSS, 0, 0);
 
     /* Neither kind of failed read can release Cross. Use a recognizable
@@ -104,15 +118,51 @@ int main(void) {
     expect_input(PSP_CTRL_UP | PSP_CTRL_CIRCLE, ACTION_UP | ACTION_BACK, 0);
     expect_input(PSP_CTRL_LEFT | PSP_CTRL_RIGHT, ACTION_PREVIOUS, 0);
 
-    /* Once a song exists the shoulder takes priority over Confirm.
+    /* Repeat with a song selected. The shoulder still wins.
      * Keeping it down through the transition must not bounce back. */
     app_state.queue.count = 1;
     expect_input(PSP_CTRL_RTRIGGER | PSP_CTRL_CROSS, ACTION_SHOW_PLAYER, 0);
     app_state.active_screen = AUDIO_PLAYER;
     expect_input(PSP_CTRL_RTRIGGER, 0, 0);
+    /* Pocket presses must stay harmless on both sides of unlock. Even a
+     * failed read cannot make SELECT look like a fresh request to exit. */
+    expect_input(PSP_CTRL_HOLD | PSP_CTRL_CROSS | PSP_CTRL_SELECT, 0, 1);
+    result = -1;
+    assert(!controls_read(&untouched));
+    result = 1;
+    expect_input(PSP_CTRL_HOLD | PSP_CTRL_RIGHT, 0, 1);
+    /* A momentary open contact cannot skip a track. Touching HOLD
+     * again cancels the partial release even if SELECT comes next. */
+    expect_input(PSP_CTRL_RIGHT, 0, 1);
+    clock_us = 80000;
     expect_input(PSP_CTRL_HOLD, 0, 1);
-    expect_input(PSP_CTRL_HOLD, 0, 1);
+    clock_us = 300000;
+    expect_input(PSP_CTRL_SELECT, 0, 1);
+    result = 0;
+    assert(!controls_read(&untouched));
+    result = 1;
+    /* Check both sides of a release that straddles the clock wrap. */
+    clock_us = 0u - 100000u;
+    expect_input(PSP_CTRL_SELECT, 0, 1);
+    clock_us = 150000; /* The old 250 ms delay must still be locked. */
+    expect_input(PSP_CTRL_SELECT, 0, 1);
+    clock_us = 899999;
+    expect_input(PSP_CTRL_SELECT, 0, 1);
+    clock_us++;
+    expect_input(PSP_CTRL_SELECT, 0, 0);
+    expect_input(PSP_CTRL_SELECT, 0, 0);
     expect_input(0, 0, 0);
+
+    /* Start one second before the 32-bit counter wraps. Release early,
+     * then check the last dim tick and first dark tick of a new lock. */
+    unsigned int start = 0u - 1000000u;
+    assert(controls_hold_phase(HOLD_OPEN, 1, 0) == HOLD_DIM);
+    assert(controls_hold_phase(HOLD_DIM, 0, 9000000) == HOLD_OPEN);
+    assert(controls_hold_phase(HOLD_OPEN, 1, start) == HOLD_DIM);
+    assert(controls_hold_phase(HOLD_DIM, 1, 8999999) == HOLD_DIM);
+    assert(controls_hold_phase(HOLD_DIM, 1, 9000000) == HOLD_DARK);
+    assert(controls_hold_phase(HOLD_DARK, 1, start) == HOLD_DARK);
+    assert(controls_hold_phase(HOLD_DARK, 0, start) == HOLD_OPEN);
 
     /* Now Playing picks only one request. Check each priority as well as
      * the buttons that do nothing here. SELECT wins on every screen. */

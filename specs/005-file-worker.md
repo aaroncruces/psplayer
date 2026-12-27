@@ -50,7 +50,7 @@ songs. Files can let the worker replace the other list.
 
 ## Functions
 
-### [`file_worker_start`](../src/files/file_worker.c#L266)
+### [`file_worker_start`](../src/files/file_worker.c#L288)
 
 Set up a place for the WORK, DONE and QUIT signals before running the new
 thread. Then give it the directory where PSPlayer started. Otherwise a
@@ -94,7 +94,7 @@ int file_worker_start(void) {
 
 </details>
 
-### [`file_worker_scan`](../src/files/file_worker.c#L323)
+### [`file_worker_scan`](../src/files/file_worker.c#L345)
 
 Press Back twice quickly and two directories might be requested before the
 first read finishes. Only the latest directory needs to reach the screen.
@@ -122,7 +122,7 @@ int file_worker_scan(MusicFolder *target, const char *path) {
 
 </details>
 
-### [`file_worker_cancel_scan`](../src/files/file_worker.c#L304)
+### [`file_worker_cancel_scan`](../src/files/file_worker.c#L326)
 
 There are two possible places for the request. If it is waiting in
 pending_folder, removing the address is enough. If it is already running,
@@ -143,7 +143,7 @@ void file_worker_cancel_scan(void) {
 
 </details>
 
-### [`file_worker_track`](../src/files/file_worker.c#L348)
+### [`file_worker_track`](../src/files/file_worker.c#L370)
 
 Suppose a slow cover for the previous song arrives just after a skip. Cancel
 that job even if the new path is invalid. Otherwise the previous artist
@@ -172,7 +172,7 @@ int file_worker_track(const char *path) {
     if (thread < 0 || !slash || slash - path >= (int)MUSIC_PATH_SIZE ||
         strlen(path) >= sizeof(track_path)) return 0;
     strcpy(track_path, path);
-    /* Only the path is ready. Even an unreadable MP3 will produce a
+    /* Only the path is ready. Even an unreadable song will produce a
      * reply with its filename once the worker tries to open it. */
     return 1;
 }
@@ -180,7 +180,7 @@ int file_worker_track(const char *path) {
 
 </details>
 
-### [`file_worker_poll`](../src/files/file_worker.c#L380)
+### [`file_worker_poll`](../src/files/file_worker.c#L402)
 
 This function serves both sides of a request. On the first call it hands
 work to the reader and returns NULL. Later calls check DONE without waiting.
@@ -259,7 +259,7 @@ const FileResult *file_worker_poll(void) {
 
 </details>
 
-### [`file_thread`](../src/files/file_worker.c#L213)
+### [`file_thread`](../src/files/file_worker.c#L235)
 
 The PSP calls this function once when the thread starts. Each trip around
 the loop handles one job. The thread spends the time between jobs asleep
@@ -316,15 +316,18 @@ static int file_thread(SceSize args, void *argp) {
 
 </details>
 
-### [`scan_folder`](../src/files/file_worker.c#L101)
+### [`scan_folder`](../src/files/file_worker.c#L102)
 
 If opening `ms0:/MUSIC` fails, try `ms0:/PSP/MUSIC` and then the local
 `MUSIC`. The first successful open gives us a directory handle and the
 path to keep. Use both together so the names we show lead to the same
 files on Cross. A missing album never starts another search for a root.
 
-Read one name at a time. A folder becomes a row you can open. An MP3 becomes
-a row you can play. Other files, such as cover.jpg, take no row. Once we
+Read one name at a time. A folder becomes a row you can open. MP3, WAV
+and FLAC files become songs. The worker opens each candidate briefly for
+a [header check](playback-review.md#audio_probe). When a probe fails,
+the song keeps its row and format with a blank rate. A 48 kHz result
+fits in a 16-bit field, leaving two bytes for the folder flag. Other files, such as cover.jpg, take no row. Once we
 have 128 rows we still look for one more match so Files knows whether to
 show 128 or 128+.
 
@@ -353,7 +356,7 @@ static void scan_folder(MusicFolder *folder) {
      * that failure instead of showing songs from a different directory. */
     if (dir < 0 && !strcmp(folder->path, MUSIC_ROOT)) {
         /* Try the other Memory Stick layout before looking beside the app.
-         * Stop as soon as a directory opens, even if it has no MP3s. */
+         * Stop as soon as a directory opens, even if it has no songs. */
         static const char *const alternatives[] = {PSP_MUSIC_ROOT, "MUSIC"};
         /* Divide the array's size by one pointer's size to count paths.
          * Each failed open advances i until we have tried both names. */
@@ -401,10 +404,10 @@ static void scan_folder(MusicFolder *folder) {
         int directory = FIO_S_ISDIR(item.d_stat.st_mode) || FIO_SO_ISDIR(item.d_stat.st_attr);
         /* Look for the last dot. For live.take.mp3 we want .mp3, even
          * though there is also a dot after live. */
-        const char *ext = strrchr(item.d_name, '.');
+        AudioFormat format = audio_format(item.d_name);
         /* Directories are always navigable. For ordinary files, skip a
          * missing or different suffix before it can consume a row. */
-        if (!directory && (!ext || strcasecmp(ext, ".mp3"))) continue;
+        if (!directory && format == AUDIO_UNKNOWN) continue;
 
         /* The first additional match sets the plus sign without a write
          * past row 127. Count directories now to avoid a second pass. */
@@ -419,6 +422,27 @@ static void scan_folder(MusicFolder *folder) {
          * folder count because it is either 1 or 0. */
         MusicEntry *entry = &folder->entries[folder->count++];
         entry->folder = directory;
+        /* Reusing this row must never inherit the last album's speed.
+         * The two 16-bit fields together occupy the old four-byte flag. */
+        entry->rate = 0;
+        /* Only songs need a rate. Keep the directory visible even when
+         * a particular song is unreadable or its full name is too long. */
+        if (!directory) {
+            char song[MP3_PATH_SIZE];
+            int length = snprintf(song, sizeof(song), "%s/%s", folder->path, item.d_name);
+            /* A shortened path could accidentally open another recording. */
+            if (length > 0 && length < (int)sizeof(song)) {
+                FILE *file = fopen(song, "rb");
+                /* Each probe closes before we advance to another entry.
+                 * Playback owns a separate stream and keeps its position. */
+                if (file) {
+                    unsigned int hz = audio_probe(file, format).rate;
+                    /* Only the two supported rates have a drawing. */
+                    if (hz == 44100 || hz == 48000) entry->rate = hz;
+                    fclose(file);
+                }
+            }
+        }
         folder->directories += directory;
         memcpy(entry->name, item.d_name, sizeof(entry->name));
         entry->name[sizeof(entry->name) - 1] = 0;
@@ -439,7 +463,7 @@ static void scan_folder(MusicFolder *folder) {
 
 </details>
 
-### [`compare_entries`](../src/files/file_worker.c#L72)
+### [`compare_entries`](../src/files/file_worker.c#L73)
 
 C provides qsort() to move rows into order. It knows how to move bytes but
 has no idea what a music folder is. It calls this function with two row
@@ -467,7 +491,7 @@ static int compare_entries(const void *a, const void *b) {
 
 </details>
 
-### [`file_worker_shutdown`](../src/files/file_worker.c#L450)
+### [`file_worker_shutdown`](../src/files/file_worker.c#L472)
 
 A busy worker needs to see cancellation. A sleeping worker needs a signal to
 wake up. Send both, then give the PSP up to half a second to confirm the

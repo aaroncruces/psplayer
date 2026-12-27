@@ -21,7 +21,7 @@ DEPS := $(OBJS:.o=.d) $(USB_OBJS:.o=.d)
 
 CFLAGS := -g -O0 -Wall -I$(SRC_DIR)
 CXXFLAGS := -std=c++14 -fno-rtti
-LIBS := -lpspgu -lpspaudio -lpspmp3 -lpsphprm -ljpeg -lpng -lz -lm
+LIBS := -lpspgu -lpspaudio -lpspmp3 -lpsphprm -lpsppower -ljpeg -lpng -lz -lFLAC -logg -lm
 
 # Keep dependency flags on the compile commands only. The SDK also uses
 # CFLAGS while linking, where generating a dependency file would be wrong.
@@ -81,6 +81,9 @@ volume-preview: runtime_theme_assets $(BUILD_DIR)/psplayer-preview.prx
 
 $(VOLUME_DIR):
 	mkdir -p $@
+# A kernel entry can be called from the player with a different global
+# pointer. Use the helper's own addresses for any small static variables.
+$(VOLUME_DIR)/volume_reader.o: CFLAGS += -G0
 $(VOLUME_DIR)/%.o: tests/psplink/%.c makefile | $(VOLUME_DIR)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 $(VOLUME_DIR)/psp_status.o: src/lib/psp_status.c makefile | $(VOLUME_DIR)

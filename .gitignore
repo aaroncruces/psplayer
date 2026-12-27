@@ -26,12 +26,16 @@ PARAM.SFO
 !.vscode/c_cpp_properties.json
 *.swp
 
-# Only the two original prototype graphics ship with the project.
-!src/themes/default/images/backgrounds/generic_screen_background.jpg
-!src/themes/default/images/backgrounds/home_menu_background.png
+# Keep the playback fixture and its cover in the checkout.
 *.mp3
 !tests/fixtures/demo/track.mp3
 !tests/fixtures/demo/cover.jpg
 
 # Editable PSP button and playback artwork for the Classic theme.
 !src/themes/classic/icons/*.png
+
+# Editable full-width Classic background strips. Packed pages stay in the build.
+!src/themes/classic/backgrounds/*.png
+
+# Private comparison albums generated from the owner’s Memory Stick.
+/tests/fixtures/formats/

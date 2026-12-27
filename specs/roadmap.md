@@ -1,8 +1,9 @@
 # PSPlayer roadmap
 
-**Next session** — Define how authors describe a [theme](theme-design.md)
-with the user. Start from the Classic appearance they approved on the
-PSP-3000. Keep the current player and icons as the working reference.
+The [first Classic theme definition](theme-design.md#classic-theme-definition)
+keeps the layout fixed. Authors can replace pictures and colors. The listener
+[approved the song rows](003-playback-tests.md#browse-song-artwork) on
+the PSP-3000. Supporting additional theme folders remains a separate step.
 
 Keep a playable build at each iteration. Pick the next change by what
 would most improve listening on a real PSP. Use the [checklist](../TODO.md)
@@ -10,7 +11,7 @@ to keep track of deferred features. Adjust the order as we learn.
 
 The current priority is [Browse](002-folder-playback.md#browse-tab) with
 real albums on the Memory Stick. Continue with small playable features.
-Next, restore the last screen, album, track and playback position on launch.
+The PSP-3000 [hands-on check](003-playback-tests.md#shared-tabs-and-exit-bookmarks) covered the shared tabs and playback after reopening.
 Keep the remaining [resource measurements](004-mvp-alignment.md#runtime-measurements),
 general bug review and optimization work for a later iteration. Check
 the behavior touched by each change as usual.
@@ -33,4 +34,5 @@ Use the PSP-1000 budget throughout. Test in PPSSPP first and check for an
 existing PSPLink connection before requesting one for a hardware test.
 
 The [first release](first-release.md) remains MP3-focused. Later work includes
-repeat, shuffle, WAV, FLAC and eventually video.
+repeat, shuffle and eventually video. The [format comparison](007-formats.md)
+tracks WAV and FLAC separately from the original release scope.

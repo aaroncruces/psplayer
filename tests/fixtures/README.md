@@ -32,3 +32,27 @@ for the assertions and measurements.
 | --- | --- |
 | track.mp3 | `bc9570830770336441ad942a37478fcede987c1b84dfaf7ba78edc789857f757` |
 | cover.jpg | `46255dd5f03dabc2bc8a066d3cf4cfb6ef377d9a915acd8880a0d9fd7f844fb8` |
+
+## Private format comparison
+
+From the project root run the [conversion script](../../scripts/prepare-formats.sh)
+with one local MP3 album you have permission to use.
+
+```sh
+./scripts/prepare-formats.sh "/path/to/source album"
+bash scripts/ppsspp-test.sh --formats
+PSPLAYER_FORMATS=tests/fixtures/formats PSPLAYER_NUMBER=02 bash scripts/ppsspp-test.sh --formats
+```
+
+The first command writes six separate albums under `tests/fixtures/formats/`,
+ignored by Git. Existing songs stop the conversion so the script cannot
+overwrite an earlier run. Matching 320 kbps stereo MP3s are copied unchanged.
+Each other version starts from the original source. A cover.jpg travels
+with each album. Each output is fully decoded for a check.
+
+The second command generates tones in a disposable emulator directory.
+The third uses a local track named like `02 - Song.mp3` in each version.
+Choose a track long enough to stay playing while the debugger inspects
+the first few seconds. The six subfolders are named MP3, FLAC or WAV
+followed by a space and 44100 or 48000. None of these private files
+belong in an EBOOT or a distributed theme.

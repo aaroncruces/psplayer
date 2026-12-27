@@ -70,6 +70,12 @@ needs to fill a record. Avoid copying application state between screens.
 | `app_state.queue.position` and `.count` | Folder queue | Main, Files and Now Playing |
 | `app_state.track` | Queue sets fallback labels. Main applies accepted file results. | Now Playing |
 | `app_state.playback` and `.elapsed` | Main after input and automatic advance | Main compares the last sample. All screens read status. Files and Now Playing read the clock. |
+| `app_state.resume_seconds` | Main during restore and confirmed playback, queue on track change and controls on Stop | Idle Now Playing clock and the next start of the restored song |
+
+The [exit bookmark](003-now-playing.md#session_save) stores one filename,
+a tab and a whole second. Main keeps a 1,289-byte record including one byte
+to detect oversized input. A scan reuses the existing folder lists. The
+decoder reads packet headers in its 16 KiB buffer only on a saved start.
 
 Keep the browser cursor independent of the selected song. The browser and
 queue share a published folder until the browser leaves it. The worker
@@ -94,7 +100,7 @@ gives smaller numbers higher priority.
 | Thread | Priority | Work and waiting behavior |
 | --- | --- | --- |
 | Exit callback | 17 (existing) | Sleep until a system callback arrives. Coordinate shutdown with the main thread. |
-| Audio | 24 in the current build | Refill the MP3 stream, decode, and submit audio. Wait for output capacity or a playback command. |
+| Audio | 24 in the current build | Read the song and submit decoded audio. Wait for output capacity or a playback command. |
 | Main | 32 | Process controls and playback events, update the UI, and submit GPU commands. Wait between updates. |
 | Worker | 48 | Process short batches of directory, metadata, and cover art requests. Sleep when the queue is empty. |
 
@@ -133,11 +139,11 @@ sizes on hardware. Add a thread only if a measured delay warrants it.
 
 The [decoder interface](../src/audio/decoder.h) opens one track, lends
 interleaved stereo samples to the audio worker and closes the stream.
-The current implementation supports MP3. Add seeking when the controls
-need it. Future WAV and FLAC decoders can use the same interface.
+All three [format paths](007-formats.md) use this interface. The worker
+keeps its original mp3_ entry points so the queue has one owner.
 
 1. Stream the selected file into a bounded input buffer.
-2. Use the PSP's native `sceMp3` API to decode MP3 data into PCM samples.
+2. Use native `sceMp3` for MP3, libFLAC on the CPU for FLAC or direct PCM reads for WAV.
 3. Pass the returned pointer and stereo frame count directly to
    [native audio output](../src/audio/audio_output.h). Drain the channel
    before closing the decoder.
@@ -252,7 +258,11 @@ is to leave CPU time available for audio, input, and library operations.
 The [current implementation](functions/framebuffer.md) uses two RGB565
 buffers, a reusable command list, a glyph atlas and separately owned image
 pages. Two RGBA4444 [Classic icon pages](theme-design.md#classic-icons) occupy the
-last 32 columns of the framebuffers. After the initial clear, keep all
+last 32 columns of the framebuffers. Two shared RGB565 texture pages
+(512 × 256 and 512 × 64) follow the framebuffers. [Tab files](theme-design.md#one-file-per-vram-page)
+use 469 KiB of main RAM and the ten theme colors use 40 bytes.
+Selectable icons have [independent
+artwork](theme-design.md#selectable-icons) for each state. After the initial clear, keep all
 draws and clears inside the visible 480 columns. A change to stride,
 format or buffer count needs a new check of the icon addresses.
 The [coordinate table](theme-design.md#texture-pages-and-coordinates)
@@ -261,6 +271,11 @@ combines visible changes into one redraw request. Every screen repaints
 the whole visible area before presenting. The old front buffer may keep
 an earlier screen until it becomes the next drawing target. Idle updates
 still process input and wait for vertical blank without a GE list.
+
+The renderer [reuses background VRAM across tabs](theme-design.md#reuse-background-vram-across-tabs).
+The first draw on a new tab queues transfers before sampling. Later
+draws reuse those pages. Adding a tab costs main RAM for its independent
+artwork. The GPU memory budget stays fixed if the layout fits both pages.
 
 ## Validation
 

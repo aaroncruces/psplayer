@@ -37,46 +37,166 @@ with tempfile.TemporaryDirectory() as folder:
     tmp, release = root / "tmp", root / "release"
     assert (release / "EBOOT.PBP").is_file() and (tmp / "psplayer.elf").is_file()
     assets = files(release / "themes")
-    sheet = Path("classic/icons.rgba4444")
-    assert set(assets) == {sheet} and assets == files(tmp / "themes")
-    assert len(assets[sheet]) == 2 * 32 * 256 * 2
+    buttons = Path("classic/buttons.rgba4444")
+    formats = Path("classic/formats.rgba4444")
+    symbols = Path("classic/symbols.rgba4444")
+    page = Path("classic/browse_a.rgb565")
+    body = Path("classic/now_playing_a.rgb565")
+    header = Path("classic/now_playing_b.rgb565")
+    palette = Path("classic/colors.rgba8888")
+    assert set(assets) == {buttons, symbols, formats, page, body, header, palette} and assets == files(tmp / "themes")
+    assert len(assets[palette]) == 40 and assets[palette][:4] == bytes.fromhex("273345ff")
+    # Classic exchanges the two 240-pixel halves of the tab bar.
+    # Only the player image includes four white rows below the bar.
+    assert [len(assets[file]) for file in (page, body, header)] == [n * 1024 for n in (152, 256, 61)]
+    for y in range(27):
+        left = assets[page][(40 + y) * 1024:(41 + y) * 1024]
+        right = assets[header][y * 1024:(y + 1) * 1024]
+        assert right == left[480:960] + left[:480] + bytes(64)
+    assert assets[header][27 * 1024:31 * 1024] == (bytes([255]) * 960 + bytes(64)) * 4
+    # Verify RGB565 channel order and the selection's row padding.
+    word = 22 // 8 + 32 * (115 // 4) + 2048 * (216 // 8)
+    assert assets[page][:20 * 1024] == (word.to_bytes(2, "little") * 480 + bytes(64)) * 20
+    # A narrow meter still advances one full texture row at a time.
+    track = bytes.fromhex("3ce7") * 60 + bytes(904)
+    assert assets[body][251 * 1024:] == track * 5
+    # B has no unused tail on disk. Its final row ends with the
+    # padding to the right of the 108-pixel playback button.
+    assert assets[header][-808:] == bytes(808)
+    assert len(assets[formats]) == 64 * 32 * 2
+    assert len(assets[buttons]) == len(assets[symbols]) == 32 * 256 * 2
     # The first icon in each margin must match its own source. Catch
     # swapped sheets, accidental padding and changes in channel order.
-    for page, name in enumerate(("cross", "play")):
+    for sheet, name in ((buttons, "cross"), (symbols, "play")):
         icon = root / f"src/themes/classic/icons/{name}.png"
         pixels = subprocess.check_output(["magick", icon, "-depth", "8", "rgba:-"])
-        start = page * 32 * 256 * 2
-        # Classic keeps the RGB channels and gives each edge pixel
-        # either zero or full opacity. Half coverage rounds up.
+        # Classic narrows the transition while keeping some partial
+        # opacity. Verify all channels against the original PNG.
         assert any(pixels)
         for i in range(32 * 20):
-            pos = start + i * 2
+            pos = i * 2
             word = int.from_bytes(assets[sheet][pos:pos + 2], "little")
             for channel in range(3):
                 assert (word >> (4 * channel)) & 15 == pixels[4 * i + channel] >> 4
-            assert word >> 12 == (15 if pixels[4 * i + 3] >= 128 else 0)
-    assert all(byte >> 4 in (0, 15) for byte in assets[sheet][1::2])
+            opacity = pixels[4 * i + 3]
+            assert word >> 12 == min(15, max(0, (3 * opacity - 128) // 32))
+        assert any(0 < byte >> 4 < 15 for byte in assets[sheet][1::2])
+    # Check the two margin sheets and three rows of independent badges
+    # against their own image to catch a misplaced crop or a swapped page.
+    for sheet, name, x, y, width, height in (
+            (buttons, "song", 0, 220, 16, 20),
+            (buttons, "song_selected", 16, 220, 16, 20),
+            (buttons, "mp3", 0, 240, 20, 10),
+            (symbols, "mp3_selected", 0, 240, 20, 10),
+            *((formats, name + suffix, i * 20, y, 20, 10)
+              for y, suffix in ((0, ""), (10, "_selected"))
+              for i, name in enumerate(("flac", "wav", "rate_44100"))),
+            (formats, "rate_48000", 0, 20, 20, 10),
+            (formats, "rate_48000_selected", 20, 20, 20, 10),
+            (formats, "cpu", 40, 20, 12, 10),
+            (formats, "cpu_selected", 52, 20, 12, 10)):
+        png = root / f"src/themes/classic/icons/{name}.png"
+        rgba = subprocess.check_output(["magick", png, "-depth", "8", "rgba:-"])
+        assert len(rgba) == width * height * 4
+        for row in range(height):
+            for col in range(width):
+                offset = (row * width + col) * 4
+                r, g, b, a = rgba[offset:offset + 4]
+                alpha = min(15, max(0, (3 * a - 128) // 32))
+                word = r // 16 + 16 * (g // 16) + 256 * (b // 16) + 4096 * alpha
+                pos = ((y + row) * (64 if sheet == formats else 32) + x + col) * 2
+                assert assets[sheet][pos:pos + 2] == word.to_bytes(2, "little"), (name, col, row)
+    # Two notes can touch at x=16. Moving the second one a pixel either
+    # way must fail without installing a partial sheet.
+    layout = root / "src/themes/classic/icons.def"
+    definition = layout.read_text()
+    for left, reason in ((15, "overlaps"), (17, "Invalid")):
+        layout.write_text(definition.replace("16, 220, 16, 20", f"{left}, 220, 16, 20"))
+        rejected = subprocess.run(["python3", "-B", "scripts/runtime_assets.py", "tmp"],
+                                  cwd=root, capture_output=True, text=True)
+        assert rejected.returncode and reason in rejected.stderr, rejected.stderr
+        assert files(tmp / "themes") == assets
+    layout.write_text(definition)
+    # Remove both selected variants. The packer must repeat the normal
+    # pixels within one sheet for notes and across sheets for the badges.
+    variants = [root / f"src/themes/classic/icons/{name}_selected.png" for name in ("song", "mp3")]
+    saved = [path.read_bytes() for path in variants]
+    for path in variants:
+        path.unlink()
+    make()
+    copies = files(tmp / "themes")
+    for row in range(220, 240):
+        start = row * 64
+        normal = assets[buttons][start:start + 32]
+        assert copies[buttons][start:start + 64] == normal * 2
+    assert copies[symbols][240 * 64:] == assets[buttons][240 * 64:]
+    assert copies[symbols][:240 * 64] == assets[symbols][:240 * 64]
+    assert copies[buttons] != assets[buttons] and copies[symbols] != assets[symbols]
+    for path, data in zip(variants, saved):
+        path.write_bytes(data)
+    print("PASS independent notes and MP3 badges, fallback, overlap and bounds", flush=True)
     # Switching styles must refresh both installations. The same art
     # should recover its original partial opacity and unchanged RGB.
     settings = root / "src/themes/classic/theme.ini"
     original = settings.read_text()
+    # Only an actual selected picture changes the icon. A theme with
+    # one image reuses its exact pixels, even with different text colors.
+    variant = root / "src/themes/classic/icons/folder_selected.png"
+    original_variant = variant.read_bytes()
+    start, middle, end = 200 * 64, 220 * 64, 240 * 64
+    normal = assets[symbols][start:middle]
+    assert normal != assets[symbols][middle:end]
+    variant.unlink()
+    settings.write_text(original.replace("browse_ink = 273345", "browse_ink = AA33FF"))
+    make()
+    single = files(tmp / "themes")
+    assert single[palette][:4] == bytes.fromhex("aa33ffff")
+    assert single[symbols][start:end] == normal * 2
+    # Replace just the selected slot with an unrelated red square.
+    subprocess.run(["magick", "-size", "32x20", "xc:red", variant], check=True)
+    make()
+    changed = files(tmp / "themes")
+    assert changed[symbols] == single[symbols][:middle] + bytes.fromhex("0ff0") * 640 + single[symbols][end:]
+    assert changed[page] == single[page] == assets[page]
+    variant.write_bytes(original_variant)
+    print("PASS independent folder drawings, one-image fallback and text colors", flush=True)
+    settings.write_text("[icons]\nedges = sharp\n")
+    make()
+    hard = files(tmp / "themes")
+    assert hard == files(release / "themes")
     settings.write_text("[icons]\nedges = smooth\n")
     make()
-    smooth = (tmp / "themes" / sheet).read_bytes()
-    assert smooth == (release / "themes" / sheet).read_bytes()
-    assert any(0 < byte >> 4 < 15 for byte in smooth[1::2])
-    assert len(smooth) == len(assets[sheet])
-    for i in range(0, len(smooth), 2):
-        word = int.from_bytes(smooth[i:i + 2], "little")
-        sharp = int.from_bytes(assets[sheet][i:i + 2], "little")
-        assert (word & 0xfff) == (sharp & 0xfff)
-        assert sharp >> 12 == (15 if word >> 12 >= 8 else 0)
+    smooth = files(tmp / "themes")
+    assert smooth == files(release / "themes")
+    assert hard[page] == smooth[page] == assets[page]
+    for sheet in (buttons, symbols):
+        assert len(smooth[sheet]) == len(hard[sheet]) == len(assets[sheet])
+        assert assets[sheet] not in (hard[sheet], smooth[sheet])
+        for i in range(0, len(smooth[sheet]), 2):
+            word = int.from_bytes(smooth[sheet][i:i + 2], "little")
+            sharp = int.from_bytes(hard[sheet][i:i + 2], "little")
+            crisp = int.from_bytes(assets[sheet][i:i + 2], "little")
+            assert (word & 0xfff) == (sharp & 0xfff) == (crisp & 0xfff)
+            assert sharp >> 12 == (15 if word >> 12 >= 8 else 0)
     settings.write_text(original)
     make()
     assert assets == files(tmp / "themes") == files(release / "themes")
     assert (tmp / "store/settings.ini").read_bytes() == (release / "store/settings.ini").read_bytes()
     assert not list((root / "src").rglob("*.rgb565"))
-    print("PASS fresh build and matching runtime assets", flush=True)
+    # A new highlight must replace only the first 20 Browse rows. Restoring the PNG
+    # must recover the old cache entry without affecting any icon.
+    strip = root / "src/themes/classic/backgrounds/browse_selection.png"
+    original_strip = strip.read_bytes()
+    subprocess.run(["magick", "-size", "480x20", "xc:red", strip], check=True)
+    make()
+    replacement = bytearray(assets[page])
+    replacement[:20 * 1024] = (bytes([31, 0]) * 480 + bytes(64)) * 20
+    assert (tmp / "themes" / page).read_bytes() == replacement
+    assert files(tmp / "themes") == {**assets, page: replacement}
+    strip.write_bytes(original_strip)
+    make()
+    assert assets == files(tmp / "themes") == files(release / "themes")
+    print("PASS clean build, three edge styles and isolated background replacement", flush=True)
     # A breakpoint can resolve from the ELF even if GDB cannot find the C
     # source. Verify both in the same container used by the VS Code adapter.
     gdb = subprocess.check_output([
@@ -87,9 +207,9 @@ with tempfile.TemporaryDirectory() as folder:
     assert str(root / "src/main.c") in gdb, gdb
     print("PASS GDB resolved main and opened this checkout's source", flush=True)
     make("usb-input")
-    previous = (tmp / "themes" / sheet).stat().st_mtime_ns
+    previous = (tmp / "themes" / symbols).stat().st_mtime_ns
     unchanged = make("all", "usb-input")
-    assert "psp-gcc" not in unchanged and previous == (tmp / "themes" / sheet).stat().st_mtime_ns, unchanged
+    assert "psp-gcc" not in unchanged and previous == (tmp / "themes" / symbols).stat().st_mtime_ns, unchanged
     header = root / "src/lib/graphics/framebuffer.h"
     objects = {p:p.stat().st_mtime_ns for p in tmp.rglob("*.o")}
     expected = {p for p in objects if "src/lib/graphics/framebuffer.h" in p.with_suffix(".d").read_text()}
@@ -108,13 +228,13 @@ with tempfile.TemporaryDirectory() as folder:
     icon = root / "src/themes/classic/icons/play.png"
     subprocess.run(["magick", "-size", "32x20", "xc:red", icon.with_suffix(".bmp")], check=True)
     icon.unlink()
-    (release / "themes" / sheet).write_bytes(b"edited")
+    (release / "themes" / symbols).write_bytes(b"edited")
     make("clean", "all")
     for output in (tmp, release):
         assert (output / "store/settings.ini").read_text() == "custom"
         assert (output / "themes/local/cover.bin").read_bytes() == b"local"
-    updated = (tmp / "themes" / sheet).read_bytes()
-    assert updated[:16384] == assets[sheet][:16384]
-    assert updated[16384:16384 + 32 * 20 * 2] == bytes([0x0f, 0xf0]) * 640
-    assert (release / "themes" / sheet).read_bytes() == b"edited"
+    updated = (tmp / "themes" / symbols).read_bytes()
+    assert (tmp / "themes" / buttons).read_bytes() == assets[buttons]
+    assert updated[:32 * 20 * 2] == bytes([0x0f, 0xf0]) * 640
+    assert (release / "themes" / symbols).read_bytes() == b"edited"
     print("PASS clean rebuild packed a BMP replacement and preserved local edits")

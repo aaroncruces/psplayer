@@ -16,10 +16,11 @@
 
 #include "audio/mp3_player.h"
 #include "audio/track_info.h"
+#include "input/controls.h"
 
 /** Main uses the same screen choice for both buttons and drawing. */
 typedef enum active_screen {
-    FILE_BROWSER, /**< Browse opens first and keeps its own cursor. */
+    FILE_BROWSER, /**< Browse opens by default and keeps its own cursor. */
     AUDIO_PLAYER  /**< Now Playing, including the silent Ready state. */
 } ActiveScreen;
 
@@ -33,12 +34,14 @@ typedef struct queue_selection {
  * app_state, then in its track, then read that track's title". */
 typedef struct app_state {
     ActiveScreen active_screen; /**< Which screen should handle the next button and draw the next picture? */
+    HoldPhase hold;             /**< Live switch and display phase, never saved with the song. */
     QueueSelection queue;       /**< Preserved across Stop and browsing. */
     TrackInfo track;            /**< Title, artist and album text plus the address of the cover. */
     /* Keep the playback label and the number of seconds from the same
      * trip through main's loop. A change to either tells main to draw
      * again. */
     PlaybackState playback;     /**< Status used for the last screen update. */
+    unsigned int resume_seconds; /**< Saved clock until sound starts, Stop or a different song. */
     unsigned int elapsed;       /**< Displayed whole seconds, zero when hidden. */
 } AppState;
 

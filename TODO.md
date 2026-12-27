@@ -63,14 +63,15 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Choose [hybrid memory management](specs/architecture.md#memory-management) for recurring work and occasional allocations.
 - [ ] Set separate PSP-1000 RAM and VRAM budgets, including thread stacks and temporary decoding space.
 - [ ] Preallocate audio and graphics buffers and reuse library pages, artwork storage, and worker scratch space.
-- [ ] Keep playback and the current track list independent of the visible tab.
+- [x] Keep playback and the current track list independent of the visible tab.
 - [x] Separate the [current controls](specs/functions/controls.md) from screen behavior. Keep the existing commands and HOLD display.
 - [ ] Implement the [default controls](specs/controls.md), including tap, hold, and release handling.
 - [ ] Load one editable `store/controls.ini` at startup. Test missing and conflicting bindings and update button prompts.
 
 ### Navigation and settings
 
-- [ ] Add Files, Library, Now Playing, and Settings in that order, with L/R navigation.
+- [x] Confirm [shared tabs](specs/003-now-playing.md#tab_bar_render) and the empty Now Playing view on the PSP.
+- [ ] Add Library and Settings to the current Browse and Now Playing tabs.
 - [ ] Open contextual menus with START and restore the previous selection on close.
 - [ ] Keep global preferences in Settings and preserve them across restarts.
 
@@ -92,6 +93,7 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 - [x] Verify [single-track playback](specs/playback-review.md), pause, resume, stop, natural completion and invalid input in PPSSPP.
 - [x] Listen on the [PSP-3000](specs/003-playback-tests.md#psp-3000-listening-check) and confirm Cross, natural completion and START shutdown with the USB demo.
+- [x] Guard [early MP3 completion](specs/003-playback-tests.md#early-mp3-ends) and bound startup recovery to one clean retry.
 - [ ] Investigate [Media Engine waits at startup](specs/003-playback-tests.md#decoder-retest-on-psp-3000) and [at 00:05 and 00:01](specs/003-playback-tests.md#psp-3000-listening-check). The [Kaizin run](specs/003-playback-tests.md#kaizin-startup-wait) also stalled on Memory Stick playback during MP3 setup. Keep screenshots separate from listening runs.
 - [x] Use full channel gain on every MP3 block and verify the argument in PPSSPP. Leave volume changes to the physical +/− buttons.
 - [x] Repeat the [full-gain listening check](specs/003-playback-tests.md#full-gain-listening-check). Both physical volume buttons worked. The demo still sounded quiet.
@@ -104,7 +106,8 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Implement [Normal folder playback](specs/002-folder-playback.md). Follow the displayed order and stop after the last song.
 - [ ] Apply the same playback order to Library lists.
 - [x] Verify that browsing another folder leaves playback order intact and selecting a new song replaces it.
-- [ ] Restore the last screen, playing album, selected song and paused position on launch. Keep the Browse cursor independent. Without a valid selection open Browse directly.
+- [x] Confirm [exit-only bookmarks](specs/003-now-playing.md#return-to-the-last-song) on the PSP. Restore the active tab, album, song and time silently.
+- [ ] Optionally remember a second browsing location independently across launches.
 
 ### Album artwork
 
@@ -138,21 +141,28 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 ### Themes and rendering
 
+- [x] Retire the prototype screenshot and Home theme sources. Verify a clean build and PPSSPP playback with only [Classic](specs/theme-design.md#current-visual-baseline).
+- [ ] When defining theme selection, decide how to handle older `active=default` settings. The [reader](specs/functions/settings.md#initsettingsstate) saves a name that the current [icon loader](specs/functions/framebuffer.md#load_theme) never uses.
 - [x] Draw the existing UI with libGU and verify [shared regions and coordinates](specs/theme-design.md#texture-pages-and-coordinates) in PPSSPP.
 - [ ] Compare CPU time and memory for the same Browse screen on the same physical PSP.
 - [x] [Present once per visible update](specs/004-mvp-alignment.md#step-2-evidence) and verify idle frame counts.
-- [x] Define [32 × 20 icon cells and screen anchors](specs/theme-design.md#texture-pages-and-coordinates) for Classic.
-- [x] Pack 21 PNG or BMP sources into two sheets. [Load them into the framebuffer margins](specs/functions/framebuffer.md#load_icons) once and verify both sheets and unused rows in PPSSPP.
+- [x] Define [icon rectangles and screen anchors](specs/theme-design.md#texture-pages-and-coordinates) for Classic.
+- [x] Pack 27 PNG or BMP sources into two sheets. [Load them into the framebuffer margins](specs/functions/framebuffer.md#load_theme) once and verify both sheets and unused rows in PPSSPP.
 - [x] Review the Classic icons on the user's PSP-3000. The user approved the appearance and chose to keep it.
 - [x] Verify [RGB565 buffers with RGBA4444 icons](specs/003-playback-tests.md#rgb565-screen-and-rgba4444-icons) on the PSP-3000. Both Kaizin tracks played after a reset. The listener requested sharper outlines.
 - [x] Check the [sharp Classic outlines](specs/003-playback-tests.md#sharp-classic-outlines) on the PSP-3000.
+- [x] Refine the 32 × 20 Classic outlines with the [crisp edge setting](specs/theme-design.md#choose-icon-edges). The listener approved them on PSP.
+- [x] Give folders independent normal and selected drawings, expose the eleven backgrounds and live colors and [review Classic on PSP](specs/003-playback-tests.md#classic-backgrounds-and-selectable-icons).
+- [x] Implement the first [backgrounds by tab and region](specs/theme-design.md#backgrounds-by-tab-and-region) for the Browse highlight and Now Playing header. Load one file per VRAM page.
 - [ ] Draw text, icons, album art, controls, and overlays on the GPU using reusable textures and geometry.
 - [x] Skip unchanged frames and verify that playback and input remain responsive.
-- [ ] Create the iPod Classic-inspired default theme and document how to override individual elements. Review [Browse and Now Playing](specs/theme-design.md#current-visual-baseline) together.
+- [x] Define the [fixed Classic layout](src/themes/classic/README.md) and document image and color replacements.
+- [x] Review [normal and selected notes and MP3 badges](specs/theme-design.md#song-rows-in-browse) on the PSP-3000.
 - [ ] Extend the [Classic icon packer](specs/functions/asset-tools.md#prepare) to additional theme folders and other UI elements.
 - [ ] Support per-element theme overrides and fallback to Classic for invalid or missing custom images.
 - [ ] Save the theme selected in Settings and apply it after restart.
 - [ ] Verify that drawing and switching tabs require no theme file reads.
+- [x] Prototype [shared background VRAM](specs/theme-design.md#reuse-background-vram-across-tabs). Keep each tab's prepared images in main RAM and upload only when the active tab changes. The listener approved the visuals on PSP. Detailed timing remains unmeasured.
 
 ### Validation
 
@@ -190,8 +200,11 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 ### Media formats
 
-- [ ] Add WAV playback.
-- [ ] Add FLAC playback.
+- [x] Implement the [16-bit stereo WAV and FLAC comparison](specs/007-formats.md) with rate and CPU warning artwork.
+- [x] Retest [early MP3 endings](specs/003-playback-tests.md#early-mp3-ends) after switching formats on the PSP-3000.
+- [x] Review the [compact format badges and Browse pause](specs/007-formats.md#compact-labels-and-browse-playback) on the PSP.
+- [ ] Confirm both rates for all three formats by ear on the PSP-3000.
+- [ ] Measure FLAC battery impact against the same MP3 at the same clock speed, volume and brightness.
 - [ ] Evaluate additional audio formats.
 - [ ] Plan video support once music playback is stable.
 

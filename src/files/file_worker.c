@@ -20,6 +20,7 @@
  */
 #include "file_worker.h"
 #include "audio/mp3_player.h"
+#include "audio/audio_format.h"
 
 #include <pspkernel.h>
 #include <pspiofilemgr.h>
@@ -83,10 +84,10 @@ static int compare_entries(const void *a, const void *b) {
 }
 
 /**
- * @brief Find the folders and MP3s in one directory, then put them in
+ * @brief Find the folders and songs in one directory, then put them in
  *        display order.
  *
- * Read one name at a time. A folder becomes a row you can open. An MP3
+ * Read one name at a time. A folder becomes a row you can open. A song
  * becomes a row you can play. Other files, such as cover.jpg, take no row.
  * Once we have 128 rows we still look for one more match so Files knows
  * whether to show 128 or 128+.
@@ -114,7 +115,7 @@ static void scan_folder(MusicFolder *folder) {
      * that failure instead of showing songs from a different directory. */
     if (dir < 0 && !strcmp(folder->path, MUSIC_ROOT)) {
         /* Try the other Memory Stick layout before looking beside the app.
-         * Stop as soon as a directory opens, even if it has no MP3s. */
+         * Stop as soon as a directory opens, even if it has no songs. */
         static const char *const alternatives[] = {PSP_MUSIC_ROOT, "MUSIC"};
         /* Divide the array's size by one pointer's size to count paths.
          * Each failed open advances i until we have tried both names. */
@@ -162,10 +163,10 @@ static void scan_folder(MusicFolder *folder) {
         int directory = FIO_S_ISDIR(item.d_stat.st_mode) || FIO_SO_ISDIR(item.d_stat.st_attr);
         /* Look for the last dot. For live.take.mp3 we want .mp3, even
          * though there is also a dot after live. */
-        const char *ext = strrchr(item.d_name, '.');
+        AudioFormat format = audio_format(item.d_name);
         /* Directories are always navigable. For ordinary files, skip a
          * missing or different suffix before it can consume a row. */
-        if (!directory && (!ext || strcasecmp(ext, ".mp3"))) continue;
+        if (!directory && format == AUDIO_UNKNOWN) continue;
 
         /* The first additional match sets the plus sign without a write
          * past row 127. Count directories now to avoid a second pass. */
@@ -180,6 +181,27 @@ static void scan_folder(MusicFolder *folder) {
          * folder count because it is either 1 or 0. */
         MusicEntry *entry = &folder->entries[folder->count++];
         entry->folder = directory;
+        /* Reusing this row must never inherit the last album's speed.
+         * The two 16-bit fields together occupy the old four-byte flag. */
+        entry->rate = 0;
+        /* Only songs need a rate. Keep the directory visible even when
+         * a particular song is unreadable or its full name is too long. */
+        if (!directory) {
+            char song[MP3_PATH_SIZE];
+            int length = snprintf(song, sizeof(song), "%s/%s", folder->path, item.d_name);
+            /* A shortened path could accidentally open another recording. */
+            if (length > 0 && length < (int)sizeof(song)) {
+                FILE *file = fopen(song, "rb");
+                /* Each probe closes before we advance to another entry.
+                 * Playback owns a separate stream and keeps its position. */
+                if (file) {
+                    unsigned int hz = audio_probe(file, format).rate;
+                    /* Only the two supported rates have a drawing. */
+                    if (hz == 44100 || hz == 48000) entry->rate = hz;
+                    fclose(file);
+                }
+            }
+        }
         folder->directories += directory;
         memcpy(entry->name, item.d_name, sizeof(entry->name));
         entry->name[sizeof(entry->name) - 1] = 0;
@@ -357,7 +379,7 @@ int file_worker_track(const char *path) {
     if (thread < 0 || !slash || slash - path >= (int)MUSIC_PATH_SIZE ||
         strlen(path) >= sizeof(track_path)) return 0;
     strcpy(track_path, path);
-    /* Only the path is ready. Even an unreadable MP3 will produce a
+    /* Only the path is ready. Even an unreadable song will produce a
      * reply with its filename once the worker tries to open it. */
     return 1;
 }

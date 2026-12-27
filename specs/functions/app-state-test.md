@@ -16,7 +16,7 @@ This standalone C test covers queue decisions. PPSSPP covers actual MP3
 output, artwork decoding and drawing. There are no changes to the Python
 tooling test count.
 
-### [`mp3_play`](../../tests/check-app-state.c#L48)
+### [`mp3_play`](../../tests/check-app-state.c#L49)
 
 The queue constructs a path inside a function, so its local array will
 disappear when it returns. Save the letters in requested to let the test
@@ -27,7 +27,9 @@ Replay actually did anything.
 <summary>Read the full function</summary>
 
 ```c
-void mp3_play(const char *path) {
+void mp3_play(const char *path, unsigned int second) {
+    /* Only a restored selection may request a nonzero start time. */
+    assert(second == app_state.resume_seconds);
     /* Catch truncation or overflow at the caller's maximum supported size. */
     assert(strlen(path) < sizeof(requested));
     strcpy(requested, path);
@@ -38,7 +40,7 @@ void mp3_play(const char *path) {
 
 </details>
 
-### [`mp3_state`](../../tests/check-app-state.c#L66)
+### [`mp3_state`](../../tests/check-app-state.c#L69)
 
 The real queue asks for this answer before skipping. The test can set
 playback to Idle and then Finished to check both paths without waiting for a
@@ -56,7 +58,7 @@ PlaybackState mp3_state(void) {
 
 </details>
 
-### [`track_info_defaults`](../../tests/check-app-state.c#L84)
+### [`track_info_defaults`](../../tests/check-app-state.c#L87)
 
 If the folder is Piano then the last slash of Piano/01.mp3 must be exactly
 five bytes from the start. Check the distance and the actual letters, then
@@ -80,7 +82,7 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path) 
 
 </details>
 
-### [`file_worker_track`](../../tests/check-app-state.c#L104)
+### [`file_worker_track`](../../tests/check-app-state.c#L107)
 
 Play and the file reader should use the same path. Count their requests
 separately. A new song needs both, whereas a replay can start the sound
@@ -101,7 +103,7 @@ int file_worker_track(const char *path) {
 
 </details>
 
-### [`main`](../../tests/check-app-state.c#L131)
+### [`main`](../../tests/check-app-state.c#L134)
 
 Begin with the one-song demo. Then build a folder with two directories and
 two MP3s. The first MP3 is row 2, but the listener should see song 1 of 2.
@@ -168,7 +170,11 @@ int main(void) {
     assert(!folder_queue_start(other, 0) && !folder_queue_skip(-1));
     playback = PLAYBACK_IDLE;
     assert(!folder_queue_skip(1));
+    /* A request alone cannot prove the decoder started. Simulate the
+     * 00:25 bookmark and leave it available until the next actual skip. */
+    app_state.resume_seconds = 25;
     folder_queue_play();
+    assert(app_state.resume_seconds == 25);
     assert(!strcmp(requested, "ms0:/MUSIC/album/first.mp3"));
     assert(starts == 3 && loads == 1);
     /* Replay keeps the cover. At the end, the queue and audio should
@@ -177,6 +183,7 @@ int main(void) {
     assert(app_state.track.cover == &artwork);
     playback = PLAYBACK_FINISHED;
     assert(folder_queue_skip(1));
+    assert(app_state.resume_seconds == 0);
     assert(app_state.active_screen == FILE_BROWSER && app_state.queue.position == 2);
     assert(!strcmp(requested, "ms0:/MUSIC/album/last.mp3") && loads == 2);
     assert(!strcmp(app_state.track.title, "Opening"));
@@ -190,6 +197,13 @@ int main(void) {
     assert(folder_queue_skip(-1) && app_state.track.cover == &artwork);
     assert(!strcmp(app_state.track.artist, "Singer") && loads == 3);
     *other = *album;
+    /* Song 1 follows two folders. Selecting its copy in another album
+     * must start that file even if both names and row numbers match. */
+    assert(folder_queue_matches(other, 2) && !folder_queue_matches(other, 3));
+    assert(!folder_queue_matches(other, 1) && !folder_queue_matches(NULL, 2));
+    strcpy(other->path, "ms0:/MUSIC/second");
+    assert(!folder_queue_matches(other, 2));
+    strcpy(other->path, album->path);
     assert(folder_queue_start(other, 3) && app_state.track.cover == &artwork);
     assert(!strcmp(app_state.track.title, "Opening") && loads == 4);
     /* Reject a skip request for metadata. The sound request still goes

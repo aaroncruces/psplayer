@@ -34,9 +34,10 @@ void file_browser_open(void);
  * rows where they already live. Keep that memory intact until
  * file_browser_open() gives it up.
  *
+ * @param row Valid restored row or zero for a fresh or empty folder.
  * @param result Static worker result, valid until the next scan.
  */
-void file_browser_accept(const MusicFolder *result);
+void file_browser_accept(const MusicFolder *result, int row);
 
 /**
  * @brief Tell main whether Files has something safe to draw.
@@ -63,7 +64,8 @@ void file_browser_resume(void);
  *
  * Pass one set of actions from controls_read(). Use the return value to
  * request a new picture. Moving the cursor alone does not change the playing
- * order. Pressing Cross on a song does.
+ * order. Cross on the playing row pauses it and a second press resumes.
+ * Cross on another song starts that file and selects its folder for skips.
  *
  * @param actions InputAction bits for this turn, supplied by controls_read().
  * @return 1 if navigation, selection or a notice needs a frame, otherwise 0.
@@ -75,6 +77,8 @@ int file_browser_screen_update(unsigned int actions);
  *
  * Call inside an open drawing frame once file_browser_ready() returns true.
  * This uses the rows main already received and never opens a file while
- * drawing.
+ * drawing. Song rows keep the queue number and show their format with
+ * a badge. Moving the highlight replaces both the note and the badge.
+ * The full filename stays available for playback.
  */
 void file_browser_screen_render(void);

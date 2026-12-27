@@ -9,18 +9,28 @@
  * exchange their roles.
  *
  * Each screen row ends with 32 columns the LCD never sees. Once the
- * initial black fill finishes, load_icons() puts buttons in the first
- * buffer's margin and playback symbols in the second. Swapping the
- * displayed picture never moves those two strips. Normal draws stop
+ * initial black fill finishes, load_theme() puts keys and notes in the
+ * first margin, playback and folder symbols in the second, and one
+ * MP3 badge at the bottom of each. The remaining formats, speeds
+ * and CPU warning live beyond the shared backgrounds. Swapping the
+ * displayed picture never moves any of these images. Normal draws stop
  * at column 479, leaving both strips available through shutdown.
+ *
+ * Press R in Browse. The LCD keeps showing the finished list while
+ * the GE replaces the shared textures with Now Playing artwork from
+ * main RAM. The first background draw requests that copy. Later
+ * draws on the same tab reuse the result, even across screen swaps.
+ * Both tabs keep their original pixels in RAM until shutdown, so
+ * returning to Browse needs no file access. If any part of a tab
+ * failed to load, its screen uses the built-in fills and text colors.
  *
  * The LCD only needs the final color. Each visible pixel gets 5 bits
  * of red, 6 of green and 5 of blue (RGB565). A key needs opacity,
  * so its hidden pixels split the same 16 bits four ways (RGBA4444).
  * The fourth part tells the GE how much of the key to mix into the
  * background before writing the final RGB565 color. The packer
- * gives Classic sharp edges by choosing only 0 or 15. A designer
- * can keep intermediate levels by choosing smooth in theme.ini.
+ * adjusts edge opacity once according to theme.ini. Classic keeps
+ * a narrow transition around the outline of each button.
  *
  * @verbatim
  *   Main RAM                       Video RAM
@@ -28,8 +38,11 @@
  *   │ Commands + corners│──┐       │ A  480 × 272      │ keys    │
  *   │ Font and cover    │──┼─→ GE ─┤                   │         │
  *   └───────────────────┘  │       ├───────────────────┼─────────┤
- *     Icon sheets in VRAM ─┘       │ B  480 × 272      │ symbols │
- *                                  └───────────────────┴─────────┘
+ *     Tab artwork in RAM ──┘       │ B  480 × 272      │ symbols │
+ *                                  ├───────────────────┴─────────┤
+ *                                  │ Backgrounds for active tab  │
+ *                                  │ Format and speed icons 4 KiB│
+ *                                  └─────────────────────────────┘
  *   The GE writes one visible area. The LCD reads the other.
  * @endverbatim
  *
@@ -67,12 +80,112 @@
  *     0x044000 ├──────────────────────────────────┤
  *              │ B   512 × 272 × 2 = 272 KiB      │
  *     0x088000 ├──────────────────────────────────┤
- *              │ 1,504 KiB outside both buffers   │
+ *              │ Page A   512 × 256 × 2 = 256 KiB │
+ *     0x0c8000 ├──────────────────────────────────┤
+ *              │ Page B   512 ×  64 × 2 =  64 KiB │
+ *     0x0d8000 ├──────────────────────────────────┤
+ *              │ Badges    64 ×  32 × 2 =   4 KiB │
+ *     0x0d9000 ├──────────────────────────────────┤
+ *              │ 1,180 KiB outside these areas    │
  *     0x200000 └──────────────────────────────────┘
  *
  * This is a 2 MiB planning budget. The last address is the first byte
- * beyond it. Both icon sheets are included in the two 272 KiB areas. */
+ * beyond it. The first two icon sheets are inside the 272 KiB areas. */
 #define FRAME_BYTES (PSP_FRAMEBUFFER_WIDTH * PSP_SCREEN_HEIGHT * PIXEL_BYTES)
+
+/* Upload and drawing must agree about each page. These are the GE
+ * names for the two pixel formats stored by the desktop packer. */
+static const int formats[] = {
+	[TEXTURE_RGB565] = GU_PSM_5650,
+	[TEXTURE_RGBA4444] = GU_PSM_4444
+};
+
+/* The two background pages start after both framebuffers. A page
+ * height must be a power of two. The files only need the rows we use.
+ * Both strides are 512 pixels, so one stored row occupies 1 KiB. */
+enum { LARGE_ROWS = 256, SMALL_ROWS = 64, PAGE_COUNT = 2 };
+#define ROW_BYTES (PSP_FRAMEBUFFER_WIDTH * PIXEL_BYTES)
+/* After the last shared background, one permanent badge sheet lives
+ * at [0x0d8000, 0x0d9000). Each of its 32 rows takes 64 × 2 bytes. */
+enum { BADGE_WIDTH = 64, BADGE_ROWS = 32 };
+_Static_assert(2 * FRAME_BYTES + (LARGE_ROWS + SMALL_ROWS) * ROW_BYTES +
+               BADGE_WIDTH * BADGE_ROWS * PIXEL_BYTES <= 2 * 1024 * 1024,
+               "Classic must fit in 2 MiB of video memory");
+static TexturePage background_pages[PAGE_COUNT] = {
+	{NULL, PSP_FRAMEBUFFER_WIDTH, LARGE_ROWS, PSP_FRAMEBUFFER_WIDTH, TEXTURE_RGB565},
+	{NULL, PSP_FRAMEBUFFER_WIDTH, SMALL_ROWS, PSP_FRAMEBUFFER_WIDTH, TEXTURE_RGB565}
+};
+
+/* The ten words in colors.def keep labels readable on the fallback
+ * screen. A valid tab can instead use the author's table from RAM.
+ * Only the pointer changes on a switch. Icons keep their own colors. */
+static const unsigned int defaults[COLOR_COUNT] = {
+#define COLOR(name, fallback) [COLOR_##name] = fallback,
+#include "themes/classic/colors.def"
+#undef COLOR
+};
+static unsigned int *palette;
+const unsigned int *theme_colors = defaults;
+
+/* A tab owns its files until shutdown. The two array positions match
+ * pages A and B. A count of zero skips a page, as in Browse below.
+ *
+ *   Tab in RAM        A rows       B rows      First frame after a switch
+ *   Browse            0..151       none        copy 152 KiB to A
+ *   Now Playing       0..255       0..60       copy 256 KiB to A, 61 to B
+ *
+ * Each inclusion of the map reads different fields. First, TAB turns
+ * "browse" into two paths by joining neighboring strings. BACKGROUND
+ * expands to nothing here. The last pass links each drawing to its
+ * owner and to the shared destination. No image data lives in the map. */
+typedef struct background_tab {
+	const char *path[PAGE_COUNT];
+	unsigned short rows[PAGE_COUNT];
+	unsigned char *source[PAGE_COUNT];
+} BackgroundTab;
+
+/* The row counts become GE copy heights. Reject an oversized transfer
+ * at compile time even when a build reuses already packed artwork. */
+#define TAB(name, prefix, large, small) \
+	_Static_assert((large) > 0 && (large) <= LARGE_ROWS && (small) >= 0 && (small) <= SMALL_ROWS, \
+	               "Background rows must fit the destination pages"); \
+	static BackgroundTab tab_##name = { \
+		{"themes/classic/" prefix "_a.rgb565", "themes/classic/" prefix "_b.rgb565"}, \
+		{large, small}, {NULL, NULL} \
+	};
+#define BACKGROUND(name, tab, page, top, width, height)
+#include "themes/classic/backgrounds.def"
+#undef TAB
+#undef BACKGROUND
+
+/* Iterate over the owners once at startup and once on exit. Deriving
+ * the count from the array includes any future tab in both operations. */
+static BackgroundTab *const tabs[] = {
+#define TAB(name, prefix, large, small) &tab_##name,
+#define BACKGROUND(name, tab, page, top, width, height)
+#include "themes/classic/backgrounds.def"
+#undef TAB
+#undef BACKGROUND
+};
+#define TAB_COUNT (sizeof(tabs) / sizeof(tabs[0]))
+
+/* The crop borrows its page. For example, the highlight and player
+ * body both start at (0, 0) on A. The owner tells us which set of
+ * pixels must be there before the GE reads the crop. */
+static const struct {
+	BackgroundTab *owner;
+	TextureRegion region;
+} backgrounds[BACKGROUND_COUNT] = {
+#define TAB(name, prefix, large, small)
+#define BACKGROUND(name, tab, page, top, width, height) \
+	[BACKGROUND_##name] = {&tab_##tab, {&background_pages[page], 0, top, width, height}},
+#include "themes/classic/backgrounds.def"
+#undef TAB
+#undef BACKGROUND
+};
+/* NULL forces the first visible tab to upload even on a direct demo
+ * launch. This tracks VRAM contents independently of the current menu. */
+static const BackgroundTab *resident;
 
 /* Reserve 32 KiB in main RAM for instructions and corner positions. Allow
  * 4 KiB free before starting a draw, enough even for the longest line of
@@ -112,40 +225,49 @@ static const TexturePage *bound_page;
 
 /* The GE accepts a power of two for a texture height. Store 256 of
  * the 272 rows. The last 16 stay black, outside both texture pages. */
-enum { ICON_WIDTH = 32, ICON_HEIGHT = 20, PAGE_ROWS = 256, ICON_PAGES = 2 };
-_Static_assert(PSP_FRAMEBUFFER_WIDTH - PSP_SCREEN_WIDTH == ICON_WIDTH &&
+enum { ICON_PAGE_WIDTH = 32, PAGE_ROWS = 256 };
+_Static_assert(PSP_FRAMEBUFFER_WIDTH - PSP_SCREEN_WIDTH == ICON_PAGE_WIDTH &&
                PAGE_ROWS <= PSP_SCREEN_HEIGHT, "Icons must fit the hidden columns");
 
 /* The descriptors stay in RAM. Their pixels live inside VRAM. A NULL
  * address selects the text fallback if the startup read failed. */
-static TexturePage icon_pages[ICON_PAGES];
-/* Read the same map that supplies the names in framebuffer.h. Each
- * occupied slot is 32 pixels wide and 20 high. Multiplying the slot
- * by 20 gives its first texture row v. All cells start at u = 0.
+static TexturePage icon_pages[] = {
+	{NULL, ICON_PAGE_WIDTH, PAGE_ROWS, PSP_FRAMEBUFFER_WIDTH, TEXTURE_RGBA4444}, /* A, keys */
+	{NULL, ICON_PAGE_WIDTH, PAGE_ROWS, PSP_FRAMEBUFFER_WIDTH, TEXTURE_RGBA4444}, /* B, symbols */
+	{NULL, BADGE_WIDTH, BADGE_ROWS, BADGE_WIDTH, TEXTURE_RGBA4444} /* independent */
+};
+/* Each name points to a source rectangle in one permanent sheet.
+ * u measures columns from the left of each sheet, v measures rows
+ * from its top. The LCD cannot see any of the sheets directly.
  *
- *    slot       v       A, page 0         B, page 1
- *                     ┌─────────────────┬─────────────────┐
- *      0       0..19  │ Cross           │ Play            │
- *      1      20..39  │ Circle          │ Pause           │
- *      2      40..59  │ Square          │ Stop            │
- *      3      60..79  │ Triangle        │ Previous        │
- *      4      80..99  │ Left            │ Next            │
- *      5    100..119  │ Right           │ Replay          │
- *      6    120..139  │ Up              │ Headphones      │
- *      7    140..159  │ Down            │ Speaker         │
- *      8    160..179  │ L               │ Lock            │
- *      9    180..199  │ R               │ Mute            │
- *     10    200..219  │ Select          │ empty           │
- *     11    220..239  │ empty           │ empty           │
- *           240..255  │ transparent     │ transparent     │
- *                     └─────────────────┴─────────────────┘
- * The final 16 rows inside each sheet cannot fit another 20-row key.
- * Rows 256..271 are outside the sheets entirely and stay black. */
+ *    Page 2    0          20         40     52    64 (excluded)
+ *      0..9    | FLAC     | WAV      | 44.1k   |  |
+ *     10..19   | highlighted versions          |  |
+ *     20..29   | 48k      | selected | CPU  | sel |
+ *     30..31   | unused                           |
+ *
+ *      v           A, page 0                 B, page 1
+ *             0        16        32     0                   32
+ *             ┌──────────────────┐      ┌───────────────────┐
+ *    0..199   │ Cross through R  │      │ Play through Mute │
+ *  200..219   │ Select           │      │ Folder            │
+ *  220..239   │ Song    │Selected│      │ Folder selected   │
+ *  240..249   │ MP3, first 20 px │      │ MP3 sel, 20 px    │
+ *  250..255   │ spare            │      │ spare             │
+ *             └──────────────────┘      └───────────────────┘
+ *  256..271   outside the two 32 × 256 textures, left black
+ *
+ * The right note starts at column 16. Its 16 pixels end just before
+ * column 32. MP3 uses columns [0,20) on ten rows of each margin.
+ * Store the page address once per region so drawing needs no search. */
 static const struct {
-	unsigned char page, row;
-	const char *label;
+	TextureRegion region; /* Borrows one icon page until shutdown. */
+	const char *label;    /* Static fallback text, possibly empty. */
 } icons[ICON_COUNT] = {
-#define ICON(name, page, row, label) [ICON_##name] = {page, row, label},
+/* For SONG_SELECTED, ## joins ICON_ to the name. The initializer then
+ * points at sheet A and selects the rectangle (16, 220) to (32, 240). */
+#define ICON(name, page, u, v, width, height, label) \
+	[ICON_##name] = {{&icon_pages[page], u, v, width, height}, label},
 #include "themes/classic/icons.def"
 #undef ICON
 };
@@ -218,86 +340,137 @@ static void finish_list(void) {
 }
 
 /**
- * @brief Put two tightly packed sheets into the unused ends of screen rows.
+ * @brief Read a whole texture or text color table into aligned main RAM.
  *
- * A file row holds 32 colors. Its destination starts at column 480 of
- * a 512-color row. The GE copies those 32 colors, skips the next visible
- * screen row and continues at column 480 again. A plain copy of the
- * entire sheet would overwrite the visible part of the screen.
+ * A short background page could leave old colors in the selected row.
+ * Read the expected byte count and check for one more byte to catch
+ * oversized files too. Buttons can still work without a header. If
+ * the backgrounds fail, their labels also use the Classic defaults.
  *
- * Call once after clearing both buffers. Keep the temporary file bytes
- * alive until the chip finishes reading them. If the file is absent or
- * has the wrong size, both pages stay unavailable and buttons use text.
- *
- * @verbatim
- *   icons.rgba4444 in RAM        Where the GE puts the first pixel
- *   byte     0 ┌─────────────┐
- *              │ keys  16 KiB│ → VRAM + 0x0003c0  (A, column 480)
- *        16384 ├─────────────┤
- *              │ media 16 KiB│ → VRAM + 0x0443c0  (B, column 480)
- *        32768 └─────────────┘
- * @endverbatim
- *
- * Only the file has contiguous sheets. The VRAM offsets above locate
- * the first row of each sheet. Follow the copy below for the next row.
+ * @param path Installed filename, borrowed only during this startup call.
+ * @param bytes Exact size of the packed file including all padding.
+ * @return Owned bytes, or NULL on failure. Free icons after upload and tab data at exit.
  */
-static void load_icons(void) {
-	/* One two-byte color per hidden pixel. Align the temporary copy
-	 * to a 64-byte CPU cache line so the GE can safely read both sheets. */
-	const size_t page_bytes = ICON_WIDTH * PAGE_ROWS * PIXEL_BYTES;
-	const size_t bytes = ICON_PAGES * page_bytes;
-	FILE *file = fopen("themes/classic/icons.rgba4444", "rb");
-	/* A standalone EBOOT can still play music without the theme folder. */
-	if (!file) return;
+static unsigned char *read_atlas(const char *path, size_t bytes) {
+	/* Binary mode preserves all color values, including zero bytes. */
+	FILE *file = fopen(path, "rb");
+	/* With no theme installed the screens can draw their built-in versions. */
+	if (!file) return NULL;
+	/* Align to a CPU cache line. If allocation fails, the first test
+	 * stops the expression before fread could write to a NULL pointer. */
 	unsigned char *packed = memalign(64, bytes);
-	/* Check for one extra byte as well as a short read. With no memory,
-	 * short-circuit evaluation skips the read and reaches the same cleanup. */
 	int complete = packed && fread(packed, 1, bytes, file) == bytes &&
 	               fgetc(file) == EOF && !ferror(file);
 	fclose(file);
-	/* Never publish one good sheet beside a partial second one. */
-	if (complete) {
-		/* Flush the CPU's latest bytes to RAM before issuing GPU copies.
-		 * Unlike draw-buffer offsets, copy and texture addresses include
-		 * the base address of the PSP's video memory. */
-		sceKernelDcacheWritebackRange(packed, bytes);
-		unsigned char *vram = sceGeEdramGetAddr();
-		framebuffer_begin_frame();
-		/* Advance one complete framebuffer per page. Only the starting
-		 * address changes when moving from buttons to media symbols. */
-		for (int i = 0; i < ICON_PAGES; ++i) {
-			/* Each row starts 480 × 2 = 960 bytes before its margin.
-			 * Adding i × FRAME_BYTES picks A for 0 and B for 1. */
-			unsigned char *margin = vram + i * FRAME_BYTES + PSP_SCREEN_WIDTH * PIXEL_BYTES;
-			/* Both pointers already start at the first pixel we want,
-			 * so both (x, y) pairs are (0, 0). The strides differ.
-			 *
-			 *   File copy                   Framebuffer
-			 *   +0   [row 0] ──→ [480 screen pixels][row 0] margin + 0
-			 *   +64  [row 1] ──→ [480 screen pixels][row 1] margin + 1024
-			 *          ...                            ...
-			 *   256 rows copied                    [row 255]
-			 *   No more file data                  [16 black rows]
-			 *
-			 * The offsets here count bytes. The two strides passed
-			 * to sceGuCopyImage count pixels, 32 in and 512 out.
-			 * The GE copies each 16-bit value unchanged. Drawing
-			 * directly into RGB565 would lose the icon's opacity. */
-			sceGuCopyImage(GU_PSM_4444, 0, 0, ICON_WIDTH, PAGE_ROWS,
-			               ICON_WIDTH, packed + i * page_bytes,
-			               0, 0, PSP_FRAMEBUFFER_WIDTH, margin);
-			/* Save the destination address, width, height, stride and
-			 * format. Drawing later needs no pointer into packed. */
-			icon_pages[i] = (TexturePage){margin, ICON_WIDTH, PAGE_ROWS,
-			                               PSP_FRAMEBUFFER_WIDTH, TEXTURE_RGBA4444};
-		}
-		/* Finish transfers before sampling either page or freeing the
-		 * source. The two pages keep only addresses inside video memory. */
-		sceGuTexSync();
-		finish_list();
+	/* Never upload an incomplete image. free(NULL) is safe too. */
+	if (!complete) {
+		free(packed);
+		return NULL;
 	}
-	/* free(NULL) is safe when the temporary allocation failed. */
+	/* The GE reads main RAM. Push any new bytes still in the CPU cache
+	 * out to that memory before handing the caller the source address. */
+	sceKernelDcacheWritebackRange(packed, bytes);
+	return packed;
+}
+
+/**
+ * @brief Transfer one icon file to its permanent place in VRAM.
+ *
+ * The file stores adjacent rows. A key sheet uses only 32 pixels at
+ * the end of each screen row, so we tell the GE to advance 512 pixels
+ * between writes. The separate badge sheet advances 64 pixels in
+ * both the file and VRAM. Only the icons stay in the same place for the
+ * entire run, so only their RAM copies can be freed immediately.
+ *
+ * @verbatim
+ *   Buttons file in RAM            Column 480 of framebuffer A
+ *   byte 0    [32 pixels]   ──→    destination + 0
+ *   byte 64   [32 pixels]   ──→    destination + 1,024
+ *   ...                            ...
+ *   byte 16,384 (end)              rows 256 through 271 untouched
+ * @endverbatim
+ *
+ * @param path Installed file to read once during startup.
+ * @param page Permanent descriptor with dimensions, format and row step.
+ *             Its pixel pointer stays NULL if the transfer cannot start.
+ * @param destination First pixel of this page inside video memory.
+ */
+static void upload_page(const char *path, TexturePage *page, unsigned char *destination) {
+	/* Width counts the pixels in each file row. Using stride here would
+	 * ask for 512 pixels per icon row and reject a valid 16 KiB file. */
+	const size_t bytes = page->width * page->height * PIXEL_BYTES;
+	unsigned char *packed = read_atlas(path, bytes);
+	/* One bad icon file affects only its own page. load_theme still tries
+	 * the remaining files, and the screen can use its normal fallback. */
+	if (!packed) return;
+	framebuffer_begin_frame();
+	/* Both pointers start at the desired pixel, so both origins are
+	 * (0, 0). The two distances between rows count pixels, not bytes. */
+	sceGuCopyImage(formats[page->format], 0, 0, page->width, page->height,
+	               page->width, packed, 0, 0, page->stride, destination);
+	/* Synchronize texture access and wait for the chip to finish the
+	 * transfer. Only then may we free the source and publish the page. */
+	sceGuTexSync();
+	finish_list();
 	free(packed);
+	page->pixels = destination;
+}
+
+/**
+ * @brief Load icons now and keep each tab's background files for later draws.
+ *
+ * The first screen depends on the music files. Read the artwork once,
+ * then let the first draw choose which tab the GE copies into VRAM.
+ * A missing player header disables the player backgrounds as a group.
+ * Browse can still use its own file and all three icon pages.
+ *
+ * @verbatim
+ *   file                      RAM lifetime           VRAM offset
+ *   buttons.rgba4444           until upload           0x0003c0
+ *   symbols.rgba4444           until upload           0x0443c0
+ *   browse_a.rgb565            152 KiB until exit     0x088000
+ *   now_playing_a.rgb565       256 KiB until exit     0x088000
+ *   now_playing_b.rgb565        61 KiB until exit     0x0c8000
+ *   formats.rgba4444            4 KiB during upload   0x0d8000
+ *   colors.rgba8888            40 bytes until exit    CPU reads directly
+ * @endverbatim
+ */
+static void load_theme(void) {
+	/* A byte pointer makes every offset below count bytes. The first
+	 * hidden pixel is 480 × 2 = 960 bytes from either buffer's start. */
+	unsigned char *vram = sceGeEdramGetAddr();
+	unsigned char *margin = vram + PSP_SCREEN_WIDTH * PIXEL_BYTES;
+	upload_page("themes/classic/buttons.rgba4444", &icon_pages[0], margin);
+	upload_page("themes/classic/symbols.rgba4444", &icon_pages[1], margin + FRAME_BYTES);
+
+	/* Reserve two fixed destinations. They acquire their first pixels
+	 * only when select_backgrounds queues the corresponding transfers. */
+	unsigned char *base = vram + 2 * FRAME_BYTES;
+	background_pages[0].pixels = base;
+	background_pages[1].pixels = base + LARGE_ROWS * ROW_BYTES;
+	/* Tab changes can overwrite both background pages. Keep the badges
+	 * beyond the last reserved row, including the unused rows of B. */
+	upload_page("themes/classic/formats.rgba4444", &icon_pages[2],
+	            base + (LARGE_ROWS + SMALL_ROWS) * ROW_BYTES);
+	palette = (unsigned int *)read_atlas("themes/classic/colors.rgba8888", sizeof(defaults));
+
+	/* Visit every tab, even if an earlier one had a damaged file. */
+	for (size_t i = 0; i < TAB_COUNT; ++i) {
+		BackgroundTab *tab = tabs[i];
+		/* Read A then B, stopping after the last required page. A zero
+		 * row count means this tab has no artwork on that page. */
+		for (int page = 0; page < PAGE_COUNT && tab->rows[page]; ++page) {
+			tab->source[page] = read_atlas(tab->path[page], tab->rows[page] * ROW_BYTES);
+			/* A is required for every tab. If either read fails, release
+			 * any successful A and leave it NULL to signal fallback.
+			 * Skip all remaining reads for this tab only. */
+			if (!tab->source[page]) {
+				free(tab->source[0]);
+				tab->source[0] = NULL;
+				break;
+			}
+		}
+	}
 }
 
 /**
@@ -431,7 +604,7 @@ void framebuffer_init(void) {
 	finish_list();
 	/* Both full-width clears have finished. Every later clear and draw
 	 * is clipped to the visible 480 columns, protecting the atlas. */
-	load_icons();
+	load_theme();
 
 	/* Queue later swaps for vertical blank to prevent mid-scan tearing. */
 	guSwapBuffersBehaviour(PSP_DISPLAY_SETBUF_NEXTFRAME);
@@ -469,13 +642,27 @@ void framebuffer_swap_buffers(void) {
  * @brief Close the graphics library after the last picture is complete.
  *
  * Main stops drawing first. Every frame ends with a swap that waits for any
- * remaining graphics work. The icon pixels share the two framebuffer
- * allocations and the upload copy was freed at startup. There is no
- * separate theme allocation to free at exit.
+ * remaining graphics work. Only now can we release the sources the
+ * GE could read during the last tab switch. The two background pages
+ * and three icon sheets use fixed VRAM addresses and require no free.
  */
 void framebuffer_shutdown(void) {
 	/* No list remains open between frames, including an exit while idle. */
 	sceGuTerm();
+	/* Forget borrowed addresses before releasing any owned memory. */
+	resident = NULL;
+	theme_colors = defaults;
+	free(palette);
+	palette = NULL;
+	/* Visit each tab once. Both slots exist even if only A was used. */
+	for (size_t i = 0; i < TAB_COUNT; ++i) {
+		/* Release A and B in order. free(NULL) also covers a missing
+		 * file or unused B. Clear each address before the next slot. */
+		for (int page = 0; page < PAGE_COUNT; ++page) {
+			free(tabs[i]->source[page]);
+			tabs[i]->source[page] = NULL;
+		}
+	}
 }
 
 /**
@@ -515,7 +702,7 @@ void framebuffer_clear(unsigned int color) {
  * @param y Top screen edge in pixels.
  * @param width Horizontal extent in pixels.
  * @param height Vertical extent in pixels.
- * @param color Color of the rectangle, as returned by framebuffer_rgb().
+ * @param color Packed 0xAABBGGRR. The high byte selects opacity for HOLD.
  */
 void framebuffer_fill_rect(int x, int y, int width, int height, unsigned int color) {
 	/* Skip empty bars, especially progress and volume at zero. */
@@ -539,12 +726,15 @@ void framebuffer_fill_rect(int x, int y, int width, int height, unsigned int col
 	vertices[0] = (Position){x, y, 0};
 	vertices[1] = (Position){x + width, y + height, 0};
 
-	/* The previous draw might have been a picture with transparent areas.
-	 * Turn those settings off for a solid shape. Clear bound_page as well so
-	 * the next picture knows it must enable texture drawing again. */
+	/* No picture supplies this color. Forget the last picture so the
+	 * next one will enable its texture and choose its own blending. */
 	bound_page = NULL;
 	sceGuDisable(GU_TEXTURE_2D);
-	sceGuDisable(GU_BLEND);
+	/* Shifting right 24 places isolates the opacity byte. Keep ordinary
+	 * bars solid. A translucent black overlay lets the tab show through. */
+	if ((color >> 24) == 255) sceGuDisable(GU_BLEND);
+	/* The mix selected at startup uses the new color's opacity. */
+	else sceGuEnable(GU_BLEND);
 	sceGuDisable(GU_ALPHA_TEST);
 	sceGuColor(color);
 	sceGuDrawArray(GU_SPRITES, GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, NULL, vertices);
@@ -578,9 +768,6 @@ static void bind_page(const TexturePage *page) {
 	 * four bits represent opacity. For icons the GE samples only
 	 * 32 columns but advances 512 pixels to find the next row. */
 	bound_page = page;
-	static const int formats[] = {
-		[TEXTURE_RGB565] = GU_PSM_5650, [TEXTURE_RGBA4444] = GU_PSM_4444,
-	};
 	sceGuEnable(GU_TEXTURE_2D);
 	/* For a key, page->pixels points at the first hidden column.
 	 *
@@ -608,8 +795,8 @@ static void bind_page(const TexturePage *page) {
 		/* Image pages already contain the desired colors. Restore direct
 		 * sampling so the preceding text color cannot tint a cover. */
 		sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
-		/* RGBA4444 icons can have translucent edges. The opaque
-		 * RGB565 cover can replace the destination color directly. */
+		/* RGBA4444 icons can have translucent edges. The RGB565
+		 * backgrounds and cover replace the destination directly. */
 		if (page->format == TEXTURE_RGBA4444) {
 			sceGuEnable(GU_BLEND);
 		}
@@ -719,11 +906,97 @@ void framebuffer_draw_region(int x, int y, const TextureRegion *region) {
 }
 
 /**
+ * @brief Queue the active tab's background copies before its first draw.
+ *
+ * Imagine switching from Browse to Now Playing. The previous swap
+ * waited for the GE to finish reading Browse. The LCD now reads the
+ * completed framebuffer, so replacing the source textures is safe.
+ * Copy and draw commands share one ordered list. A redraw for the
+ * clock sees the same owner and can read those textures immediately.
+ *
+ * @param tab Permanent owner selected by the region map on the UI thread.
+ * @return 1 when the requested pixels are ready or queued, 0 for built-in fills.
+ */
+static int select_backgrounds(const BackgroundTab *tab) {
+	/* A missing first file also represents an incomplete set. Restore
+	 * readable labels before the screen paints its white fallback.
+	 * Leave resident alone because no VRAM was overwritten. */
+	if (!tab->source[0]) {
+		theme_colors = defaults;
+		return 0;
+	}
+	/* Restore this tab's labels even when coming back from a fallback.
+	 * A missing palette keeps Classic's built-in colors. */
+	theme_colors = palette ? palette : defaults;
+	/* Scrolling and clock changes reuse the exact same source pixels. */
+	if (resident == tab) return 1;
+
+	/* Reserve space for both transfers and the cache commands. The next
+	 * draw also checks its own space before it writes any vertices. */
+	reserve_draw();
+	/* Advance from A to B. Stop after the last populated source, so
+	 * Browse copies only its 152 rows and never touches page B. */
+	for (int i = 0; i < PAGE_COUNT && tab->rows[i]; ++i) {
+		const TexturePage *page = &background_pages[i];
+		/* Both origins are (0, 0). The transfer height can be 61 even
+		 * though the GE must sample B as a 64-row power-of-two page.
+		 *
+		 *    RAM rows [0,61)  →  B [0,61)    [61,64) untouched
+		 *    step 512 pixels     step 512 pixels on both sides
+		 */
+		sceGuCopyImage(GU_PSM_5650, 0, 0, page->width, tab->rows[i],
+		               page->stride, tab->source[i], 0, 0, page->stride, page->pixels);
+	}
+	/* The GE must wait for the copies and discard any cached samples
+	 * from the previous tab at these same addresses. Forget the last
+	 * binding too. The next sprite will explicitly select A or B. */
+	sceGuTexSync();
+	sceGuTexFlush();
+	bound_page = NULL;
+	resident = tab;
+	/* Later commands in this list can now use either new page. */
+	return 1;
+}
+
+/**
+ * @brief Draw a tab region at the requested LCD position.
+ *
+ * The first background on each screen selects its artwork. Moving the
+ * Browse cursor afterwards changes only the destination. The GE draws
+ * fifteen adjacent 32-pixel strips for a 480-pixel highlight.
+ *
+ * @verbatim
+ *   page A (0, 0) ... (480, 20)    first excluded corner
+ *           ↓ selected row 0            ↓ selected row 1
+ *   LCD (0, 51) ... (480, 71)     (0, 71) ... (480, 91)
+ * @endverbatim
+ *
+ * @param background Name of the strip chosen by the screen.
+ * @param x Left LCD column. The volume track begins at column 390.
+ * @param y First visible row of the destination, measured in pixels.
+ * @return 1 when drawn, 0 when the caller should draw the original fill.
+ */
+int framebuffer_background(ThemeBackground background, int x, int y) {
+	/* Unsigned comparison also rejects a negative index before we
+	 * borrow an owner or source rectangle from the map. */
+	if ((unsigned)background >= BACKGROUND_COUNT) return 0;
+	/* Never sample stale pixels when the incoming tab lacks a file.
+	 * The screen can safely use its built-in colors instead. */
+	if (!select_backgrounds(backgrounds[background].owner)) return 0;
+	/* The packer checks the crop against the rows actually uploaded.
+	 * The whole tab is available, so its later regions can draw too. */
+	framebuffer_draw_region(x, y, &backgrounds[background].region);
+	return 1;
+}
+
+/**
  * @brief Place one button or symbol by its center, regardless of which buffer is visible.
  *
  * The map gives each symbol a fixed physical page. The Cross key always
  * comes from the first margin, even while we draw into that same buffer.
  * A cell includes clear pixels so differently shaped keys share a baseline.
+ * Each selected drawing has its own rectangle. The screen picks
+ * a name. GU_TFX_REPLACE keeps the chosen drawing's own colors.
  *
  * @param icon Index in the shared packing map.
  * @param x Horizontal center in LCD pixels.
@@ -732,27 +1005,29 @@ void framebuffer_draw_region(int x, int y, const TextureRegion *region) {
 void framebuffer_icon(ThemeIcon icon, int x, int y) {
 	/* Follow the two independent lookups for the footer's Circle key.
 	 *
-	 *   ICON_CIRCLE → map entry (page 0, row 1) → source (0, 20)
+	 *   ICON_CIRCLE → sheet A, source (0, 20), size (32, 20)
 	 *   center (23, 261) minus half of (32, 20) → target (7, 251)
 	 *
 	 * The page is fixed even when the target alternates between A
 	 * and B. The transparent edges let the gray footer show through. */
 	/* Converting to unsigned also moves a negative index past the end. */
 	if ((unsigned)icon >= ICON_COUNT) return;
-	const TexturePage *page = &icon_pages[icons[icon].page];
+	/* The selected rectangle borrows its sheet. A failed load leaves
+	 * that sheet's pixel address empty while the others still work. */
+	const TextureRegion *cell = &icons[icon].region;
 	/* With no atlas, center the short key name in the same space.
 	 * A decorative icon has an empty label and draws nothing. */
-	if (!page->pixels) {
+	if (!cell->page->pixels) {
 		const char *label = icons[icon].label;
 		framebuffer_text(x - (int)strlen(label) * GLYPH_STEP / 2,
 		                 y - GLYPH_SIZE / 2, label, 0xff392817);
 		/* No texture can be sampled for this key. */
 		return;
 	}
-	/* The row number counts whole icons. Multiply by their height
-	 * to locate the first source pixel, then center the destination. */
-	TextureRegion cell = {page, 0, icons[icon].row * ICON_HEIGHT, ICON_WIDTH, ICON_HEIGHT};
-	framebuffer_draw_region(x - ICON_WIDTH / 2, y - ICON_HEIGHT / 2, &cell);
+	/* Use this drawing's dimensions. A note centered at x = 44 starts
+	 * at 44 - 8 = 36. Using half the sheet width would put it at 28
+	 * on top of a three-digit song number. The GE reads the crop directly. */
+	framebuffer_draw_region(x - cell->width / 2, y - cell->height / 2, cell);
 }
 
 /**

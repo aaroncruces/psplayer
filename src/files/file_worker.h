@@ -22,7 +22,7 @@
 typedef struct file_result {
     MusicFolder *folder; /**< Caller-owned scan destination, NULL for a track. */
     TrackInfo track;     /**< Valid for a track, including fallback labels. */
-    int opened;          /**< Whether the selected MP3 opened successfully. */
+    int opened;          /**< Whether the selected song opened successfully. */
 } FileResult;
 
 /**

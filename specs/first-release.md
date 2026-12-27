@@ -71,8 +71,11 @@ Restore the previous listening session when available.
   playing album, track and playback position. Preserve the browsed folder
   and highlight independently of the playing album. Restore playback paused
   until the user presses Play. If the song is missing, fall back to Browse.
-- Direct Browse startup is implemented. Saving and restoring the session
-  remains a separate increment.
+- The [current bookmark](003-now-playing.md#return-to-the-last-song)
+  restores the playing album and song as the Browse selection on restart.
+  A second independent saved browsing location remains future work.
+  Only a clean exit writes the bookmark. A stopped or finished song starts
+  at zero. Both tabs stay available with no selection.
 
 ### Playback while browsing
 
@@ -147,5 +150,5 @@ these and other deferred features in the [project checklist](../TODO.md).
 
 Add a button remapping screen in Settings that edits the same `store/controls.ini`.
 
-WAV, FLAC, other audio formats, and video playback can follow the MP3 release.
+The [WAV and FLAC comparison](007-formats.md) extends this MP3 baseline. Other audio formats and video remain future work.
 Consider applying themes immediately if memory and playback tests support it.

@@ -1,6 +1,6 @@
 /**
  * @file decoder.h
- * @brief Open one MP3 and read its sound a little at a time.
+ * @brief Open one MP3, FLAC or WAV and read its sound a little at a time.
  *
  * Use these calls from the audio thread. First get the song's speed from
  * decoder_open(). A result of 44100 means 44,100 pairs of left and right
@@ -15,25 +15,39 @@
 
 #include <stdint.h>
 
+/** A native MP3 call failed during setup or reported an end while bytes
+ * were still missing. The audio worker may retry the same track once
+ * after cleanup. A negative number can never be a playable pair count. */
+enum { DECODER_RETRY = -2 };
+
+/** Called on the audio thread before each batch of headers. Return zero
+ * on Stop so a long scan can give the stream back to a pending request. */
+typedef int (*DecoderRunning)(void);
+
 /**
- * @brief Prepare one MP3 for the audio thread and find its playback speed.
+ * @brief Prepare one song for the audio thread and find its playback speed.
  *
  * Pass a full PSP filename. Keep a positive result to configure audio output
  * and time the song. A failed setup gives its resources back. Asking to open
  * a second song while one is in use fails without disturbing the first.
  *
- * @param path Full path to the MP3. Needed only until this call returns.
- * @return Stereo frames per second on success, or -1 if the song could not
- *        be opened.
+ * MP3 restarts need a few silent packets before the first audible one.
+ * WAV and FLAC readers seek directly to the requested pair.
+ *
+ * @param[in,out] second Whole seconds below 86,400, reset to zero on fallback.
+ * @param running Audio worker permission check, false when stopped.
+ * @param path Full path to the song. Needed only until this call returns.
+ * @return Stereo pairs per second, DECODER_RETRY for a native startup error,
+ *         or -1 on other failures. Both errors leave the failed open closed.
  */
-int decoder_open(const char *path);
+int decoder_open(const char *path, unsigned int *second, DecoderRunning running);
 
 /**
  * @brief Get the next piece of sound and tell the caller where it is.
  *
  * If your variable is int16_t *block, call decoder_read(&block). A positive
  * count lets you read that many pairs at block. Use them before the next
- * read or close. Never free the pointer. Zero and -1 both leave block empty.
+ * read or close. Never free the pointer. Zero and all negative results leave block empty.
  *
  * @verbatim
  *   block[0]  block[1]  block[2]  block[3]  ...
@@ -47,7 +61,8 @@ int decoder_open(const char *path);
  *
  * @param[out] samples Address of a pointer that will receive the start of
  *        the sound, or NULL if there is no sound.
- * @return Number of stereo frames available, 0 at the end, or -1 on failure.
+ * @return Positive pair count, 0 at the end, DECODER_RETRY on a premature
+ *         MP3 end, or -1 for another failure.
  */
 int decoder_read(int16_t **samples);
 

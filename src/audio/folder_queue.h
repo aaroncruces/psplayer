@@ -39,12 +39,48 @@ MusicFolder *folder_queue_scan_target(void);
 void folder_queue_prepare_demo(const TrackInfo *info);
 
 /**
- * @brief Start the selected song again from the beginning.
+ * @brief Play the selected song from its saved time or the beginning.
  *
- * Call for a fresh start after Stop or Finished. To continue at a paused
+ * The first Play can resume a bookmark. Stop and Finished reset it. To continue at a paused
  * position use mp3_toggle_pause(). An empty queue ignores this request.
  */
 void folder_queue_play(void);
+
+/**
+ * @brief Copy the selected song's full path on the main thread.
+ *
+ * Use this name for a bookmark even while the cursor points elsewhere.
+ * The copy survives replacement of the old listing or a later skip.
+ *
+ * @param[out] path At least MP3_PATH_SIZE bytes. Empty with no selection.
+ */
+void folder_queue_path(char *path);
+
+/**
+ * @brief Ask whether the highlighted row names the current song.
+ *
+ * Use this on the main thread before giving Cross its meaning. If the
+ * song is already playing, pause it. A second press can resume it.
+ * The same title in another album still starts a different file.
+ *
+ * @param folder Completed listing borrowed for the call, or NULL.
+ * @param selected Zero-based row in Browse, including folders.
+ * @return 1 when folder and filename match the selection, otherwise 0.
+ */
+int folder_queue_matches(const MusicFolder *folder, int selected);
+
+/**
+ * @brief Pin an album and set the song number without requesting sound.
+ *
+ * At startup find the saved filename in the freshly sorted list. Pass
+ * its current row here, then request its labels and art separately.
+ * Leave playback idle until the listener presses Cross.
+ *
+ * @param folder Completed list from folder_queue_scan_target().
+ * @param selected Zero-based row including folders.
+ * @return 1 when selected, 0 for a bad row or list, leaving the queue intact.
+ */
+int folder_queue_select(const MusicFolder *folder, int selected);
 
 /**
  * @brief Make the selected row the current song and keep its folder for

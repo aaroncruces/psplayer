@@ -12,8 +12,8 @@
  *          0                         479 480             511
  *          ┌────────────────────────────┬──────────────────┐
  *   y = 0  │                            │ 32 × 256 sheet   │
- *          │     LCD sees 480 × 272     │ A holds keys     │
- *          │                            │ B holds symbols  │
+ *          │     LCD sees 480 × 272     │ A keys and notes │
+ *          │                            │ B symbols, badges│
  *     256  │                            ├──────────────────┤
  *     271  │                            │ 16 unused rows   │
  *          └────────────────────────────┴──────────────────┘
@@ -23,6 +23,11 @@
  * Row 256 is the first unused row in each margin. A and B name
  * physical locations. Front and back describe their
  * current jobs. A swap changes the jobs while both sheets stay put.
+ * Call framebuffer_background() before drawing any labels. A switch
+ * from Browse to Now Playing reuses two texture pages after buffer B.
+ * The renderer keeps the original rows in RAM until shutdown. The
+ * first call queues a copy only when the needed artwork changes.
+ * A zero result asks you to use a fill and the default text colors.
  *
  * Initialize the graphics system once. For a changed screen, begin a frame,
  * draw the background, add images and text, then swap the two screen
@@ -40,22 +45,77 @@
 /** Distance in pixels between row starts, including 32 hidden columns. */
 #define PSP_FRAMEBUFFER_WIDTH 512
 
+/** Text needs its own colors so a theme with dark rows can use light
+ * labels. This list names the positions in the packed color file.
+ * The two hash signs join COLOR_ and BROWSE_INK into COLOR_BROWSE_INK.
+ * Use theme_colors[COLOR_BROWSE_INK] for an ordinary filename.
+ * Read through this pointer after the first background call on each
+ * screen. It selects the installed or default table. Both belong to
+ * the renderer, so never free the pointer or save it across switches.
+ * A missing file leaves the built-in Classic colors in place. Folder
+ * variants and all other icons always use their own picture colors. */
+typedef enum theme_color {
+#define COLOR(name, fallback) COLOR_##name,
+#include "themes/classic/colors.def"
+#undef COLOR
+	COLOR_COUNT
+} ThemeColor;
+extern const unsigned int *theme_colors;
+
+/** Each line in the desktop map gives one background rectangle a name.
+ * Joining BACKGROUND_ to BROWSE_SELECTION lets the screen choose the blue
+ * strip without knowing which page it uses. Skip TAB lines here because
+ * only the renderer needs the installed file names and row counts. */
+typedef enum theme_background {
+#define TAB(name, prefix, large, small)
+#define BACKGROUND(name, tab, page, top, width, height) BACKGROUND_##name,
+#include "themes/classic/backgrounds.def"
+#undef TAB
+#undef BACKGROUND
+	BACKGROUND_COUNT
+} ThemeBackground;
+
+/**
+ * @brief Draw a background at its original size behind the live controls.
+ *
+ * Call on the main thread between begin and swap. For example, a selection
+ * at y = 71 covers rows 71 through 90. Draw the song name afterwards.
+ * Use only the active tab's regions in a frame. The first draw also
+ * selects the proper label colors. If one required file is missing,
+ * every region on that tab returns zero. Draw the built-in fills.
+ *
+ * @verbatim
+ *   Main RAM                      Shared VRAM
+ *   Browse, 152 rows          →   A, 512 × 256
+ *   Player, 256 and 61 rows   →   A, 512 × 256 and B, 512 × 64
+ * @endverbatim
+ *
+ * @param background Strip name from the Classic map.
+ * @param x Left LCD column, e.g. 279 for the center button.
+ * @param y First LCD row, e.g. 159 for that same button.
+ * @return 1 after submitting the strip, 0 for an unknown or missing strip.
+ */
+int framebuffer_background(ThemeBackground background, int x, int y);
+
 /** Turn each row of the desktop packing map into a C name. For example,
  * ICON(CROSS, ...) becomes ICON_CROSS. The two # signs join the pieces.
- * Only the renderer needs to know which page and row to sample. */
+ * The screen chooses a name. Its sheet and crop stay in the renderer. */
 typedef enum theme_icon {
-#define ICON(name, page, row, label) ICON_##name,
+#define ICON(name, page, u, v, width, height, label) ICON_##name,
 #include "themes/classic/icons.def"
 #undef ICON
 	ICON_COUNT
 } ThemeIcon;
 
 /**
- * @brief Draw a physical button or playback symbol centered on an LCD point.
+ * @brief Draw a button, song symbol or format badge centered on an LCD point.
  *
  * Call between begin and swap. For example, center Cross at (21, 255)
  * and start its label at x = 36. The 32 by 20 cell has transparent
- * margins. On a missing theme the renderer uses a short key name or
+ * margins. A 16 × 20 song icon uses the same center convention. Supply
+ * the selected name yourself when the cursor moves. The renderer draws
+ * each picture at its stored size and preserves its colors.
+ * On a missing theme the renderer uses a short key name or
  * leaves a decorative symbol out. There is no file access during drawing.
  *
  * @verbatim
@@ -93,13 +153,14 @@ unsigned int framebuffer_rgb(unsigned char red, unsigned char green, unsigned ch
  * @brief Set up two screen images and prepare the font for the first draw.
  *
  * Call once on the main thread before the first frame. This sets up the
- * screen, prepares the font and loads Classic into the two margins.
+ * screen, prepares the font and loads the icons and all tab files.
  * Keep the graphics system running while any screen may still draw.
  *
  * @verbatim
  *   Reserve A and B → paint all 512 columns black
  *                  → limit drawing to the 480 visible columns
- *                  → put icons in the margins → turn on display
+ *                  → load the margins and the separate badge sheet
+ *                  → retain tab sources in RAM → turn on display
  * @endverbatim
  */
 void framebuffer_init(void);
@@ -116,9 +177,10 @@ void framebuffer_begin_frame(void);
 /**
  * @brief Close the graphics library after the last picture is complete.
  *
- * Use once at application exit, between frames. Classic's temporary
- * upload buffer was freed at startup. Its icons share the framebuffers
- * and need no separate release. Keep graphics running across tab changes.
+ * Use once at application exit, between frames. This releases the tab
+ * images and palette kept in main RAM since startup. Keep graphics
+ * running across tab changes so returning to Browse uses the same
+ * pixels without reopening files.
  */
 void framebuffer_shutdown(void);
 
@@ -153,7 +215,8 @@ void framebuffer_clear(unsigned int color);
  *
  * For a growing volume or progress bar, keep x and y fixed and vary width. A
  * zero width draws nothing, so the same call also works at the start of a
- * song.
+ * song. For HOLD, pass translucent black after the last label. The high
+ * byte controls opacity, from 0 (invisible) to 255 (solid).
  *
  * @param x Left edge in pixels from the screen origin.
  * @param y Top edge in pixels from the screen origin.

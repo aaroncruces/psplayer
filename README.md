@@ -1,8 +1,9 @@
 # PSPlayer
 
-A PSP music player written in C. Browse folders and play MP3s in order
-through the PSP's native decoder and audio channel.
-You can keep browsing while it plays.
+A PSP music player written in C. Browse folders and play MP3, FLAC and WAV in order.
+The [format comparison](specs/007-formats.md) covers 16-bit stereo WAV and
+FLAC at 44.1 and 48 kHz. A chip with an exclamation point identifies
+software decoding, which may use more battery. MP3 uses the PSP decoder.
 
 The [function index](specs/functions/README.md) links each function to its
 explanation, full code and source location. To follow one button press,
@@ -22,10 +23,17 @@ its file through the crop and into a reusable PSP texture.
 
 ## Try it in PPSSPP
 
-1. Put an MP3 in `MUSIC/` at the root of PPSSPP's Memory Stick. Subfolders work.
+1. Put a supported song in `MUSIC/` at the root of PPSSPP's Memory Stick. Subfolders work.
 2. In VS Code, choose **Run and Debug → PPSSPP: Run psplayer**. Alternatively,
    run `./pspdev.sh make` and open `release/EBOOT.PBP` in PPSSPP.
-3. Browse opens directly. Press **×** on a folder to open it or on a song to play it.
+3. On first use, Browse opens directly. Press **×** on a folder to open it or on a song to play it.
+
+Press **L** or **R** to switch tabs at any time. An empty Now Playing
+shows **No song selected**. Stop keeps the song and resets its clock.
+Exit with **SELECT** to save the active tab, album, track and whole second
+in `store/session.bin`. Reopening is silent. Press **×** on the restored
+row or in Now Playing to resume. A missing track returns you to Browse.
+[Follow one bookmark](specs/003-now-playing.md#return-to-the-last-song).
 
 PSPlayer sends audio at 100% channel gain. Use the PSP's physical **+/−**
 buttons to set the listening volume.
@@ -34,12 +42,17 @@ Now Playing checks the headphone jack and HOLD switch. The
 system volume and mute state. The standard EBOOT and USB input build
 still lack that reader and omit the bar.
 
+[HOLD](specs/003-device-status.md#listening-with-hold) locks app controls
+and dims the picture for ten seconds before it goes black. Music continues.
+The PSP controls the backlight. Leave the switch in the middle
+for a full second to restore the current tab and use the sound buttons.
+
 Now Playing reads ID3v2.3 and v2.4 labels, including UTF-16. It prefers
 the track artist and falls back to the album artist. The current font
 shows a question mark for characters outside printable ASCII.
 See [how labels are decoded](specs/003-now-playing.md#decode_label).
 
-Place `cover.jpg` or `cover.jpeg` beside the MP3s. PSPlayer also tries
+Place `cover.jpg` or `cover.jpeg` beside the songs. PSPlayer also tries
 `cover.png` as a fallback. JPEGs can be up to 4096 pixels per side,
 with an [extra memory check](specs/006-artwork.md#large-folder-jpegs)
 for progressive files. PNGs can be up to 512 pixels per side.
@@ -55,18 +68,18 @@ silent. Without the demo file Browse opens directly.
 | --- | --- | --- |
 | ↑ / ↓ | Move the file selection | Unused |
 | ← / → | Previous or next track | Previous or next track |
-| × | Open a folder or play a song | Play, pause, resume or replay |
+| × | Open a folder, play a different song or pause/resume the current song | Play, pause, resume or replay |
 | □ | Pause or resume | Stop and keep the selection |
 | △ | Stop | Unused |
 | ○ | Up one folder, stay at the music root | Return to Files |
-| L or R | Open Now Playing with a selection | Return to Files |
+| L or R | Open Now Playing, even before choosing music | Return to Files |
 | SELECT | Exit this build | Exit this build |
 | START | Reserved for the context menu | Reserved for playback options |
 
 The **Browse** tab tries `ms0:/MUSIC/`, then `ms0:/PSP/MUSIC/`, then
 `MUSIC/` beside the program. The first directory that opens wins, even if
 empty. Circle stays at that directory. Each folder shows up to 128 entries,
-folders first. Playback follows the displayed order from the selected MP3
+folders first. Playback follows the displayed order from the selected song
 and stops at the end. Browsing leaves that order intact. Selecting another
 file replaces the list. The browser shows the song, position and elapsed
 time. See the [folder playback review](specs/002-folder-playback.md).
@@ -75,22 +88,35 @@ On a homebrew-enabled PSP, install the EBOOT, `store/` and `themes/` together
 under `PSP/GAME/PSPlayer/`. Existing albums in `PSP/MUSIC/` work without
 moving any files when there is no `MUSIC/` at the Memory Stick root.
 
-The [Classic theme](specs/theme-design.md#classic-icons) draws the key
-shapes and playback symbols from two small sheets in the hidden edges of
-the RGB565 screen buffers. The two RGBA4444 sheets share a 32 KiB
-file named `icons.rgba4444`. Update it together with the EBOOT.
-Edit [one icon](src/themes/classic/icons) or choose [sharp or smooth
-edges](specs/theme-design.md#choose-icon-edges) in Classic’s theme.ini, then run
-`./scripts/prepare-theme-assets.sh`. Copy `release/themes/classic/` beside
-the other installed themes and restart the player. If the sheet is missing,
-the buttons have short text hints. The legacy backgrounds are unnecessary.
+Start with the [fixed Classic layout](src/themes/classic/README.md).
+Edit the [Classic icons](src/themes/classic/icons/) or the [background
+PNGs](src/themes/classic/backgrounds/). Supply [independent folder, song and format drawings](specs/theme-design.md#selectable-icons)
+for normal and selected rows. Choose [edge smoothing](specs/theme-design.md#choose-icon-edges)
+in `src/themes/classic/theme.ini`. Run `./scripts/prepare-theme-assets.sh`
+or build normally. Copy the seven files in `release/themes/classic/` with
+the matching EBOOT. PSPLink gets the same files under `tmp/themes/classic/`.
+
+| Runtime file | Stored size | Destination |
+| --- | ---: | --- |
+| `buttons.rgba4444` | 32 × 256 | Hidden columns in framebuffer A |
+| `symbols.rgba4444` | 32 × 256 | Hidden columns in framebuffer B |
+| `formats.rgba4444` | 64 × 32 | Permanent badges after the tab backgrounds |
+| `browse_a.rgb565` | 512 × 152 | Main RAM → page A for Browse |
+| `now_playing_a.rgb565` | 512 × 256 | Main RAM → same page A for Now Playing |
+| `now_playing_b.rgb565` | 512 × 61 | Main RAM → page B for Now Playing |
+| `colors.rgba8888` | 40 bytes | Text, meter and empty screen colors in main RAM |
+
+The [memory map](specs/functions/framebuffer.md#where-circle-lives)
+shows how the three icon sheets and [two shared background pages](specs/theme-design.md#reuse-background-vram-across-tabs)
+reach the LCD. Replace the executable and theme together when upgrading
+from a build with `backgrounds.rgb565`. The new renderer ignores that file.
 
 ## Build and test
 
 Use Bash, Docker, Python 3.9+ and ImageMagick 7 on Linux. The build, header
 sync and debugger share [one SDK image](scripts/sdk-image.sh). Set
-`PSPDEV_DOCKER_IMAGE` to override it. The host converts the default images
-to raw textures cached in `.cache/runtime/`. Generated files go to `tmp/`
+`PSPDEV_DOCKER_IMAGE` to override it. The host packs the Classic artwork
+into prepared files cached in `.cache/runtime/`. Generated files go to `tmp/`
 and `release/`. The installer preserves local edits and seeds missing settings.
 
 ```sh
@@ -100,6 +126,7 @@ and `release/`. The installer preserves local edits and seeds missing settings.
 python3 -B tests/check-build.py    # Disposable build and asset checks
 python3 -B -m unittest discover -s tests
 python3 -B tests/check-c-docs.py
+bash scripts/ppsspp-test.sh --formats  # Test stereo output and report emulator limits
 bash scripts/ppsspp-test.sh        # One-song demo with the existing EBOOT
 bash scripts/ppsspp-test.sh --folders  # Separate queue and error checks
 bash tests/check-folder-art.sh    # 17 cover cases with MP3 playback
@@ -107,7 +134,7 @@ bash tests/check-folder-art.sh    # 17 cover cases with MP3 playback
 
 Read the [Now Playing walkthrough](specs/003-now-playing.md), the
 [folder queue](specs/002-folder-playback.md) and the
-[MP3 worker](specs/playback-review.md). Each review links to the source
+[audio worker](specs/playback-review.md). Each review links to the source
 and includes the full functions. See the [roadmap](specs/roadmap.md)
 for planned features.
 
@@ -147,6 +174,10 @@ output, logs a PCM sample and checks one output-channel release.
 The tests [compare the decoder and output buffer addresses](specs/003-playback-tests.md#checkdecoder)
 and verify channel, decoder and worker cleanup. They also check that
 file requests and results alternate on one background thread.
+Run `bash scripts/ppsspp-test.sh --tabs` to check the shared VRAM pages
+and continued playback across tab changes in the emulator.
+Run `bash scripts/ppsspp-test.sh --resume` to verify a silent restart,
+the highlighted track after resorting and actual audio at five minutes.
 The separate `--folders` run checks the playback order, skipping, switching
 folders, pause, resume, stop, the 440 Hz tone and malformed files. It also
 checks that Skip and Stop wake a paused worker. Run

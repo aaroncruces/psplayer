@@ -10,7 +10,7 @@
  *
  * To follow one song, start with mp3_play(). It saves the name and asks
  * start_worker() to run the audio thread. Inside that thread, decoder.c
- * turns MP3 data into sound samples and audio_output.c sends the samples to
+ * chooses native MP3, plain WAV or software FLAC. audio_output.c sends samples to
  * the PSP. Back in the main loop, mp3_update() checks whether sound has
  * started or ended.
  *
@@ -49,6 +49,9 @@ static SceUID events;
  * means there is a replacement to play after it closes. Idle means just
  * stop. */
 static char path[MP3_PATH_SIZE];
+/* Only main reads or writes this pending offset. The worker receives
+ * its own starting value through the atomic clock at thread creation. */
+static unsigned int requested_second;
 static PlaybackState state;
 static int retiring;
 /* The audio thread writes seconds while main reads it. Declaring it
@@ -97,10 +100,15 @@ static int wait_for_playback(void) {
  * toward the clock. The output call waits when the PSP is busy, so we
  * naturally follow the pace of the music.
  *
+ * The local frame count always begins at zero, even on resume. That
+ * lets the first successful output signal Playing exactly once.
+ *
+ * @param second Whole seconds skipped before the first audible block.
  * @param rate Positive stereo frame rate returned by decoder_open().
- * @return 0 after playing sound to the end and releasing the channel, otherwise -1.
+ * @return 0 after a real end and drain, DECODER_RETRY for an early MP3
+ *         interruption in the first second, otherwise -1.
  */
-static int output_track(int rate) {
+static int output_track(int rate, unsigned int second) {
     /* We know the song's speed but learn how many frames the PSP must
      * accept per call only after decoding the first block. reserved
      * starts at zero. frames totals the blocks we have sent. Keep result
@@ -126,6 +134,10 @@ static int output_track(int rate) {
              * file that never yielded a frame keeps the initial error
              * result. */
             if (count == 0 && frames) result = 0;
+            /* Restarting a song minutes later would lose the listener's
+             * place. Permit a single replay only before the first clock
+             * tick. The normal output cleanup still runs below. */
+            if (count == DECODER_RETRY && frames < (unsigned int)rate) result = DECODER_RETRY;
             /* Leave the loop through channel cleanup regardless of which
              * end condition occurred. */
             break;
@@ -145,7 +157,7 @@ static int output_track(int rate) {
          * grants access to the sample buffer. */
         int first = frames == 0;
         frames += count;
-        atomic_store_explicit(&seconds, frames / rate, memory_order_relaxed);
+        atomic_store_explicit(&seconds, second + frames / rate, memory_order_relaxed);
         /* Only the first successful submission moves Loading to Playing.
          * Later submissions update the clock alone. */
         if (first) sceKernelSetEventFlag(events, AUDIO_STARTED);
@@ -155,6 +167,49 @@ static int output_track(int rate) {
     /* Preserve the distinction between a natural finish and a failed or
      * interrupted stream for audio_thread(). */
     return result;
+}
+
+/**
+ * @brief Reach a saved time when starting in the middle failed.
+ *
+ * Try the normal beginning once. Let the PSP unpack each block at its
+ * own speed without opening a speaker channel. At 44,100 Hz, 25 seconds
+ * means 1,102,500 stereo pairs. After 958 blocks of 1,152 pairs we are
+ * within one block of that point. Only then may output_track() play.
+ * A long song can take longer this way, so check Stop before every read.
+ *
+ * @param file Thread's private path, borrowed until this call returns.
+ * @param second Whole seconds to skip, less than a day.
+ * @return Sample rate with the decoder open at the target, or -1 after cleanup.
+ */
+static int recover_position(const char *file, unsigned int second) {
+    /* Passing zero bypasses the packet search and its warm-up completely.
+     * Keep the real target separate for counting the discarded samples. */
+    unsigned int beginning = 0;
+    int rate = decoder_open(file, &beginning, wait_for_playback);
+    /* A failed ordinary open already released its resources. */
+    if (rate <= 0) return -1;
+
+    /* At 48 kHz even 86,399 seconds fits in an unsigned 32-bit count.
+     * Each read removes a block from the distance left to travel. */
+    unsigned int left = second * rate;
+    while (left) {
+        /* Stop, Next and exit must all release the decoder promptly.
+         * No pointer to the discarded samples outlives this turn. */
+        int16_t *discard;
+        int count = wait_for_playback() ? decoder_read(&discard) : -1;
+        /* A cancellation, decoder error or early end cannot be counted
+         * as a successful resume. Give back the stream before returning. */
+        if (count <= 0) {
+            decoder_close();
+            return -1;
+        }
+        /* The target usually falls inside a block. Clamp to zero so
+         * subtracting 1,152 from 36 cannot wrap to a huge unsigned value. */
+        left = (unsigned int)count >= left ? 0 : left - count;
+    }
+    /* The next decoded block is the first one the speakers should hear. */
+    return rate;
 }
 
 /**
@@ -175,14 +230,36 @@ static int audio_thread(SceSize args, void *argp) {
      * started, we can skip opening the file and let main discard the
      * result. */
     int result = -1;
-    /* A missing argument or an early Stop skips file access entirely. */
-    if (args && wait_for_playback()) {
-        int rate = decoder_open(argp);
-        /* Only a successful open owns a stream. Close it even when
-         * output_track exits early. */
-        if (rate > 0) {
-            result = output_track(rate);
-            decoder_close();
+    /* A missing argument means there is no valid filename to open. */
+    if (args) {
+        /* Main seeds the clock before starting this worker. The next
+         * worker cannot change it until this one releases the decoder. */
+        unsigned int second = atomic_load_explicit(&seconds, memory_order_relaxed);
+        /* An ordinary start gets one retry. A bookmark already has
+         * its own recovery path, so never stack another restart on it.
+         * Check Stop before each attempt, including after cleanup. */
+        int attempts = second ? 1 : 2;
+        /* Each pass consumes an attempt. Stop cancels any remaining one. */
+        for (int i = 0; i < attempts && wait_for_playback(); ++i) {
+            int rate = decoder_open(argp, &second, wait_for_playback);
+            /* An unsuccessful seek closed everything. Reopen at the
+             * beginning and quietly decode up to the saved time. */
+            if (rate < 0 && second && wait_for_playback()) {
+                rate = recover_position(argp, second);
+            }
+            /* Only a successful open owns a stream. Drain output and
+             * close the old file, handle and pool before starting over. */
+            if (rate > 0) {
+                result = output_track(rate, second);
+                decoder_close();
+            } else {
+                /* Setup already cleaned up. Preserve its reason for failing. */
+                result = rate;
+            }
+            /* A normal end, cancellation or permanent error is final.
+             * Two early failures also end the loop with a nonzero result,
+             * so main stays on the same row instead of skipping the album. */
+            if (result != DECODER_RETRY) break;
         }
     }
     /* Signal only after releasing the stream. Main discards this event
@@ -246,7 +323,8 @@ static void start_worker(void) {
         sceKernelDeleteEventFlag(events);
         return;
     }
-    atomic_store_explicit(&seconds, 0, memory_order_relaxed);
+    /* Seed the new worker only after the previous one has retired. */
+    atomic_store_explicit(&seconds, requested_second, memory_order_relaxed);
     /* strlen counts letters up to the final zero. Add one so the PSP
      * copies that zero too and the new thread knows where the path ends.
      * A failed start still leaves a thread ID for us to release. */
@@ -360,10 +438,14 @@ void mp3_shutdown(void) {
  * main still knows it. If another song is closing, leave the full name for
  * mp3_update() to start later.
  *
+ * @param second Whole seconds to resume, zero for an ordinary start.
  * @param file Song path to copy. NULL stops playback and signals an error.
  */
-void mp3_play(const char *file) {
+void mp3_play(const char *file, unsigned int second) {
     mp3_stop();
+    /* Keep the offset paired with the newest path while an earlier
+     * song closes. The decoder accepts less than one day of samples. */
+    requested_second = second < 86400 ? second : 0;
     /* Invalid requests also supersede the old track. Leave Error visible
      * and reserve space for the trailing zero on every successful copy. */
     state = PLAYBACK_ERROR;
@@ -441,14 +523,17 @@ PlaybackState mp3_state(void) {
  *
  * At 44,100 frames per second, 88,199 frames count as one whole second. The
  * next frame brings the total to two. During a song change the counter may
- * still belong to the old thread, so use zero until the new song starts.
+ * still belong to the old thread. Show the new song's requested time.
  *
  * @return Whole seconds of sound sent to the PSP for the current song.
  */
 unsigned int mp3_seconds(void) {
+    /* During startup show the requested time instead of briefly
+     * displaying zero or the outgoing song's final clock. */
+    if (state == PLAYBACK_LOADING) return requested_second;
     /* Hide the old counter during a change of song. A paused or finished
      * song still has a useful final time, so let those states read it. */
-    if (retiring || state == PLAYBACK_IDLE || state == PLAYBACK_LOADING || state == PLAYBACK_ERROR) return 0;
+    if (retiring || state == PLAYBACK_IDLE || state == PLAYBACK_ERROR) return 0;
     /* The result belongs to the current displayable track. No pointer into
      * the worker is returned. */
     return atomic_load_explicit(&seconds, memory_order_relaxed);

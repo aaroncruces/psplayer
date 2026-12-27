@@ -3,10 +3,10 @@
 #   Convert one PNG into the padded or unpadded pixel layout supplied by the caller.
 #
 # Usage:
-#   ./scripts/transform-png-raw.sh --format rgba8888 src/themes/default/images/backgrounds/home.png
-#   ./scripts/transform-png-raw.sh -f 565 src/themes/default/images/backgrounds/home.png
+#   ./scripts/transform-png-raw.sh --format rgba4444 tmp/button.png
+#   ./scripts/transform-png-raw.sh -f 565 tmp/background.png
 #
-# Use manually for individual legacy images.
+# Use manually for individual texture experiments in tmp/.
 #   The Classic build packs icon sheets directly in scripts/runtime_assets.py.
 #
 # Environment:

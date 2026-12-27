@@ -1,69 +1,193 @@
 # Theme design
 
+## Classic theme definition
+
+The first authoring format keeps the layout fixed. Artists can edit
+[images and colors](../src/themes/classic/README.md). PSPlayer owns the
+positions, canvas sizes, labels, button meanings and tab order. The
+`.def` maps belong to the player. A new design needs no changes to C.
+The current build installs one design in the Classic directory.
+
 ## Current visual baseline
 
 The [first release design](first-release.md#themes) calls for a light
 iPod Classic-inspired theme across screens. The current Now Playing screen
-draws its silver header, blue controls and side-by-side cover layout directly.
-With no saved song the player opens Browse. The legacy Home screen and
-its dedicated texture loader have been removed. The desktop tools and
-source artwork remain available for theme work. Review Browse and Now
-Playing together when developing the first release theme.
+uses the same navigation bar as Browse, blue controls and a side-by-side cover layout.
+With no saved song the player opens Browse. [Classic](../src/themes/classic/)
+is the only theme in the source tree. Its editable icons, backgrounds, maps and
+edge setting supply both Browse and Now Playing. The build needs no
+Home backgrounds. Review both screens together when changing the theme.
+
+The [settings reader](functions/settings.md#initsettingsstate) still
+accepts `active=default` from older installations. The current
+[theme loader](functions/framebuffer.md#load_theme) opens Classic directly.
+Removing the prototype folders leaves existing settings untouched.
+
+## Backgrounds by tab and region
+
+In Browse, press Down. The previously selected row returns to
+`browse_normal.png`. The next row gets `browse_selection.png`. Each
+background is a picture behind the current names, icons and numbers.
+Edit the [source PNGs](../src/themes/classic/backgrounds/) at their
+original sizes. Keep them opaque. Keep the text out of the picture.
+
+| Source file | Size | Page and first row | Upper left on the LCD |
+| --- | ---: | ---: | --- |
+| `browse_tabs.png` | 480 × 27 | A 40 | (0, 0), both tabs and underline |
+| `browse_folder.png` | 480 × 24 | A 67 | (0, 27), behind the folder name |
+| `browse_normal.png` | 480 × 20 | A 20 | (0, 51 + 20 × slot), including empty rows |
+| `browse_selection.png` | 480 × 20 | A 0 | (0, 51 + 20 × slot), highlighted row only |
+| `browse_footer.png` | 480 × 61 | A 91 | (0, 211), includes the two white lines above the controls |
+| `now_playing_header.png` | 480 × 31 | B 0 | (0, 0), opposite active tab and four rows of padding |
+| `now_playing_body.png` | 480 × 219 | A 0 | (0, 31), includes cover frame, shadow and metadata rule |
+| `now_playing_footer.png` | 480 × 22 | A 219 | (0, 250) |
+| `playback_button.png` | 108 × 30 | B 31 | (279, 159) |
+| `progress_track.png` | 350 × 10 | A 241 | (65, 230) |
+| `volume_track.png` | 60 × 5 | A 251 | (390, 206), when volume is available |
+
+The [desktop packer](functions/asset-tools.md#backgrounds) and C read
+[the same coordinates](../src/themes/classic/backgrounds.def). Every
+source rectangle begins at column zero. Each row takes 1,024 bytes,
+including unused columns. The build rejects overlaps inside the same
+tab and page, a wrong image size or transparent background pixels.
+
+```text
+Shared page     Browse                 Now Playing
+A  512 × 256    0..19    selection     0..218     body
+                20..39   normal        219..240   footer
+                40..66   tabs          241..250   progress
+                67..90   folder        251..255   volume
+                91..151  footer
+                152..255 untouched
+B  512 × 64     untouched              0..30      header
+                                       31..60     button
+                                       61..63     untouched
+```
+
+The GE reads the highlight from A at (0, 0) whether its LCD row
+starts at y = 51 or 71. Drawing the eight list slots also covers every
+empty row. Opening a shorter album cannot leave old names behind.
+
+For a dark list, give normal rows a dark background and set
+`browse_ink` and `browse_muted` to lighter six-digit RGB colors in
+[theme.ini](../src/themes/classic/theme.ini). Check the footer and
+folder name too, since those labels share the same colors. The
+[foreground table](functions/asset-tools.md#colors) supplies the text,
+the > glyph and the moving meter fills. All icons use their own artwork.
 
 ## Classic icons
 
 Press Cross in Browse. The round key below the list tells you what to
 press. The word beside it explains what will happen. The same key sits
 on a blue button in Now Playing, where the action changes from Pause to
-Resume. Silver shoulder keys appear in Browse after choosing a song.
-The little blue symbol beside the player heading shows the current state.
-The existing layout, colors and controls still belong to the screens.
+Resume. Silver shoulder keys remain on both screens. The [common bar](003-now-playing.md#tab_bar_render)
+uses the same positions and label colors even before the first selection.
+Its first 27 lines swap active halves at x = 240. Four lines below the
+player tabs meet the body at y = 31. Before a song is selected, the
+`player_empty` color fills the remaining rows behind **No song selected**.
+The player status symbol sits just above the title, centered at (218, 50).
+Screen code owns the layout and controls. The theme supplies the artwork and colors.
+
+### Song rows in Browse
+
+Start with the four note and MP3 images in the framebuffer margins. The pair of beamed eighth notes
+identifies a song. The badge identifies its format. Each pair may have
+different shapes and colors on the highlighted row. A missing selected
+picture reuses the matching normal picture at build time.
+
+| Source image | Canvas | Sheet | First column and row |
+| --- | --- | --- | --- |
+| `song.png` | 16 × 20 | A | 0, 220 |
+| `song_selected.png` | 16 × 20 | A | 16, 220 |
+| `mp3.png` | 20 × 10 | A | 0, 240 |
+| `mp3_selected.png` | 20 × 10 | B | 0, 240 |
+
+The notes share rows 220 through 239. Each MP3 image takes the first
+20 pixels of rows 240 through 249 on its sheet. The two margin textures
+still end at row 255. Rows 256 through 271 stay outside each texture.
+
+The third sheet stores the other ten drawings. With 64 pixels per row,
+32 rows and two bytes per pixel, it costs 4 KiB in VRAM.
+
+| Source stem | Canvas | Normal (u, v) | Selected (u, v) |
+| --- | --- | --- | --- |
+| `flac` | 20 × 10 | 0, 0 | 0, 10 |
+| `wav` | 20 × 10 | 20, 0 | 20, 10 |
+| `rate_44100` | 20 × 10 | 40, 0 | 40, 10 |
+| `rate_48000` | 20 × 10 | 0, 20 | 20, 20 |
+| `cpu` | 12 × 10 | 40, 20 | 52, 20 |
+
+[The drawing routine](003-now-playing.md#song_badges) reserves LCD
+columns 412 through 467 in Browse. The chip starts at 412, the speed
+at 426 and the format at 448. In Now Playing a FLAC uses columns 208,
+222 and 244 on line 127. WAV and MP3 omit the chip and start their
+two labels at 208 and 230. The chip warns that decoding may use more
+battery. It stays visible while paused. Power use is unmeasured.
+
+### Selectable icons
+
+Classic uses a blue [folder.png](../src/themes/classic/icons/folder.png)
+and a white [folder_selected.png](../src/themes/classic/icons/folder_selected.png).
+Each is an independent drawing. Try a closed folder for the normal
+row and an open one for the highlighted row. They can have different
+shapes, lettering, colors and transparent areas.
+Keep both canvases at 32 × 20, including their transparent margins.
+
+| Theme supplies | Normal row | Highlighted row |
+| --- | --- | --- |
+| Both files | `folder.png` | `folder_selected.png` |
+| Only the base file | `folder.png` | Identical copy of `folder.png` |
+| No base file, two formats for one name or a malformed variant | Build stops | Existing installation is preserved |
+
+The [packer](functions/asset-tools.md#prepare) applies this convention
+to names ending in `_SELECTED` in the icon map. The selected slot takes
+the same space even when a theme reuses the base drawing. Folders, notes, formats, sample rates and CPU warnings
+each have two states. Physical key hints stay the same as the
+selection moves. There is no icon tint setting.
 
 ### Replace an icon
 
 1. Open [the editable images](../src/themes/classic/icons). Keep the
-   name and the 32 × 20 canvas, including the transparent margins.
+   name and the original canvas size, including transparent margins.
    For example, replace `play.png` with your own PNG or remove it
    and use `play.bmp`. Use PNG for transparency. Supply
    exactly one file per name.
 2. Run `./scripts/prepare-theme-assets.sh`. A normal build also runs
    [the packer](functions/asset-tools.md#prepare). It checks the sizes
-   and packs the same two sheets for the emulator and PSPLink.
-3. Copy `release/themes/classic/icons.rgba4444` to the same relative
-   location under the application directory and restart. On this
-   prototype only Classic loads. The installed file contains raw color
-   bytes. Update the executable and the sheets together. An older
-   `icons.rgba8888` file alone leaves text hints on the new build.
+   and packs the same three sheets for the emulator and PSPLink.
+3. Copy all seven files from `release/themes/classic/` to the same
+   folder under the application directory and restart. Update the
+   executable and files together. Only Classic loads in this build.
 
 The [shared map](../src/themes/classic/icons.def) determines where each
-icon goes. Read `ICON(CIRCLE, 0, 1, "O")` as sheet zero, slot one and
-the letter O if the file is missing. Slot one starts at y = 20.
-Each sheet has room for twelve complete cells. The first has eleven
-physical keys and the second has ten playback and hardware symbols.
-Unused cells stay transparent.
+icon goes. In `ICON(CIRCLE, 0, 0, 20, 32, 20, "O")`, sheet zero
+supplies a 32 × 20 crop starting at column 0 and row 20. If the
+installed sheet is missing the screen uses O. The smaller MP3 drawings leave
+a 12 × 10 space to their right and six whole rows below. The third
+sheet has two full rows free at the bottom.
 
 ### Choose icon edges
 
 In [Classic’s theme.ini](../src/themes/classic/theme.ini), set the outline
-style once for all 21 icons. Run `./scripts/prepare-theme-assets.sh` and
-restart the player with the rebuilt `icons.rgba4444`.
+style once for all 37 drawings. Run `./scripts/prepare-theme-assets.sh` and
+restart the player with the rebuilt button, symbol and format files.
 
 ```ini
 [icons]
-edges = sharp
+edges = crisp
 ```
 
 | Setting | What happens to a partly transparent edge |
 | --- | --- |
-| `sharp` (Classic) | Opacity 0–127 becomes clear. At 128–255 the pixel completely covers the background. |
+| `crisp` (Classic) | Increase contrast near the edge while retaining partial coverage. For instance, 96 becomes 80 and 160 becomes 176 before packing. |
+| `sharp` | Opacity 0–127 becomes clear. At 128–255 the pixel completely covers the background. |
 | `smooth` | Preserve the top four bits of opacity for 16 possible levels. |
 
 With no setting the converter uses `smooth`. Other values stop the build
 with a message. This setting changes only transparency. Shading inside
 an opaque key comes from the source picture. To change its lettering,
 edit the PNG. The PSP samples one stored pixel per screen pixel in
-both styles and never reads the INI. The file currently controls only
-this choice. Other theme properties below describe planned work.
+all three styles. Only the desktop packer reads this INI.
 
 ### Where the images live
 
@@ -80,20 +204,42 @@ per channel so the icon still has opacity. The GE mixes the key into
 the background and stores just the resulting red, green and blue.
 See the [byte map and comparison](functions/framebuffer.md#moving-classic-to-16-bits).
 
-[Startup](functions/framebuffer.md#load_icons) clears both full buffers
-and clips subsequent drawing to 480 columns. The GE copies each sheet
-from temporary main RAM, advancing 32 pixels in the source and 512 in
-the destination per row. Main releases the 32 KiB file copy once the
-GE finishes. A swap changes which screen is visible. The pages keep
-their original addresses. The font and album cover remain in main RAM.
+### One file per VRAM page
 
-An absent file, an unexpected byte count or a failed temporary allocation
-leaves both pages disabled. [Drawing](functions/framebuffer.md#framebuffer_icon)
-then uses the key names from the map. A decorative icon can have an empty
-fallback because a label already describes it. A same-size file with
-damaged pixels cannot be detected by the size check.
+Run `./scripts/prepare-theme-assets.sh` after editing. A normal build also
+runs this step. In [the source folder](../src/themes/classic/) you will
+see PNGs and the settings and maps. The installable files are under
+`release/themes/classic/`. PSPLink uses `tmp/themes/classic/`.
+
+| File | Permanent C descriptor | First byte relative to VRAM | File size |
+| --- | --- | ---: | ---: |
+| `buttons.rgba4444` | `icon_pages[0]` | `0x0003c0` | 16 KiB |
+| `symbols.rgba4444` | `icon_pages[1]` | `0x0443c0` | 16 KiB |
+| `formats.rgba4444` | `icon_pages[2]` | `0x0d8000` | 4 KiB |
+| `browse_a.rgb565` | `background_pages[0]` | `0x088000` | 152 KiB |
+| `now_playing_a.rgb565` | `background_pages[0]` | `0x088000` | 256 KiB |
+| `now_playing_b.rgb565` | `background_pages[1]` | `0x0c8000` | 61 KiB |
+| `colors.rgba8888` | `theme_colors` | Main RAM | 40 bytes |
+
+[Startup](functions/framebuffer.md#load_theme) transfers two sheets into the screen
+margins and a third into its own permanent page. In the margins, each icon row occupies 64 bytes in the
+file. In VRAM the next row begins 1,024 bytes later. Background files
+already contain the required row padding. Each tab has one file per page
+it uses. Browse and Now Playing take turns using page A.
+
+The renderer retains 469 KiB of background rows and the 40-byte palette
+in RAM until exit. Each tab needs its complete set before it can use
+custom backgrounds. For example, a truncated `now_playing_b.rgb565`
+disables both player pages. Built-in fills and default label colors
+keep Now Playing readable. Browse still works independently. A missing
+palette uses the default colors. Size checks cannot detect corrupt
+pixels in an otherwise complete file.
 
 ## Requirements
+
+The authoring and installation goals below extend beyond the current
+Classic build. Choosing another installed theme in Settings is still
+planned. Today, edit the Classic sources and rebuild the assets.
 
 - Prioritize easy creation and sharing. Designers work in a source folder.
   A desktop tool creates a separate folder that users copy to the PSP.
@@ -148,8 +294,9 @@ Decide the tool language and final formats during technical planning.
 2. Pack small elements with compatible formats into fixed-size texture
    atlases during desktop conversion. Record each element's page and
    rectangle so the GPU can draw individual parts of a shared texture.
-   Keep the page size and count limits in the build configuration. Draw
-   simple fills and bars from style values. Keep large images separate.
+   Keep the page size and count limits in the build configuration. Allow
+   full-detail artwork in every region, including currently solid rows.
+   Draw the live meter fills over their backgrounds.
 3. Budget video memory for display buffers first. Measure which textures
    benefit from placement in the remaining video memory. Keep other prepared
    assets in main memory and release temporary loading buffers. Keep album
@@ -160,6 +307,58 @@ Decide the tool language and final formats during technical planning.
    the media loader can prepare artwork while the renderer uses a placeholder.
 5. Skip redraws when nothing visible has changed. Keep input and audio
    processing independent of redraws.
+
+### Reuse background VRAM across tabs
+
+Press R to leave Browse for Now Playing. The [renderer](functions/framebuffer.md#select_backgrounds)
+keeps the complete Browse frame on the LCD while it replaces the background
+artwork in VRAM. The old frame already contains its final pixels. It no
+longer needs the texture that supplied its rows.
+
+Use 24 MiB of main RAM and 2 MiB of VRAM as planning budgets. The
+desktop packer prepares RGB565 artwork for each tab. Load those files
+into main RAM at startup and keep the originals there, including the
+active tab. Returning to Browse then needs only a copy from RAM to VRAM.
+Two similar headers can differ by a single pixel. Keep both intact.
+The solid colors in Classic are a design choice, never a size assumption.
+
+```text
+Main RAM at startup                 Shared background space in VRAM
+Browse          152 rows  ─┐
+Now Playing     317 rows  ─┼── selected tab only ──► 512 × 256 + 512 × 64
+Future tabs               ─┘                         256 KiB  +  64 KiB
+```
+
+One contiguous 320 KiB reservation holds two power-of-two texture
+pages. The [current regions](#backgrounds-by-tab-and-region) fit without
+splitting a single image.
+
+| Active tab | First page, 256 rows | Second page, 64 rows |
+| --- | --- | --- |
+| Browse | Selected 20 + normal 20 + tabs 27 + folder 24 + footer 61 = 152 | Unused |
+| Now Playing | Body 219 + footer 22 + progress 10 + volume 5 = 256 | Header 31 + button 30 = 61 |
+
+With 512 stored pixels per row and two bytes per pixel, each stored row
+costs 1 KiB. Keeping only the used rows of both layouts in main RAM costs
+469 KiB plus descriptors. Tightly packed image data alone is 411.25 KiB.
+The two framebuffers still take 544 KiB including icons. This layout
+reserves 868 KiB including the 4 KiB badge sheet and leaves 1,180 KiB
+outside those allocations. The two background pages alone save 192 KiB
+compared with the original 512 KiB background page.
+Each tab needs to fit the same two pages. Check each future tab
+against the shared space and the sum of all tabs against main RAM,
+including peak cover decoding and playback needs.
+
+On a switch, the previous frame has already finished using the shared
+pages. The first background draw for the incoming tab queues the GE
+copies, waits for them on the GE and clears the texture cache before
+sampling. The LCD continues to read the last complete frame. A swap
+shows the new tab. The two icon margins and the album cover stay in place.
+
+Scrolling, pausing and ticking the clock reuse the resident textures.
+Switching tabs does no file access, decoding or allocation for themes.
+Changing songs may still require media reads. See the [emulator
+test](003-playback-tests.md#checktabs) for the actual sequence.
 
 ## Texture pages and coordinates
 
@@ -174,11 +373,21 @@ The right and bottom edges are exclusive.
 
 | Element | Stored page and format | Source (u, v) | Width × height | Destination (x, y) |
 | --- | --- | --- | --- | --- |
+| Header | 512 × 64 RGB565, page B | (0, 0) | 480 × 31 | (0, 0) |
+| Browse highlight | 512 × 256 RGB565, page A | (0, 0) | 480 × 20 | (0, 51 + 20 × visible row index) |
+| Folder | 32 × 256 RGBA4444, buffer 1 | (0, 200) | 32 × 20 | (4, 51 + 20 × slot) |
+| Selected folder | Same symbol sheet | (0, 220) | 32 × 20 | (4, 51 + 20 × slot) |
+| Song / selected | 32 × 256 RGBA4444, buffer 0 | (0, 220) / (16, 220) | 16 × 20 | (36, 51 + 20 × slot) |
+| MP3 / selected | 32 × 256 RGBA4444, buffer 0 / 1 | (0, 240) | 20 × 10 | (448, 56 + 20 × slot) |
+| CPU / selected | 64 × 32 RGBA4444 | (40 or 52, 20) | 12 × 10 | (412, 56 + 20 × slot) |
+| 44.1k / selected | Same sheet | (40, 0 or 10) | 20 × 10 | (426, 56 + 20 × slot) |
+| 48k / selected | Same sheet | (0 or 20, 20) | 20 × 10 | (426, 56 + 20 × slot) |
+| FLAC, WAV / selected | Same sheet | (0 or 20, 0 or 10) | 20 × 10 | (448, 56 + 20 × slot) |
 | Current cover | 256 × 256 RGB565 | (0, 0) | 168 × 168 | (19, 47) |
 | SDK glyph with byte code n | 128 × 128 RGBA4444 | (8 × (n % 16), 8 × floor(n / 16)) | 8 × 8 | Line origin plus 7 pixels per preceding byte |
 | Cross in Browse | 32 × 256 RGBA4444, buffer 0 | (0, 0) | 32 × 20 | (5, 245) |
 | Circle in Now Playing | 32 × 256 RGBA4444, buffer 0 | (0, 20) | 32 × 20 | (7, 251) |
-| Play in the header | 32 × 256 RGBA4444, buffer 1 | (0, 0) | 32 × 20 | (4, 5) |
+| Play above the title | 32 × 256 RGBA4444, buffer 1 | (0, 0) | 32 × 20 | (202, 40) |
 | Headphones | 32 × 256 RGBA4444, buffer 1 | (0, 120) | 32 × 20 | (200, 199) |
 
 The [cover loader](../src/audio/track_info.c)
@@ -229,11 +438,9 @@ serialize C pointers. Validate page limits, file sizes and every crop before
 publishing the theme. Batch adjacent elements from the same page where
 layer order permits. Do not allocate blank icon pages before the icons exist.
 
-For example, two hypothetical 16 × 16 icons could occupy (0, 0) and (16, 0)
-on the same RGBA4444 page. Drawing the second at (40, 200) samples columns
-16 through 31 and places them at LCD columns 40 through 55. This example
-illustrates the contract. Final icon dimensions and the desktop packing
-format remain open. The old Home pictures are unused.
+For example, the two notes share one 32 × 20 area. Moving the cursor
+changes the source column between 0 and 16. Both drawings land in
+LCD columns 36 through 51 on their respective rows.
 
 ## Tradeoffs to measure
 

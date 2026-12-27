@@ -74,9 +74,9 @@ work through both launch paths.
 | `main.c` screen dispatch, `state/app_state.c`, Home and File Browser placeholders, `graphics/block_font.c` | Replace incrementally with the four tabs, modal menus, mapped input, and text rendering for real filenames. The block font draws only seven letters. START currently exits the prototype. |
 | Fixed paths and sizes in `state/theme.c` | Replace with per-element lookup and default fallback once the desktop converter supplies metadata. Preserve local artwork, including the temporal theme, during migration. |
 
-Keep `src/psp_example.jpg` while the README references it. Update the
-README's machine-specific paths, image preparation steps, runtime asset
-instructions, and outdated demo controls when consolidating the workflows.
+The README no longer uses the prototype screenshot. The screenshot and
+both Home theme folders were removed from the source tree. The current
+[Classic packer](functions/asset-tools.md#prepare) reads its own icon sources.
 
 ## Checks performed
 

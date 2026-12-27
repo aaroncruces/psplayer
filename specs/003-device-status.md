@@ -14,7 +14,80 @@ thread does no extra work.
 
 The jack indicates a connected plug. The speaker label assumes ordinary
 PSP-3000 playback without TV output. It cannot confirm that sound is audible.
-HOLD detection here only displays status. Screen power management is separate.
+## Listening with HOLD
+
+Slide HOLD down while listening in either tab. The picture dims immediately.
+Unlock after five seconds to return to the same tab at normal brightness.
+Leave the switch down for ten seconds and the screen goes black. A song
+can finish and the next one can start without turning the display on.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Open
+    Open --> Dim: HOLD down
+    Dim --> Open: Unlock early
+    Dim --> Dark: 10 seconds elapsed
+    Dark --> Open: Unlock and redraw
+```
+
+[Input](functions/controls.md#controls_read) blocks all app commands,
+including SELECT. The [timer](functions/controls.md#controls_hold_phase)
+uses system time even when paused. The [main loop](003-now-playing.md#main)
+draws one black frame, then sleeps between checks. It still processes
+the queue, cover and clock. A playing song resets the automatic suspend
+timer as the clock advances. Pausing permits ordinary sleep.
+
+Both builds leave physical brightness, backlight, POWER and audio
+buttons with the firmware. Black pixels can still be backlit. Unlock
+to adjust the volume or mute. [Sony's PSP guide](https://www.playstation.com/content/dam/global_pdc/en-gb/corporate/support/manuals/psp-docs/psp-3004/PSP-3004-QR%24en-gb.pdf#page=10)
+describes HOLD as locking the system buttons. The [SDK power lock](https://pspdev.github.io/pspsdk/psppower_8h.html)
+would deliver a POWER press when the lock expires. It cannot discard
+an accidental press, so this build does not use it.
+
+**First hardware trial.** The listener reported an immediate freeze
+on engaging HOLD followed by a full reboot. In a separate silent check
+without a physical switch movement, the temporary kernel helper returned
+from its dim request. PSPLink lost the connection before the restore
+completed. The listener had to restart the PSP. The test never requested
+a sound key report. These observations narrow the failure to the first
+experiment without identifying the exact failing instruction.
+
+**Recovery.** Removed all HOLD calls into the helper. The original
+read-only meter imports only `sceImposeGetParam`. Compile the helper
+with `-G0` so code called from another module does not rely on a shared
+global pointer for small variables. This is a precaution. The prototype
+used that register for saved brightness and key state.
+
+**Checks.** Desktop tests covered the deadline, clock wrap, early
+release and accidental SELECT. PPSSPP ran both status builds and a
+temporary build mapping START to HOLD. Audio submissions continued
+while the picture was black with no further drawing commands. Unlock
+restored the same player layout with an updated clock. Slowing the test
+clock separately allowed inspection of the dim picture.
+
+**Recovery check on the PSP-3000.** The listener saw the padlock and
+black screen. After the screen went black only unlocking had an effect.
+Touching the locked switch during dimming could disturb the picture.
+The cause of the changing readings has not been measured.
+
+**Release filter.** Any HOLD reading locks immediately. The first open
+reading starts a one-second wait. The player keeps the lock during that wait,
+so an 80 ms interruption leaves the dimming countdown and song alone.
+A locked or failed reading cancels the release. The player remembers
+buttons down on the first accepted release and requires a fresh press.
+
+**Sleep and wake.** In the first 250 ms test, sliding up through the
+middle to POWER put the PSP to sleep. On wake the listener saw Cannot
+play and the screen stopped responding. PSPLink reported a coprocessor
+exception on user_main. The saved instruction address was four bytes
+into the main thread stack, outside the executable. The saved return
+address followed the idle display wait. There was no audio worker left.
+This identifies a stopped UI thread without explaining what caused
+the exception. A PSPLink reset recovered the session. The requested
+one-second delay replaces 250 ms. Tests check the old boundary as well
+as the final microsecond of the new wait.
+
+The one-second hardware check is pending.
 
 ## Why the separate test build exists
 
@@ -111,12 +184,12 @@ PspStatus psp_status_read(int hold) {
 
 </details>
 
-### [`now_playing_poll`](../src/screens/now_playing.c#L53)
+### [`now_playing_poll`](../src/screens/now_playing.c#L61)
 
 These values can change without any of the navigation buttons going down. We
 check right away, then skip five calls and check on the sixth. At about 60
 calls per second that gives about ten checks per second. If all readings are
-the same we keep the old picture.
+the same we keep the old picture. A change of HOLD skips that wait.
 
 <details>
 <summary>Read the full function</summary>
@@ -126,10 +199,10 @@ int now_playing_poll(int hold) {
     /* A static variable remembers its value between calls. C starts skip
      * at zero so we read the PSP immediately the first time. */
     static int skip;
-    /* While skip is positive, subtract one and leave the screen alone.
-     * After five such visits it reaches zero and the next call reads the
-     * hardware again. */
-    if (skip > 0) {
+    /* After five quiet turns the counter reaches zero and we check again.
+     * A moving switch skips that wait so the first unlocked picture
+     * cannot still say HOLD. */
+    if (skip > 0 && device.hold == hold) {
         --skip;
         return 0;
     }
@@ -154,7 +227,7 @@ int now_playing_poll(int hold) {
 
 </details>
 
-### [`draw_device_status`](../src/screens/now_playing.c#L231)
+### [`draw_device_status`](../src/screens/now_playing.c#L252)
 
 Think of a PSP muted at volume 15. The saved number is still 15, but drawing
 a half-full bar would hide the reason you hear nothing. We show Muted
@@ -164,7 +237,9 @@ an empty meter and no meter.
 The speaker and headphone symbols share a center at (216, 209). A
 separate padlock lets the listener see HOLD with either output. The
 60-pixel meter leaves room for both symbols and their labels. Volume
-15 fills 30 pixels. This changes only the display.
+15 fills 30 pixels. The other 30 still show the empty track from
+`volume_track.png`, or a gray fill when that page is unavailable.
+This changes only the display.
 
 <details>
 <summary>Read the full function</summary>
@@ -197,14 +272,14 @@ static void draw_device_status(void) {
      * the jack label. */
     if (device.hold) {
         framebuffer_icon(ICON_LOCK, 312, 209);
-        framebuffer_text(323, 205, "HOLD", BLUE);
+        framebuffer_text(323, 205, "HOLD", ACCENT);
     }
 
     /* Mute is a system flag, distinct from a volume setting of zero.
      * Neither mute nor a missing reading should draw a misleading level. */
     if (device.volume == PSP_VOLUME_MUTED) {
         framebuffer_icon(ICON_MUTE, 410, 209);
-        framebuffer_text(423, 205, "Muted", BLUE);
+        framebuffer_text(423, 205, "Muted", ACCENT);
         /* Muted already describes the output. Leave before the numeric
          * meter can overwrite that message. */
         return;
@@ -219,8 +294,12 @@ static void draw_device_status(void) {
     char level[3];
     snprintf(level, sizeof(level), "%2d", device.volume);
     framebuffer_text(364, 205, "Vol", GRAY);
-    framebuffer_fill_rect(390, 206, PSP_VOLUME_STEPS * 2, 5, 0xffe7e4e1);
-    framebuffer_fill_rect(390, 206, device.volume * 2, 5, BLUE);
+    /* At level zero the entire 60 × 5 track is visible. Supply the
+     * usual empty gray track if the page did not load. */
+    if (!framebuffer_background(BACKGROUND_VOLUME_TRACK, 390, 206)) {
+        framebuffer_fill_rect(390, 206, PSP_VOLUME_STEPS * 2, 5, 0xffe7e4e1);
+    }
+    framebuffer_fill_rect(390, 206, device.volume * 2, 5, ACCENT);
     framebuffer_text(456, 205, level, INK);
 }
 ```

@@ -3,9 +3,15 @@
 ## Current player
 
 The [current button table](../README.md#try-it-in-ppsspp) describes the
-playable build. SELECT exits PSPlayer. START currently does nothing. It is reserved for the context menu. Square pauses or resumes from Browse, and stops from Now Playing. The [input reader](functions/controls.md)
+playable build. SELECT exits PSPlayer. START currently does nothing. It is reserved for the context menu. In Browse, Cross pauses or resumes the highlighted song if it is already
+open. Square pauses or resumes even if the cursor is on another row.
+In Now Playing, Square stops the song. The [input reader](functions/controls.md)
 chooses the action before the screen handles it. The buttons are fixed in
 this build. The prompts are still part of the screen layouts.
+
+Both shoulders switch tabs even before a song is selected. The empty player
+accepts Circle and the shoulders to return. Cross resumes a restored time on
+the matching Browse row or in Now Playing. Stop clears the saved time in RAM.
 
 Holding a button through a screen change produces no second press.
 The HOLD switch is read on each successful sample, even when no new
@@ -38,8 +44,9 @@ use the current mapping for each action.
 Without a saved song, open Browse directly. An open modal takes priority over the screen behind it.
 A hold used to seek must not also skip a track on release.
 
-Treat the physical HOLD switch separately from button assignments. Turning
-off the display while locked remains subject to hardware testing.
+The [physical HOLD switch](003-device-status.md#listening-with-hold)
+locks player commands in both tabs and dims the screen for ten seconds.
+Release the switch for a full second before pressing SELECT to exit.
 
 ## Editing the controls
 

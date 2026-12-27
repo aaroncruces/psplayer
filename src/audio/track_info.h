@@ -14,18 +14,21 @@
 #pragma once
 
 #include "cover.h"
+#include "audio_format.h"
 
 /** Text fields have room for 95 bytes plus a terminating zero. */
 typedef struct track_info {
     char title[96];              /**< TIT2, falling back to the filename. */
     char artist[96];             /**< Track artist, then TPE2, otherwise empty. */
     char album[96];              /**< TALB, falling back to the folder name. */
-    unsigned int duration;       /**< Whole seconds from TLEN, zero if unknown. */
+    AudioFormat format;          /**< Chooses the format badge and FLAC CPU warning. */
+    unsigned int rate;           /**< Pairs per second from the header, zero if unreadable. */
+    unsigned int duration;       /**< Seconds from MP3 TLEN or a sample count, zero if unknown. */
     const TextureRegion *cover;  /**< Borrowed folder picture. NULL while waiting or if no image loaded. */
 } TrackInfo;
 
 /**
- * @brief Show a useful name immediately, even before opening the MP3.
+ * @brief Show a useful name immediately, even before opening the song.
  *
  * Call when changing folders, after the graphics chip has finished using the
  * old picture. The new record has a filename, a folder name, an empty
@@ -41,7 +44,7 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path);
 /**
  * @brief Read the song's details and try to find a picture beside it.
  *
- * The reader accepts ID3v2.3 and v2.4 text, including UTF-16. The current
+ * Read MP3 ID3v2.3 and v2.4, WAV LIST/INFO or FLAC Vorbis comments. The current
  * font shows a question mark for letters outside printable ASCII.
  * Run on the file thread. Keep the folder, path and cancellation flag alive
  * until the call returns. Check the return value to see whether the song
@@ -51,10 +54,10 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path);
  * @param[out] info Record the file thread fills before telling main it is
  *        ready.
  * @param folder Directory searched for cover.jpg, cover.jpeg and cover.png.
- * @param path MP3 path, including the directory.
+ * @param path Song path, including the directory.
  * @param cancelled Address of the number main sets to 1 when it no longer
  *        needs this song.
- * @return 1 if the MP3 opened, 0 when only fallback text is available.
+ * @return 1 if the song opened, 0 when only fallback text is available.
  */
 int track_info_load(TrackInfo *info, const char *folder, const char *path,
                     const atomic_uint *cancelled);

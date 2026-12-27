@@ -36,9 +36,18 @@ const size = 512 * 272 * 2;
 // The two physical buffers keep different icons when they swap roles.
 // Compare those bytes separately so a screen has the same visual hash
 // regardless of which buffer the emulator happened to present.
-const atlasFile = process.argv[2] + '/themes/classic/icons.rgba4444';
-const atlas = existsSync(atlasFile) ? readFileSync(atlasFile) : null;
+const theme = process.argv[2] + '/themes/classic/';
+const sheets = [];
+for (const file of ['buttons.rgba4444', 'symbols.rgba4444']) {
+    sheets.push(existsSync(theme + file) ? readFileSync(theme + file) : null);
+}
 const black = Buffer.alloc(32 * 2);
+// Background A follows both physical framebuffers. B begins 256
+// texture rows later. Each row has 512 pixels of two bytes each.
+const pageA = 0x04000000 + 2 * size;
+const pageB = pageA + 256 * 1024;
+const browseFiles = [['browse_a.rgb565', pageA, 152]];
+const playerFiles = [['now_playing_a.rgb565', pageA, 256], ['now_playing_b.rgb565', pageB, 61]];
 
 /**
  * Read PPSSPP's display selections and GE submissions from one log snapshot.
@@ -85,9 +94,9 @@ async function capture(name, expected, dynamic = false) {
         const page = address === 0x04000000 ? 0 : 1;
         for (let y = 0; y < 272; y++) {
             const start = (y * 512 + 480) * 2;
-            const offset = (page * 256 + y) * black.length;
-            const row = atlas?.length === 32768 && y < 256
-                ? atlas.subarray(offset, offset + black.length) : black;
+            const offset = y * black.length;
+            const row = sheets[page]?.length === 16384 && y < 256
+                ? sheets[page].subarray(offset, offset + black.length) : black;
             assert.ok(frame.subarray(start, start + black.length).equals(row),
                       `Unexpected VRAM margin in buffer ${page}, row ${y} on ${name}`);
             frame.fill(0, start, start + black.length);
@@ -103,6 +112,37 @@ async function capture(name, expected, dynamic = false) {
         if (!previous || !previous.equals(frame)) {
             previous = frame;
             continue;
+        }
+        // Compare the actual uploaded rows on first use and after every
+        // switch in the dedicated tab test. Unused rows retain old bytes.
+        if (['files', 'ready', 'playerTab', 'browseTab'].includes(name)) {
+            const browsing = name === 'files' || name === 'browseTab';
+            const pages = browsing ? browseFiles : playerFiles;
+            const images = [];
+            for (const [filename, address, rows] of pages) {
+                const path = theme + filename;
+                const data = existsSync(path) ? readFileSync(path) : null;
+                if (data?.length !== rows * 1024) break;
+                images.push({address, data});
+            }
+            // A damaged tab deliberately uses fills. Compare the full set
+            // only when every file is valid, just as the renderer does.
+            if (images.length === pages.length) {
+                for (const {address, data} of images) {
+                    const part = await request('memory.read', {address, size: data.length});
+                    assert.ok(Buffer.from(part.base64, 'base64').equals(data),
+                              'Unexpected background contents at ' + address.toString(16));
+                }
+                // The highlight and header both start at row zero of
+                // their respective pages. On return the tone is in slot 1.
+                const strip = images.at(-1).data;
+                const y = browsing ? (name === 'browseTab' ? 71 : 51) : 0;
+                for (let row = 0; row < (browsing ? 20 : 31); row++) {
+                    assert.equal(original.readUInt16LE((y + row) * 1024),
+                                 strip.readUInt16LE(row * 1024),
+                                 'Wrong background pixel on LCD row ' + (y + row));
+                }
+            }
         }
         // Compare the masked copy, then save the original unmasked pixels.
         const digest = createHash('sha256').update(frame).digest('hex');
@@ -183,13 +223,13 @@ async function checkTone() {
 
 // The first frame must be Browse itself. Check the visible display
 // buffer so a startup menu or a stale row also fails the comparison.
-const albumView = '0e1621beda644c501f16bd5aff6769f232fcdd97cfd5cf37680c927a137a09ce';
-const files = '4d1f8674015bbcde3413a512c1314582768bf3d0a610f09aa2f8cf60c116ff64';
-const browsing = '4630d6561f0b52028456c880b33a630437ba031c3f75957fb499e36ac84f2639';
-const finished = '7959bd8904e61d1f5cfad0e34032869749b28ce190d2e469635d03b996e3e762';
-const replaced = '7571d15129b09acfda8e87e330930a3008ec998496f15129503b68c124611609';
-const unsupported = '61bc20d8f3de62d65d92dbc459ccc57bf4c76432f8456a1b1f6cd7c4984a24f4';
-const invalid = 'ea341369b18671d5ebcf8ec63263be5a8c17efa70364122e398525a849ade18e';
+const albumView = '900752215784963a545cd1289a5449874d0ef6e58698de9ef1280c3e3b9973e2';
+const files = '3f571e347311be7f2cf30d286ad4b446f16989b5d803939476d4e9b820d34d3d';
+const browsing = 'e07c2dd1d8fa9aed2b7d904f1d8391a2f0f7e64a5fa9250ffcfc1dc90109cef3';
+const finished = '6d684ff678b9277c0181e8e968a70e44cae9e6d6fb9fd7d021d099ece79b5005';
+const replaced = '46964df4f06ecfdf276daeeb792cb71c38ffedbb808a91863e21e86691503830';
+const unsupported = '28c478f3a20f14658bbc87aecf47c2ac5ea1b1af307c2e0f4c34abe0b7522b56';
+const invalid = '38bce8f4cfc557eefc4d723c1bf6d4b9738be90b7b3bb8a2baabe989bf8ba873';
 
 /** @returns {number} Successful audio channel releases so far, or zero before the first. */
 const releases = () => log().match(/00000000=sceAudioSRCChRelease/g)?.length ?? 0;
@@ -198,8 +238,14 @@ try {
     await delay(350);
     if (process.argv[3] === 'demo') {
         await checkAlbum();
+    } else if (process.argv[3] === 'formats') {
+        await checkFormats();
     } else if (process.argv[3] === 'exit') {
         await checkExit();
+    } else if (process.argv[3] === 'resume') {
+        await checkResume();
+    } else if (process.argv[3] === 'tabs') {
+        await checkTabs();
     } else {
         await checkFolders();
     }
@@ -375,6 +421,174 @@ async function checkAlbum() {
 }
 
 /**
+ * Check both directions of a tab change during the long tone. Use a
+ * marker in the invisible padding of a row to detect redundant copies.
+ * @returns {Promise<void>} Rejects on stale artwork or a repeated upload.
+ */
+async function checkTabs() {
+    const playerView = '83c45a0bf317a22049f7ebce06f53701c1ba8ce3924d45348526cd30d1a5fe7d';
+    const playingList = 'e20dc4cd64b462bb6c6b10db40a39a30e1efd918fef0ba9ec9baf2ee87e011e7';
+    await capture('files', files);
+    // L/R must work before a selection. No playback action can invent
+    // a song, change the empty screen or start an audio worker.
+    await press('rtrigger');
+    await capture('empty', '79d26d4269ceae63dc01488ec801d0db3f0d189f215771faace1f0e26b40c677');
+    const empty = displayStats();
+    for (const button of ['cross', 'right', 'left', 'square']) await press(button);
+    assert.deepEqual(displayStats(), empty);
+    assert.equal(outputs().length, 0);
+    await press('ltrigger');
+    await capture('listAgain', files);
+    // The first row has 480 visible pixels. The next four bytes are
+    // padding inside the emulator's texture, clear in every packed file.
+    const marker = 0x12345678;
+    const padding = pageA + 480 * 2;
+    await request('memory.write_u32', {address: padding, value: marker});
+    await press('cross');
+    // The first note and MP3 badge are selected. browseTab below
+    // moves both variants to row two while the album stays the same.
+    await capture('album', albumView);
+    assert.equal((await request('memory.read_u32', {address: padding})).value, marker,
+                 'Opening a folder uploaded Browse again');
+    await press('down');
+    await press('cross');
+    await checkTone();
+    // The new A file must replace the marker. B holds the header.
+    await press('rtrigger');
+    await capture('playerTab', playerView, 'progress');
+    for (const address of [padding, pageB + 960]) {
+        await request('memory.write_u32', {address, value: marker});
+    }
+    await press('cross');
+    const paused = outputs().length;
+    await capture('pausedTab');
+    assert.equal(outputs().length, paused, 'Player did not pause');
+    for (const address of [padding, pageB + 960]) {
+        assert.equal((await request('memory.read_u32', {address})).value, marker,
+                     'Pausing uploaded the same player backgrounds again');
+    }
+    await press('cross');
+    await press('ltrigger');
+    await capture('browseTab', playingList, true);
+    assert.equal((await request('memory.read_u32', {address: pageB + 960})).value, marker,
+                 'Browse modified unused page B');
+    // Cross on the same Browse row must keep the decoder open.
+    // Count output calls across a pause and check they resume in place.
+    await press('cross');
+    const browsePaused = outputs().length;
+    await capture('browsePaused', '63171ebb09bdeca1526825e2f927a530c207aa0875e944179dc6d02d17c65860', true);
+    assert.equal(outputs().length, browsePaused);
+    await press('cross');
+    assert.ok(outputs().length > browsePaused && !releases(), 'Browse restarted the song');
+    await press('rtrigger');
+    await capture('playerTab', playerView, 'progress');
+    await checkTone();
+    assert.ok(outputs().length > paused && releases() === 0, 'Audio stopped across tabs');
+    // Stop keeps the last song. Move the Browse cursor to another
+    // song without playing it and check that the player stays identical.
+    await press('square');
+    const stopped = await capture('stoppedTab', 'ba141663dbec2f5ce069cc0d7753279ab1d23ce74d8250232374332e6983172f');
+    await press('circle');
+    await press('down');
+    await press('rtrigger');
+    await capture('lastSong', stopped);
+    // No first-run bookmark exists during playback, navigation or Stop.
+    const save = process.argv[2] + '/store/session.bin';
+    assert.ok(!existsSync(save));
+    await request('input.buttons.send', {buttons: {select: true}});
+    for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
+    assert.match(log(), /sceKernelExitGame\(/);
+    assert.equal(releases(), 1);
+    assert.equal(readFileSync(save, 'utf8'), 'PS1P\0\0\0\0ms0:/MUSIC/Album/Test tone.mp3\0');
+    console.log('PASS: Both VRAM pages replaced on demand, no copies on folder open or pause');
+}
+
+/**
+ * Start with a five-minute bookmark. Compare the silent tab and the new
+ * Browse row, then verify the actual sound after Cross and save on exit.
+ * @returns {Promise<void>} Resolves after verifying the updated bookmark.
+ */
+async function checkResume() {
+    const save = process.argv[2] + '/store/session.bin';
+    const before = readFileSync(save);
+    await capture('restored', 'ed90c3528060218256133286f39ccb45e52a2e8fa0bebe210833bb9b4080cc47');
+    await press('ltrigger');
+    await capture('restoredRows', 'c9958499adea1ba6d7001e96aad566c1f2d41849c9d0675070a8f772783ac2e3');
+    assert.doesNotMatch(log(), /=sceMp3InitResource\(/);
+    assert.equal(outputs().length, 0);
+    // Cross on the restored Browse row must resume the same song.
+    await press('cross');
+    for (let i = 0; i < 80 && outputs().length < 20; ++i) await delay(50);
+    await checkTone();
+    await press('square');
+    await capture('pausedRows', '87c8aed6efc55c7cdc84099da2ce957cca3e0e78589f9a0ff8e6173db6378431', true);
+    assert.deepEqual(readFileSync(save), before);
+    await request('input.buttons.send', {buttons: {select: true}});
+    for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
+    assert.match(log(), /sceKernelExitGame\(/);
+    const after = readFileSync(save);
+    assert.equal(after.toString('ascii', 0, 4), 'PS1B');
+    assert.deepEqual(after.subarray(8), before.subarray(8));
+    const played = Math.floor(outputs().length * 1152 / 44100);
+    assert.ok(Math.abs(after.readUInt32LE(4) - 300 - played) <= 1);
+    console.log('PASS: Silent restore, current row, resumed PCM and exit-only bookmark');
+}
+
+/**
+ * Select all six rows and check the actual output block at each rate.
+ * A title alone would still pass if the reader produced silence or played
+ * a 48 kHz recording at 44.1 kHz. The album override uses real music,
+ * so only the generated test tones have a known pitch.
+ * @returns {Promise<void>} Rejects on bad samples, speed or atlas contents.
+ */
+async function checkFormats() {
+    await capture('formatRows', 'fca64e76db5598664a5324fbb2db64956020a6c137128f6c5eab05e12c395f6a');
+    let played = 0;
+    for (const codec of ['flac', 'wav', 'mp3']) {
+        for (const hz of [44100, 48000]) {
+            const start = log().length;
+            await press('cross');
+            const part = log().slice(start);
+            // SRC logs its rate in decimal. MP3 blocks have 1152 pairs,
+            // while WAV and FLAC each supply 1024 interleaved pairs.
+            const pairs = codec === 'mp3' ? 1152 : 1024;
+            const calls = [...part.matchAll(/([0-9a-f]+)=sceAudioSRCOutputBlocking\(00008000, ([0-9a-f]+)\)/gi)];
+            // This PPSSPP version rejects 48 kHz MP3 in the firmware
+            // call. Only that specific failure counts as a known limitation.
+            if (!calls.length && codec === 'mp3' && hz === 48000 &&
+                part.includes('samplerate=48000Hz, bitrate=320kbps') &&
+                part.includes('SCE_MP3_ERROR_BAD_SAMPLE_RATE=sceMp3Init')) {
+                await capture('mp348000Rejected');
+                console.log('UNSUPPORTED in this emulator: native 48 kHz MP3');
+                continue;
+            }
+            assert.ok(calls.length > 10, 'No sustained output for ' + codec + hz);
+            assert.equal(parseInt(calls.at(-1)[1], 16), pairs);
+            assert.ok(part.includes('00000000=sceAudioSRCChReserve(' + pairs + ', ' + hz + ', 2)'),
+                      'Expected a stereo reservation for ' + codec + hz);
+            const address = parseInt(calls.at(-1)[2], 16);
+            const data = await request('memory.read', {address, size: pairs * 4});
+            const pcm = Buffer.from(data.base64, 'base64');
+            const left = Array.from({length: pairs}, (_, i) => pcm.readInt16LE(i * 4));
+            const cycles = left.filter((v, i) => v > 0 && left[i - 1] <= 0).length;
+            if (!process.env.PSPLAYER_FORMATS) {
+                assert.ok(Math.abs(cycles - 440 * pairs / hz) < 1.2 && Math.max(...left) > 1000);
+            }
+            await press('square');
+            await press('rtrigger');
+            await capture(codec + hz, null, 'progress');
+            const atlas = await request('memory.read', {address: pageB + 64 * 1024, size: 4096});
+            assert.ok(Buffer.from(atlas.base64, 'base64').equals(readFileSync(theme + 'formats.rgba4444')));
+            played++;
+            console.log('Output', codec, hz, calls.length, 'blocks, peak', Math.max(...left));
+            await press('ltrigger');
+            await press('down');
+        }
+    }
+    console.log('Format probe completed with audio output for ' + played + ' of 6 combinations');
+}
+
+/**
  * Exercise independent cursor and playback positions in the --folders run.
  * A capture without an expected hash only checks frame stability. The
  * release counter and PCM checks cover the transitions between songs.
@@ -463,7 +677,7 @@ async function checkFolders() {
     await capture('stopped');
     await press('circle');
     // Stop keeps the queue for replay. The root now shows the L/R shortcut.
-    await capture('parent', 'a69bdb193279bc9d3c90c511ec217270067a5cbae695b01ae5d339c1e813d25e');
+    await capture('parent', '3f571e347311be7f2cf30d286ad4b446f16989b5d803939476d4e9b820d34d3d');
     // No parent exists here. Keep the selection available for replay.
     const stoppedRoot = displayStats();
     await press('circle');

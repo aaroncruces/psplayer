@@ -28,9 +28,38 @@ tmp/check-controls
 
 ## `src/input/controls.c`
 
-### [`controls_read`](../../src/input/controls.c#L28)
+### [`controls_hold_phase`](../../src/input/controls.c#L34)
 
-Press START alone and you get no action. Press SELECT with Cross and
+Slide HOLD down at second 20. At second 29 the picture is still dim. At 30 the display goes dark. The subtraction uses the system clock, so pausing a song has no effect on this deadline.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now) {
+    /* Only main calls here. This timestamp belongs to one lock interval. */
+    static unsigned int began;
+    /* Unlock wins even if the timer expired during this same turn. */
+    if (!locked) return HOLD_OPEN;
+    /* Stay dark until the listener releases the switch. */
+    if (previous == HOLD_DARK) return HOLD_DARK;
+    /* Saving this on every turn would restart the countdown forever. */
+    if (previous == HOLD_OPEN) began = now;
+    /* At exactly ten seconds the last dim frame has run its course. */
+    return now - began >= 10000000u ? HOLD_DARK : HOLD_DIM;
+}
+```
+
+</details>
+
+### [`controls_read`](../../src/input/controls.c#L59)
+
+HOLD blocks even SELECT. An open reading must last one second. A locked
+sample or a failed read starts the wait over. The first accepted release tells us which keys
+are already down. For example, Cross held through unlock cannot start
+a song until you release and press it again.
+
+With the switch open, press START alone and you get no action. Press SELECT with Cross and
 the reader returns Exit immediately. This prevents starting a song while
 closing the player. PSPLink receives control only after the app exits.
 
@@ -38,6 +67,9 @@ Try holding Cross across two turns. On the first turn the old Cross bit is
 zero, so Confirm opens an album. On the second turn the old bit is one, and
 the same button cannot start the first song inside. A failed read between those
 turns leaves the last good bits intact.
+
+In Browse, a shoulder pressed with Cross opens Now Playing even if the
+queue is empty. It leaves the highlighted track silent.
 
 Now try two different buttons together. Down and Cross in Files produce
 4 + 8 = 12. The [browser](../002-folder-playback.md#file_browser_screen_update)
@@ -53,17 +85,51 @@ int controls_read(InputSample *sample) {
     /* Static storage starts at zero and survives a screen change. The
      * temporary pad belongs to this call and receives one PSP reading. */
     static unsigned int previous;
+    /* A candidate release needs a start time and a separate flag because
+     * zero is also a valid time when the microsecond counter wraps. */
+    static unsigned int released_at;
+    static int releasing;
     SceCtrlData pad;
     /* Zero means no sample and a negative value means an error. Preserve
      * previous in both cases or a held button could look newly pressed. */
-    if (sceCtrlReadBufferPositive(&pad, 1) <= 0) return 0;
+    if (sceCtrlReadBufferPositive(&pad, 1) <= 0) {
+        /* A gap cannot prove a continuous release. Start timing again
+         * on the next good unlocked sample, keeping the saved buttons. */
+        releasing = 0;
+        return 0;
+    }
+
+    /* Compare the last accepted HOLD bit with the raw switch. While
+     * testing a release, retain HOLD in the reading saved below. This
+     * also keeps main's original ten-second countdown running. */
+    int was_locked = (previous & PSP_CTRL_HOLD) != 0;
+    if (was_locked && !(pad.Buttons & PSP_CTRL_HOLD)) {
+        /* Measure real time because the screen-off loop polls less often. */
+        unsigned int now = sceKernelGetSystemTimeLow();
+        /* Only the first open reading starts the one-second wait. */
+        if (!releasing) {
+            released_at = now;
+            releasing = 1;
+        }
+        /* Unsigned subtraction survives the clock wrapping through zero. */
+        if (now - released_at < 1000000u) pad.Buttons |= PSP_CTRL_HOLD;
+    } else {
+        /* A return to HOLD cancels a suspected release. During ordinary
+         * unlocked use there is no timer to run and no clock to read. */
+        releasing = 0;
+    }
 
     /* ~ flips each old bit. The & keeps a button only if it is down now
      * and was up last time. Remember releases too, even on a quiet turn. */
     unsigned int pressed = pad.Buttons & ~previous;
+    /* The system can hide a held key until unlock. Remember that first
+     * unlocked sample as well, so a pocket press cannot exit or skip. */
     previous = pad.Buttons;
     sample->hold = (pad.Buttons & PSP_CTRL_HOLD) != 0;
     sample->actions = 0;
+    /* Still report the switch, but block every app command in both tabs.
+     * Sound keys stay under system control and may be locked too. */
+    if (sample->hold || was_locked) return 1;
     /* Most turns have no new press. Main can still update the indicators. */
     if (!pressed) return 1;
 
@@ -96,9 +162,9 @@ int controls_read(InputSample *sample) {
         return 1;
     }
 
-    /* Browse can return to a song only after one was selected.
-     * With an empty queue a simultaneous Cross must still work. */
-    if ((pressed & shoulders) && app_state.queue.count) {
+    /* L and R always open Now Playing, including its empty view.
+     * Stop here so holding Cross at the same time cannot start a row. */
+    if (pressed & shoulders) {
         sample->actions = ACTION_SHOW_PLAYER;
         return 1;
     }
@@ -132,7 +198,23 @@ int controls_read(InputSample *sample) {
 
 ## `tests/check-controls.c`
 
-### [`sceCtrlReadBufferPositive`](../../tests/check-controls.c#L35)
+### [`sceKernelGetSystemTimeLow`](../../tests/check-controls.c#L33)
+
+The simulated clock gives the test exact control of the unlock threshold. Try 999,999 microseconds and then 1,000,000. Only the latter restores the picture.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+unsigned int sceKernelGetSystemTimeLow(void) {
+    /* Reading time has no side effects, just like checking a watch. */
+    return clock_us;
+}
+```
+
+</details>
+
+### [`sceCtrlReadBufferPositive`](../../tests/check-controls.c#L49)
 
 The desktop test supplies this function under the name of the PSP's
 controller call. Setting the result to zero or to a negative value lets us
@@ -155,7 +237,7 @@ int sceCtrlReadBufferPositive(SceCtrlData *pad, int count) {
 
 </details>
 
-### [`expect_input`](../../tests/check-controls.c#L55)
+### [`expect_input`](../../tests/check-controls.c#L69)
 
 Think of each call as one moment in a recording of the buttons. A zero
 in the first argument releases every button. A zero in the second means
@@ -179,7 +261,7 @@ static void expect_input(unsigned int down, unsigned int actions, int hold) {
 
 </details>
 
-### [`main`](../../tests/check-controls.c#L74)
+### [`main`](../../tests/check-controls.c#L88)
 
 Read two neighboring calls together. The test switches to Files while
 Cross is still down, then later switches to Now Playing while the shoulder
@@ -199,9 +281,9 @@ int main(void) {
     expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
     expect_input(0, 0, 0);
 
-    /* With no song the shoulder has no destination. Cross still opens
-     * an album. Keeping it down must not start the first song inside. */
-    expect_input(PSP_CTRL_LTRIGGER | PSP_CTRL_CROSS, ACTION_CONFIRM, 0);
+    /* Even before choosing a song, the shoulder opens Now Playing.
+     * Cross pressed with it must never start the highlighted song. */
+    expect_input(PSP_CTRL_LTRIGGER | PSP_CTRL_CROSS, ACTION_SHOW_PLAYER, 0);
     expect_input(PSP_CTRL_CROSS, 0, 0);
 
     /* Neither kind of failed read can release Cross. Use a recognizable
@@ -225,15 +307,51 @@ int main(void) {
     expect_input(PSP_CTRL_UP | PSP_CTRL_CIRCLE, ACTION_UP | ACTION_BACK, 0);
     expect_input(PSP_CTRL_LEFT | PSP_CTRL_RIGHT, ACTION_PREVIOUS, 0);
 
-    /* Once a song exists the shoulder takes priority over Confirm.
+    /* Repeat with a song selected. The shoulder still wins.
      * Keeping it down through the transition must not bounce back. */
     app_state.queue.count = 1;
     expect_input(PSP_CTRL_RTRIGGER | PSP_CTRL_CROSS, ACTION_SHOW_PLAYER, 0);
     app_state.active_screen = AUDIO_PLAYER;
     expect_input(PSP_CTRL_RTRIGGER, 0, 0);
+    /* Pocket presses must stay harmless on both sides of unlock. Even a
+     * failed read cannot make SELECT look like a fresh request to exit. */
+    expect_input(PSP_CTRL_HOLD | PSP_CTRL_CROSS | PSP_CTRL_SELECT, 0, 1);
+    result = -1;
+    assert(!controls_read(&untouched));
+    result = 1;
+    expect_input(PSP_CTRL_HOLD | PSP_CTRL_RIGHT, 0, 1);
+    /* A momentary open contact cannot skip a track. Touching HOLD
+     * again cancels the partial release even if SELECT comes next. */
+    expect_input(PSP_CTRL_RIGHT, 0, 1);
+    clock_us = 80000;
     expect_input(PSP_CTRL_HOLD, 0, 1);
-    expect_input(PSP_CTRL_HOLD, 0, 1);
+    clock_us = 300000;
+    expect_input(PSP_CTRL_SELECT, 0, 1);
+    result = 0;
+    assert(!controls_read(&untouched));
+    result = 1;
+    /* Check both sides of a release that straddles the clock wrap. */
+    clock_us = 0u - 100000u;
+    expect_input(PSP_CTRL_SELECT, 0, 1);
+    clock_us = 150000; /* The old 250 ms delay must still be locked. */
+    expect_input(PSP_CTRL_SELECT, 0, 1);
+    clock_us = 899999;
+    expect_input(PSP_CTRL_SELECT, 0, 1);
+    clock_us++;
+    expect_input(PSP_CTRL_SELECT, 0, 0);
+    expect_input(PSP_CTRL_SELECT, 0, 0);
     expect_input(0, 0, 0);
+
+    /* Start one second before the 32-bit counter wraps. Release early,
+     * then check the last dim tick and first dark tick of a new lock. */
+    unsigned int start = 0u - 1000000u;
+    assert(controls_hold_phase(HOLD_OPEN, 1, 0) == HOLD_DIM);
+    assert(controls_hold_phase(HOLD_DIM, 0, 9000000) == HOLD_OPEN);
+    assert(controls_hold_phase(HOLD_OPEN, 1, start) == HOLD_DIM);
+    assert(controls_hold_phase(HOLD_DIM, 1, 8999999) == HOLD_DIM);
+    assert(controls_hold_phase(HOLD_DIM, 1, 9000000) == HOLD_DARK);
+    assert(controls_hold_phase(HOLD_DARK, 1, start) == HOLD_DARK);
+    assert(controls_hold_phase(HOLD_DARK, 0, start) == HOLD_OPEN);
 
     /* Now Playing picks only one request. Check each priority as well as
      * the buttons that do nothing here. SELECT wins on every screen. */

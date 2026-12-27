@@ -2,7 +2,8 @@
  * @file mp3_player.h
  * @brief Tell the player which song to play and find out what happened.
  *
- * These calls are for the main thread, the part of the player that reads
+ * The mp3_ names date back to the first decoder. The same calls now
+ * control WAV and FLAC. These calls are for the main thread, the part of the player that reads
  * buttons and draws the screens. The sound runs separately so the buttons
  * stay responsive. Calling mp3_play() starts a request. The file may still
  * be opening when that call returns.
@@ -35,10 +36,11 @@ typedef enum playback_state {
  * Check mp3_state() on later turns for Playing or Error. A missing or
  * overlong name also cancels the old request.
  *
+ * @param second Whole seconds to resume, zero for an ordinary start.
  * @param path Full PSP path or filename relative to the directory where main
  *        is running.
  */
-void mp3_play(const char *path);
+void mp3_play(const char *path, unsigned int second);
 
 /**
  * @brief Pause a playing song or continue a paused song at the same place.
@@ -92,11 +94,11 @@ PlaybackState mp3_state(void);
 /**
  * @brief Get the number of complete seconds to show on the clock.
  *
- * The clock counts sound already sent to the PSP. It can be slightly ahead
+ * The clock adds sound sent to the PSP to the starting second. It can be slightly ahead
  * of what you hear. Pausing keeps the number still, and starting another
- * song resets the displayed time.
+ * song uses its requested starting second during Loading.
  *
- * @return Whole seconds of stereo frames submitted at the decoded sample rate.
+ * @return Whole seconds including the requested starting position.
  *         This can lead the sound at the speakers by the output queue delay.
  */
 unsigned int mp3_seconds(void);

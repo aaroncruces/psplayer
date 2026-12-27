@@ -83,6 +83,28 @@ void folder_queue_prepare_demo(const TrackInfo *info) {
 }
 
 /**
+ * @brief Copy the exact filename of the song in Now Playing.
+ *
+ * With two folder rows before the songs, song 2 lives at row 3.
+ * Use the list that started playback even if Browse now shows Jazz.
+ * Both the audio request and the exit bookmark use this calculation.
+ *
+ * @param[out] path Caller storage for MP3_PATH_SIZE bytes, empty without a song.
+ */
+void folder_queue_path(char *path) {
+    /* An empty string lets the caller skip saving a first launch. */
+    if (!order || !app_state.queue.position) {
+        path[0] = 0;
+        return;
+    }
+    /* Each name already has room for a terminating zero. Joining two
+     * names replaces the first zero with the slash. The size assertion
+     * above guarantees room for the second zero at the end. */
+    int index = order->directories + app_state.queue.position - 1;
+    snprintf(path, MP3_PATH_SIZE, "%s/%s", order->path, order->entries[index].name);
+}
+
+/**
  * @brief Look up the chosen filename and ask the audio thread to play it.
  *
  * Suppose rows 0 and 1 are folders. Song 1 is row 2 and song 3 is row 4. We
@@ -112,16 +134,12 @@ static void play_track(enum track_change change) {
      *
      * On replay we only take the left path. Browsing another folder
      * can change the highlighted row without changing this list. */
-    /* Convert the song number to a row only here, when we need a
-     * filename. The arrow reads the directories field in the list that
-     * order points to. */
-    int index = order->directories + app_state.queue.position - 1;
+    /* Both requests copy this temporary name before the call ends. */
     char path[MP3_PATH_SIZE];
-    /* The two %s parts insert the folder and filename on either side of a
-     * slash. path disappears when this function returns, so both requests
-     * must save their own copies. */
-    snprintf(path, sizeof(path), "%s/%s", order->path, order->entries[index].name);
-    mp3_play(path);
+    folder_queue_path(path);
+    /* Keep the requested time until main sees sound actually start.
+     * If opening fails, the next Cross must retry the same position. */
+    mp3_play(path, app_state.resume_seconds);
 
     /* Replay needs no second read. An outstanding reply for this same
      * selection can still arrive after Stop and Cross. */
@@ -139,7 +157,7 @@ static void play_track(enum track_change change) {
 }
 
 /**
- * @brief Start the selected song again from the beginning.
+ * @brief Play the selected song, keeping a restored time through retries.
  *
  * Stop leaves the position unchanged, so Cross can use the same name again.
  * Pass REPLAY_TRACK to keep the current title and cover. Position
@@ -149,6 +167,31 @@ void folder_queue_play(void) {
     /* Position zero means no selection. Avoid indexing before row zero. */
     if (app_state.queue.position == 0) return;
     play_track(REPLAY_TRACK);
+}
+
+/**
+ * @brief Recognize the same file after the listener leaves and reopens an album.
+ *
+ * Two versions of Kaizin can have the same row number and filename.
+ * Check the folder first, then compare the complete names including the
+ * extension. A fresh scan can place a song at a different row in memory.
+ *
+ * @param folder Borrowed completed listing, or NULL while waiting.
+ * @param selected Zero-based highlighted row, including any directories.
+ * @return 1 for the song in the queue, 0 for a different or missing row.
+ */
+int folder_queue_matches(const MusicFolder *folder, int selected) {
+    /* The queue uses one-based song numbers. Zero means no selection,
+     * so subtracting one would address memory before the first song. */
+    if (!order || !app_state.queue.position || !folder) return 0;
+    /* Skip folders and out-of-range rows before reading a filename. */
+    if (selected < folder->directories || selected >= folder->count) return 0;
+    /* Two directories before song 1 put it at index 2 + 1 - 1 = 2.
+     * A zero from strcmp means all the bytes match. Neither listing
+     * changes ownership and the audio worker keeps its current block. */
+    int current = order->directories + app_state.queue.position - 1;
+    return !strcmp(order->path, folder->path) &&
+           !strcmp(order->entries[current].name, folder->entries[selected].name);
 }
 
 /**
@@ -163,7 +206,7 @@ void folder_queue_play(void) {
  * @param selected Zero-based row in the full listing.
  * @return 1 on acceptance, 0 without disturbing the previous selection.
  */
-int folder_queue_start(const MusicFolder *folder, int selected) {
+int folder_queue_select(const MusicFolder *folder, int selected) {
     /* Only our two lists live as long as the player. A temporary list
      * created inside another function could disappear on return. Refuse
      * to save any other address. */
@@ -173,12 +216,11 @@ int folder_queue_start(const MusicFolder *folder, int selected) {
     if (folder->directories < 0 || folder->count > FOLDER_CAPACITY ||
         selected < folder->directories || selected >= folder->count) return 0;
 
-    /* Reopening Piano can put the same folder in the other list. Compare
-     * paths before replacing order. The first selection has no previous
-     * list, so && skips the comparison and we start a new folder. */
-    enum track_change change = order && strcmp(order->path, folder->path) == 0
-        ? SAME_FOLDER : NEW_FOLDER;
-
+    /* Pressing Cross on the restored Browse row should resume, too.
+     * A different song or folder must never inherit that time. */
+    if (app_state.resume_seconds && !folder_queue_matches(folder, selected)) {
+        app_state.resume_seconds = 0;
+    }
     /* Save the list by address. The expression (QueueSelection){...}
      * builds both display numbers together. Removing the folder rows
      * gives the number of songs. Add one to the position because the
@@ -188,6 +230,32 @@ int folder_queue_start(const MusicFolder *folder, int selected) {
         .position = selected - folder->directories + 1,
         .count = folder->count - folder->directories
     };
+    /* The caller chooses whether to play now or restore silently. */
+    return 1;
+}
+
+/**
+ * @brief Play the row the listener confirmed in Browse.
+ *
+ * A restored selection uses the same row calculation but stays quiet.
+ * Only a deliberate press takes this path and starts the audio worker.
+ *
+ * @param folder Completed listing from Browse.
+ * @param selected Row counting from zero, including directories.
+ * @return 1 for a queued song, 0 if the old song should continue.
+ */
+int folder_queue_start(const MusicFolder *folder, int selected) {
+    /* Keep the old address across selection so we can compare the two
+     * album names after the new address passes the ownership checks. */
+    const MusicFolder *previous = order;
+    /* A directory or an invalid list must never interrupt playback. */
+    if (!folder_queue_select(folder, selected)) return 0;
+    /* Reopening Piano can put the same folder in the other list. Compare
+     * paths after choosing the new order. The first selection has no previous
+     * list, so && skips the comparison and we start a new folder. */
+    enum track_change change = previous && strcmp(previous->path, folder->path) == 0
+        ? SAME_FOLDER : NEW_FOLDER;
+
     play_track(change);
     /* The request was queued. Sound starts asynchronously, so this value
      * only confirms the selection. */
@@ -220,6 +288,8 @@ int folder_queue_skip(int direction) {
     /* A valid neighbor always shares this folder. Start the new song
      * without moving the browser cursor or clearing the display labels. */
     app_state.queue.position = next;
+    /* A skip during Loading or after an error abandons the old time. */
+    app_state.resume_seconds = 0;
     play_track(SAME_FOLDER);
     /* Main can redraw the new position now, even if its tags are still
      * loading. */

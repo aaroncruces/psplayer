@@ -43,9 +43,12 @@ static PlaybackState playback = PLAYBACK_IDLE;
  * inspect them afterwards. Counting starts also tells us whether pressing
  * Replay actually did anything.
  *
+ * @param second Whole seconds to resume, zero for an ordinary start.
  * @param path Borrowed queue path valid only for this request.
  */
-void mp3_play(const char *path) {
+void mp3_play(const char *path, unsigned int second) {
+    /* Only a restored selection may request a nonzero start time. */
+    assert(second == app_state.resume_seconds);
     /* Catch truncation or overflow at the caller's maximum supported size. */
     assert(strlen(path) < sizeof(requested));
     strcpy(requested, path);
@@ -173,7 +176,11 @@ int main(void) {
     assert(!folder_queue_start(other, 0) && !folder_queue_skip(-1));
     playback = PLAYBACK_IDLE;
     assert(!folder_queue_skip(1));
+    /* A request alone cannot prove the decoder started. Simulate the
+     * 00:25 bookmark and leave it available until the next actual skip. */
+    app_state.resume_seconds = 25;
     folder_queue_play();
+    assert(app_state.resume_seconds == 25);
     assert(!strcmp(requested, "ms0:/MUSIC/album/first.mp3"));
     assert(starts == 3 && loads == 1);
     /* Replay keeps the cover. At the end, the queue and audio should
@@ -182,6 +189,7 @@ int main(void) {
     assert(app_state.track.cover == &artwork);
     playback = PLAYBACK_FINISHED;
     assert(folder_queue_skip(1));
+    assert(app_state.resume_seconds == 0);
     assert(app_state.active_screen == FILE_BROWSER && app_state.queue.position == 2);
     assert(!strcmp(requested, "ms0:/MUSIC/album/last.mp3") && loads == 2);
     assert(!strcmp(app_state.track.title, "Opening"));
@@ -195,6 +203,13 @@ int main(void) {
     assert(folder_queue_skip(-1) && app_state.track.cover == &artwork);
     assert(!strcmp(app_state.track.artist, "Singer") && loads == 3);
     *other = *album;
+    /* Song 1 follows two folders. Selecting its copy in another album
+     * must start that file even if both names and row numbers match. */
+    assert(folder_queue_matches(other, 2) && !folder_queue_matches(other, 3));
+    assert(!folder_queue_matches(other, 1) && !folder_queue_matches(NULL, 2));
+    strcpy(other->path, "ms0:/MUSIC/second");
+    assert(!folder_queue_matches(other, 2));
+    strcpy(other->path, album->path);
     assert(folder_queue_start(other, 3) && app_state.track.cover == &artwork);
     assert(!strcmp(app_state.track.title, "Opening") && loads == 4);
     /* Reject a skip request for metadata. The sound request still goes

@@ -17,6 +17,8 @@
  * @verbatim
  *   Page          Where     Width × height   Stride   One row step
  *   Classic key   VRAM         32 × 256       512      1,024 bytes
+ *   Background A  VRAM        512 × 256        512      1,024 bytes
+ *   Background B  VRAM        512 × 64         512      1,024 bytes
  *   Cover         RAM         256 × 256       256        512 bytes
  *   Font          RAM         128 × 128       128        256 bytes
  * @endverbatim

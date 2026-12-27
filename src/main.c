@@ -17,10 +17,14 @@
  * To follow a button, read update_current_screen(). To see when a change
  * becomes visible, follow redraw from the top of main() to
  * framebuffer_swap_buffers() near the bottom.
+ * With HOLD on, the main loop still checks for the next song. Only
+ * drawing goes quiet after the last black frame. Unlock draws the
+ * current title and clock even if several songs passed in the dark.
  */
 #include <pspkernel.h>
 #include <pspctrl.h>
 #include <pspdisplay.h>
+#include <psppower.h>
 #include "audio/folder_queue.h"
 #include "files/file_worker.h"
 #include "input/controls.h"
@@ -32,6 +36,7 @@
 #include "screens/now_playing.h"
 #include "state/app_state.h"
 #include "state/settings.h"
+#include "state/session.h"
 
 /* The PSP development kit turns this line into a label inside the
  * executable. PSPLink uses "psplayer" to find our running program. The
@@ -59,6 +64,18 @@ static int update_current_screen(int *redraw, int preparing) {
 	/* On failure neither field is ready. Try again on the next turn. */
 	if (!controls_read(&input)) return 1;
 
+	/* The switch belongs to both tabs. Skip the clock read during normal
+	 * use. The first unlocked reading also comes here to cancel the timer. */
+	if (input.hold || app_state.hold != HOLD_OPEN) {
+		HoldPhase next = controls_hold_phase(app_state.hold, input.hold,
+		                                    sceKernelGetSystemTimeLow());
+		/* Even a paused tab needs one fresh picture on lock or unlock. */
+		if (next != app_state.hold) *redraw = 1;
+		app_state.hold = next;
+		/* Nothing is visible. Leave device labels until we wake up. */
+		if (next == HOLD_DARK) return 1;
+	}
+
 	/* A single number can contain several actions, one per bit. */
 	unsigned int actions = input.actions;
 	/* Allow exit even before the first screen is ready. */
@@ -82,8 +99,8 @@ static int update_current_screen(int *redraw, int preparing) {
 	/* Browse has no device indicators. With no action there is
 	 * nothing left to check here. Main still checks for playback changes. */
 	if (!actions) return 1;
-	/* A shoulder request reaches us only when a song is selected. End
-	 * this turn before the newly opened player can interpret the request. */
+	/* Either shoulder opens the player, even with no song. Finish
+	 * this turn here so the same press cannot immediately go back. */
 	if (actions & ACTION_SHOW_PLAYER) {
 		app_state.active_screen = AUDIO_PLAYER;
 		*redraw = 1;
@@ -95,8 +112,11 @@ static int update_current_screen(int *redraw, int preparing) {
 	if (actions & ACTION_PLAY_PAUSE) mp3_toggle_pause();
 	/* The input reader gives us at most one of Stop, Previous and Next.
 	 * Main will see Stop in the playback state it reads later this turn. */
-	if (actions & ACTION_STOP) mp3_stop();
-	else if (actions & (ACTION_PREVIOUS | ACTION_NEXT)) {
+	if (actions & ACTION_STOP) {
+		/* A deliberate Stop also clears a pending restart position. */
+		app_state.resume_seconds = 0;
+		mp3_stop();
+	} else if (actions & (ACTION_PREVIOUS | ACTION_NEXT)) {
 		/* The queue uses -1 for the song before this one and +1 for the
 		 * song after it. */
 		int direction = (actions & ACTION_PREVIOUS) ? -1 : 1;
@@ -115,7 +135,7 @@ static int update_current_screen(int *redraw, int preparing) {
  * @brief Draw the screen that main chose for this frame.
  *
  * Browse already has a list or a notice when main calls us. Now Playing
- * uses the selected track instead. Draw just one of them into the hidden
+ * uses the last selection or its empty view. Draw just one of them into the hidden
  * buffer so the next swap reveals a complete screen.
  */
 static void render_current_screen(void) {
@@ -161,10 +181,13 @@ int main(void) {
 	 *
 	 *    Main RAM                         VRAM
 	 *    32 KiB font                      A and B, 272 KiB each
-	 *    32 KiB command list              including both icon sheets
-	 *    32 KiB icon copy ── upload ────→ 16 KiB keys + 16 KiB symbols
-	 *          ↓
-	 *    free the temporary copy before opening the demo or Browse
+	 *    32 KiB command list              including two margin sheets
+	 *    16 KiB buttons ──── upload ────→ margin A, then free RAM copy
+	 *    16 KiB symbols ──── upload ────→ margin B, then free RAM copy
+	 *     4 KiB formats ──── upload ────→ after page B, then free RAM copy
+	 *    Browse 152 KiB ──── when shown → shared page A, 256 KiB
+	 *    Player 317 KiB ──── when shown → same A and page B, 64 KiB
+	 *    Keep both sources and 40 bytes of colors until shutdown.
 	 *
 	 * Missing icons leave short key labels. The player still opens. */
 	framebuffer_init();
@@ -190,47 +213,93 @@ int main(void) {
 	 * not requested exit. The ! turns an exit request into a false
 	 * condition. */
 	while (is_running && !psp_exit_requested()) {
-		/* During startup use the first file reply to choose Browse or Now
-		 * Playing. file_worker_poll() checks once and returns immediately, so a
-		 * slow file cannot stop us reading SELECT. */
+		/* Only one startup request is outstanding at a time.
+		 *
+		 *    demo probe ── found ─────────────────→ demo Ready
+		 *         ↓ missing
+		 *    saved album scan → saved song details → restored tab
+		 *         ↓ missing or stale
+		 *    ordinary Browse at the music root
+		 *
+		 * Keep polling once per turn so SELECT works during a slow scan. */
 		if (preparing) {
-			const FileResult *demo = file_worker_poll();
-			/* NULL means that the worker has no answer yet. Leave
-			 * preparing set so the next frame tries again. */
-			if (demo) {
-				/* A demo starts paused on Ready. Copy its details now,
-				 * before the next worker reply reuses this storage. */
-				if (demo->opened) {
-					folder_queue_prepare_demo(&demo->track);
+			const FileResult *reply = file_worker_poll();
+			/* No answer yet. Keep waiting without submitting the same work twice. */
+			if (reply) {
+				/* Only a successful scan or selection queues another job. */
+				preparing = 0;
+				/* The folder reply belongs to the saved album. A match
+				 * queues its metadata without asking the decoder to play. */
+				if (reply->folder) {
+					preparing = session_restore(reply->folder);
+				} else if (app_state.queue.count) {
+					/* A pinned queue identifies the reply to that metadata
+					 * request. Even an unreadable tag supplies filename defaults. */
+					app_state.track = reply->track;
+					/* A shorter file may have replaced the original song.
+					 * Never show 05:00 beside a known length of 01:34.
+					 * Zero means unknown, so the decoder checks on Play. */
+					if (app_state.track.duration &&
+					    app_state.resume_seconds >= app_state.track.duration) {
+						app_state.resume_seconds = 0;
+					}
+				} else if (reply->opened) {
+					/* The standalone demo keeps its own silent launch path. */
+					folder_queue_prepare_demo(&reply->track);
 					app_state.active_screen = AUDIO_PLAYER;
 				} else {
-					/* Normal launch. Ask for the music root immediately.
-					 * The drawing check below waits for rows or an error
-					 * so no intermediate screen or extra press is needed. */
-					file_browser_open();
+					/* Only a missing demo leads us to the exit bookmark. */
+					preparing = session_scan();
 				}
-				preparing = 0;
+				/* No further job and no selection means a new or stale
+				 * installation. Start the ordinary root scan exactly once. */
+				if (!preparing && !app_state.queue.count) file_browser_open();
 			}
 		}
 		/* The & here means "address of". The button handler can set our redraw
 		 * variable directly. Its separate return value tells us whether SELECT
 		 * was pressed. */
+		/* Keep the old phase for this turn so the screen goes black once,
+		 * even if the next hour of music changes the clock 3,600 times. */
+		HoldPhase previous = app_state.hold;
 		is_running = update_current_screen(&redraw, preparing);
 		/* SELECT also works while we check for the demo. Break goes to
 		 * the cleanup calls after the loop, skipping the rest of this turn. */
 		if (!is_running) break;
+		/* Send one black picture, then leave the panel under system control.
+		 * The visible clear covers [0,480) × [0,272), leaving both
+		 * hidden icon sheets untouched for the first frame on unlock. */
+		if (app_state.hold == HOLD_DARK && previous != HOLD_DARK) {
+			framebuffer_begin_frame();
+			framebuffer_clear(0xff000000);
+			framebuffer_swap_buffers();
+		}
 		/* While the first file is still being checked, wait for the next
 		 * display refresh. continue goes straight back to the while condition.
 		 * We can check SELECT again without trying to draw a screen too early. */
 		if (preparing) {
-			/* Keep SELECT responsive while waiting for startup file I/O. */
-			sceDisplayWaitVblankStart();
+			/* While dark we need only a short sleep between input reads.
+			 * A pending library scan must not depend on an active LCD. */
+			if (app_state.hold == HOLD_DARK) sceKernelDelayThread(33000);
+			/* Otherwise follow the normal display rate during startup. */
+			else sceDisplayWaitVblankStart();
 			continue;
 		}
 		/* Apply audio events after input. An explicit Stop or Skip wins
 		 * over completion of the old song in the same frame. */
+		/* Remember that this was a new request even if the decoder
+		 * started so quickly that Loading never appeared on screen. */
+		int opening = mp3_state() == PLAYBACK_LOADING;
 		mp3_update();
 		PlaybackState status = mp3_state();
+		/* Remember only a confirmed start. A failed or cancelled open
+		 * must not replace the last song we actually heard. */
+		if (opening && (status == PLAYBACK_PLAYING || status == PLAYBACK_FINISHED)) {
+			/* A successful start hands timing to the audio worker.
+			 * Until this point a failed attempt can still be retried. */
+			app_state.resume_seconds = 0;
+			session_remember();
+		}
 		/* First check whether the song finished by itself. Only then does &&
 		 * call folder_queue_skip(1). If another song exists, read its new state
 		 * immediately so its title never appears beside Finished. */
@@ -246,7 +315,7 @@ int main(void) {
 		 * first, so it only looks inside a real reply. A folder address means
 		 * the worker has finished listing a directory. */
 		if (files && files->folder) {
-			file_browser_accept(files->folder);
+			file_browser_accept(files->folder, 0);
 			/* Remember the listing while away from Files, but redraw it
 			 * only when its rows are visible. */
 			if (app_state.active_screen == FILE_BROWSER) redraw = 1;
@@ -275,21 +344,33 @@ int main(void) {
 		 * also shows progress when paused or finished. */
 		if (app_state.active_screen == AUDIO_PLAYER ||
 		    (status != PLAYBACK_IDLE && status != PLAYBACK_ERROR)) {
-			elapsed = mp3_seconds();
+			/* Before the first Play the saved clock belongs to the
+			 * selection. Once sound starts the audio worker owns it. */
+			elapsed = (status == PLAYBACK_IDLE || status == PLAYBACK_ERROR)
+				? app_state.resume_seconds : mp3_seconds();
 		}
 		/* Use one reading for the whole screen. If the sound thread counts
 		 * another second while we draw, we will notice on the next trip. This
 		 * keeps the clock and the progress bar in agreement. */
 		if (status != app_state.playback || elapsed != app_state.elapsed) {
+			/* One tick per playing second keeps an unattended album going.
+			 * Reset only automatic suspend. A display tick could wake the
+			 * backlight. Paused and stopped songs allow ordinary sleep. */
+			if (app_state.hold != HOLD_OPEN && status == PLAYBACK_PLAYING) {
+				scePowerTick(PSP_POWER_TICK_SUSPEND);
+			}
 			app_state.playback = status;
 			app_state.elapsed = elapsed;
 			redraw = 1;
 		}
-		/* Two things must be true before drawing. Something changed, and the
-		 * current screen has enough information to draw safely. Files has to
-		 * wait for complete rows or an error message. Leave redraw set while it
-		 * waits. */
-		if (redraw && (app_state.active_screen != FILE_BROWSER || file_browser_ready())) {
+		/* Draw changes only while visible and once the current screen has
+		 * complete rows or an error. Keep redraw set while waiting. */
+		if (app_state.hold == HOLD_DARK) {
+			/* Keep processing song changes above, but sleep between switch
+			 * checks. About 30 checks a second keeps unlock responsive.
+			 * Leave redraw pending so the next visible frame is current. */
+			sceKernelDelayThread(33000);
+		} else if (redraw && (app_state.active_screen != FILE_BROWSER || file_browser_ready())) {
 			/* Follow a press of Pause through these three calls.
 			 *
 			 *   begin     CPU starts a list in RAM
@@ -302,6 +383,12 @@ int main(void) {
 			 * there directly. Clear redraw so a quiet turn can sleep. */
 			framebuffer_begin_frame();
 			render_current_screen();
+			/* Blend black over just the visible area. A top byte of 0x70
+			 * covers 112/255 of each color. The firmware retains control
+			 * of the physical backlight and the listener’s brightness setting. */
+			if (app_state.hold == HOLD_DIM) {
+				framebuffer_fill_rect(0, 0, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT, 0x70000000);
+			}
 			framebuffer_swap_buffers();
 			redraw = 0;
 		} else {
@@ -317,6 +404,9 @@ int main(void) {
 	 * memory before exiting. */
 	mp3_shutdown();
 	file_worker_shutdown();
+	/* The last displayed clock and tab survive worker cleanup. This is
+	 * the only save in a run, including an exit requested by the PSP. */
+	session_save();
 	/* Finish the last drawing commands before returning to the system. */
 	framebuffer_shutdown();
 	sceKernelExitGame();

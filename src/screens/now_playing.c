@@ -13,11 +13,18 @@
  * received. The song can keep playing while this screen is hidden.
  * The Classic icons are already in video memory. Each physical key
  * identifies a control, while the blue symbols show playback actions.
+ * Both tabs start with the same navigation bar. Before a song is chosen,
+ * draw only the empty message below it. Stop preserves the selected track.
+ * The header, body, footer and controls share two pages with Browse.
+ * The first header draw requests both player pages from RAM. The
+ * clock can then change without reopening files or decoding an image.
  */
 #include "now_playing.h"
+#include "tab_bar.h"
 #include "audio/folder_queue.h"
 #include "audio/mp3_player.h"
 #include "audio/track_info.h"
+#include "song_badges.h"
 #include "lib/graphics/framebuffer.h"
 #include "lib/psp_status.h"
 #include "screens/file_browser_screen.h"
@@ -26,12 +33,13 @@
 #include <stdio.h>
 #include <string.h>
 
-/* These are packed 0xAABBGGRR pixels. Ink and gray separate primary and
- * secondary labels. Blue highlights actions against white. */
-#define INK 0xff392817
-#define GRAY 0xff776757
-#define BLUE 0xffce6511
-#define WHITE 0xffffffff
+/* The title and secondary labels have separate colors. The accent
+ * also fills the live meters. Only the center caption uses the button
+ * color. The physical Cross image always keeps its own artwork. */
+#define INK theme_colors[COLOR_PLAYER_INK]
+#define GRAY theme_colors[COLOR_PLAYER_MUTED]
+#define ACCENT theme_colors[COLOR_PLAYER_ACCENT]
+#define BUTTON_TEXT theme_colors[COLOR_PLAYER_BUTTON]
 
 /* Keep the last device readings between calls. They are only for this
  * screen. The music can play independently of when we last drew the
@@ -44,8 +52,8 @@ static PspStatus device = {-1, 0, PSP_VOLUME_UNKNOWN};
  *
  * These values can change without any of the navigation buttons going down.
  * We check right away, then skip five calls and check on the sixth. At about
- * 60 calls per second that gives about ten checks per second. If all
- * readings are the same we keep the old picture.
+ * 60 calls per second that gives about ten checks per second. A switch
+ * change triggers an immediate check, including the first turn after wake.
  *
  * @param hold 1 while HOLD is on, 0 after release, even on a quiet turn.
  * @return 1 for a changed sample, 0 if unchanged or between samples.
@@ -54,10 +62,10 @@ int now_playing_poll(int hold) {
     /* A static variable remembers its value between calls. C starts skip
      * at zero so we read the PSP immediately the first time. */
     static int skip;
-    /* While skip is positive, subtract one and leave the screen alone.
-     * After five such visits it reaches zero and the next call reads the
-     * hardware again. */
-    if (skip > 0) {
+    /* After five quiet turns the counter reaches zero and we check again.
+     * A moving switch skips that wait so the first unlocked picture
+     * cannot still say HOLD. */
+    if (skip > 0 && device.hold == hold) {
         --skip;
         return 0;
     }
@@ -103,9 +111,15 @@ int now_playing_update(InputAction action) {
         app_state.active_screen = FILE_BROWSER;
         /* The browser replaces the whole screen, even with no rows. */
         return 1;
+    } else if (!app_state.queue.count) {
+        /* No path exists for Play or Skip. Back has already been handled
+         * so an empty player cannot trap the listener or start a worker. */
+        return 0;
     } else if (action == ACTION_STOP) {
         /* Square stops the current attempt but leaves the folder selection
          * available for replay. */
+        /* A stopped song always replays from the beginning. */
+        app_state.resume_seconds = 0;
         mp3_stop();
     } else if (action == ACTION_PLAY_PAUSE) {
         /* Cross has different meanings depending on whether a worker already
@@ -146,8 +160,9 @@ int now_playing_update(InputAction action) {
  *
  * @param track The current song. The picture must stay available while the
  *        chip draws it.
+ * @param themed True when the body PNG already supplied the frame and shadow.
  */
-static void draw_cover(const TrackInfo *track) {
+static void draw_cover(const TrackInfo *track, int themed) {
     /* The three layers share a corner area. Draw the largest first.
      * Each end below is just outside the rectangle.
      *
@@ -158,10 +173,13 @@ static void draw_cover(const TrackInfo *track) {
      *
      * At x = 187 you see the right border. At x = 188 and 189 the
      * shadow is still visible. The placeholder fits the picture area. */
-    /* Paint the larger shadow first, then a narrower border behind the
-     * square image. All dimensions here are screen pixels. */
-    framebuffer_fill_rect(COVER_X - 1, COVER_Y, COVER_SIZE + 4, COVER_SIZE + 4, 0xffd7d2cc);
-    framebuffer_fill_rect(COVER_X - 1, COVER_Y - 1, COVER_SIZE + 2, COVER_SIZE + 2, 0xff908377);
+    /* The body PNG already includes this complete stack. Recreate it
+     * only for a missing page, keeping the picture at exactly (19, 47). */
+    if (!themed) {
+        framebuffer_fill_rect(COVER_X - 1, COVER_Y, COVER_SIZE + 4, COVER_SIZE + 4, 0xffd7d2cc);
+        framebuffer_fill_rect(COVER_X - 1, COVER_Y - 1, COVER_SIZE + 2, COVER_SIZE + 2, 0xff908377);
+        framebuffer_fill_rect(COVER_X, COVER_Y, COVER_SIZE, COVER_SIZE, 0xffe8e4df);
+    }
     /* Sample only the visible square, skipping the rest of each row.
      * A missing pointer selects a text placeholder. */
     if (track->cover) {
@@ -169,7 +187,6 @@ static void draw_cover(const TrackInfo *track) {
     } else {
         /* Pending, missing and unusable artwork all use this same fallback. No
          * file lookup runs during rendering. */
-        framebuffer_fill_rect(COVER_X, COVER_Y, COVER_SIZE, COVER_SIZE, 0xffe8e4df);
         framebuffer_text(77, 127, "PSPlayer", GRAY);
     }
 }
@@ -183,7 +200,7 @@ static void draw_cover(const TrackInfo *track) {
  * That is why you can see a moving clock beside an empty bar.
  *
  * @param duration Whole seconds from TLEN, or zero for unknown duration.
- * @param elapsed Whole seconds submitted to the PSP audio API.
+ * @param elapsed Whole seconds from the saved position or live playback clock.
  */
 static void draw_progress(unsigned int duration, unsigned int elapsed) {
     /* Format one time at a time into a local string. Division gives minutes
@@ -214,10 +231,14 @@ static void draw_progress(unsigned int duration, unsigned int elapsed) {
      *
      * For an unknown duration, both blue fills have zero width.
      * The renderer skips them and leaves the whole bar gray. */
-    framebuffer_fill_rect(65, 230, 350, 10, 0xffb9aea6);
-    framebuffer_fill_rect(66, 231, 348, 8, 0xffe7e4e1);
-    framebuffer_fill_rect(66, 231, width, 8, BLUE);
-    framebuffer_fill_rect(66, 231, width, 3, 0xffec933b);
+    /* Restore the gray track and its one-pixel border if the PNG
+     * is absent. The moving fill has the same origin in either case. */
+    if (!framebuffer_background(BACKGROUND_PROGRESS_TRACK, 65, 230)) {
+        framebuffer_fill_rect(65, 230, 350, 10, 0xffb9aea6);
+        framebuffer_fill_rect(66, 231, 348, 8, 0xffe7e4e1);
+    }
+    framebuffer_fill_rect(66, 231, width, 8, ACCENT);
+    framebuffer_fill_rect(66, 231, width, 3, theme_colors[COLOR_PROGRESS_LIGHT]);
 }
 
 /**
@@ -255,14 +276,14 @@ static void draw_device_status(void) {
      * the jack label. */
     if (device.hold) {
         framebuffer_icon(ICON_LOCK, 312, 209);
-        framebuffer_text(323, 205, "HOLD", BLUE);
+        framebuffer_text(323, 205, "HOLD", ACCENT);
     }
 
     /* Mute is a system flag, distinct from a volume setting of zero.
      * Neither mute nor a missing reading should draw a misleading level. */
     if (device.volume == PSP_VOLUME_MUTED) {
         framebuffer_icon(ICON_MUTE, 410, 209);
-        framebuffer_text(423, 205, "Muted", BLUE);
+        framebuffer_text(423, 205, "Muted", ACCENT);
         /* Muted already describes the output. Leave before the numeric
          * meter can overwrite that message. */
         return;
@@ -277,8 +298,12 @@ static void draw_device_status(void) {
     char level[3];
     snprintf(level, sizeof(level), "%2d", device.volume);
     framebuffer_text(364, 205, "Vol", GRAY);
-    framebuffer_fill_rect(390, 206, PSP_VOLUME_STEPS * 2, 5, 0xffe7e4e1);
-    framebuffer_fill_rect(390, 206, device.volume * 2, 5, BLUE);
+    /* At level zero the entire 60 × 5 track is visible. Supply the
+     * usual empty gray track if the page did not load. */
+    if (!framebuffer_background(BACKGROUND_VOLUME_TRACK, 390, 206)) {
+        framebuffer_fill_rect(390, 206, PSP_VOLUME_STEPS * 2, 5, 0xffe7e4e1);
+    }
+    framebuffer_fill_rect(390, 206, device.volume * 2, 5, ACCENT);
     framebuffer_text(456, 205, level, INK);
 }
 
@@ -287,8 +312,8 @@ static void draw_device_status(void) {
  *        frame.
  *
  * Follow the calls from top to bottom as if looking at the screen. The
- * heading reports the current state. The blue button names the next
- * available action. During a skip the heading can say Loading, but the
+ * line above the title reports the current state. The blue button names the next
+ * available action. During a skip this line can say Loading, but the
  * next action is still Pause once the new song starts. Cross remains
  * inactive while the audio thread is opening the song.
  *
@@ -297,25 +322,40 @@ static void draw_device_status(void) {
  * title next to the old artist.
  */
 void now_playing_render(void) {
+    /* Both screens use the same tab positions and L/R hints. The bar
+     * also selects this tab's palette before we read any colors. */
+    int themed = tab_bar_render();
+    /* Only an empty queue means no song. A stopped song still has its
+     * title, artwork and Play action. Avoid drawing an invented 0 of 0,
+     * timers, controls or a cover when there has been no selection. */
+    if (!app_state.queue.count) {
+        /* The player header ends before y = 31. Fill all 241 remaining
+         * rows to hide old list entries. Sixteen letters at a seven-pixel
+         * advance span 112 pixels, leaving (480 - 112) / 2 = 184 at left. */
+        framebuffer_fill_rect(0, 31, 480, 241, theme_colors[COLOR_PLAYER_EMPTY]);
+        framebuffer_text(184, 147, "No song selected", INK);
+        return;
+    }
     /* Map the drawing calls below to a single 480 × 272 frame.
      * Numbers down the left are y coordinates. The gaps are intentional.
      *
      *     0 ┌───────────────────────────────────────────────────┐
-     *       │  Playing             Now Playing          2 of 8  │
+     *       │       Browse         │     Now Playing       L R  │
      *    30 ├───────────────────────────────────────────────────┤
-     *    47 │  ┌──────────────────┐    text begins at x = 208   │
+     *    47 │  ┌──────────────────┐    Playing         2 of 8   │
      *    72 │  │                  │    Title                    │
      *    95 │  │   168 × 168      │    Artist                   │
      *   114 │  │   at (19,47)     │    Album                    │
+     *   132 │  │                  │    ! 48k FLAC                │
      *   159 │  │                  │    Prev   [ X Pause ]  Next │
      *   209 │  │                  │    Output    HOLD    Volume │
      *   215 │  └──────────────────┘                             │
      *   230 │  00:47   [==============              ]    01:34  │
      *   250 ├───────────────────────────────────────────────────┤
-     *   261 │  Files                Stop                   Exit │
+     *   261 │  Browse               Stop                   Exit │
      *   271 └───────────────────────────────────────────────────┘
      *
-     * Clear first. Later draws can cover earlier ones, just as the
+     * Paint the three opaque bands first. Later draws overlap them. The
      * Cross key and its label cover part of the blue rectangle. */
     /* Borrow the selected record and the playback sample that triggered
      * this frame. The audio thread can continue while we draw. */
@@ -327,31 +367,40 @@ void now_playing_render(void) {
     /* Reuse the same terminated buffer for the queue position and each text
      * field after drawing the preceding string. */
     char text[48];
-    framebuffer_clear(WHITE);
-    /* The graphics chip draws one thin rectangle per turn. Start at row 0
-     * and finish at 29. Each row lowers c by two, so the top is lighter
-     * than the bottom. Small differences in red, green and blue give the
-     * strip a cool tint. */
-    for (int y = 0; y < 30; ++y) {
-        unsigned int c = 251 - 2 * y;
-        framebuffer_fill_rect(0, y, 480, 1, framebuffer_rgb(c, c + 1, c + 4));
+    /* The three opaque bands replace every pixel of the previous
+     * screen, including an old cover. Each end below is excluded.
+     *
+     *   texture rows       LCD rows      contents
+     *   B   0..30           [0,31)       tabs and four rows of padding
+     *   A   0..218         [31,250)      frame, empty cover and body
+     *   A 219..240        [250,272)      control hints background
+     */
+    /* The header requests both pages together. Only use the body
+     * and footer when the whole set is available. Otherwise recreate
+     * all bands so stale Browse rows can never show through. */
+    if (themed) {
+        framebuffer_background(BACKGROUND_NOW_PLAYING_BODY, 0, 31);
+        framebuffer_background(BACKGROUND_NOW_PLAYING_FOOTER, 0, 250);
+    } else {
+        /* The shared bar already supplied a clean white screen.
+         * Add the rule between the metadata and controls, then the footer. */
+        framebuffer_fill_rect(208, 142, 250, 1, 0xffe9e5e1);
+        framebuffer_fill_rect(0, 250, 480, 22, 0xfff3f0ed);
     }
-    framebuffer_fill_rect(0, 30, 480, 1, 0xff9c938b);
-    /* Show what the player is doing in the header. For example, while
-     * the song plays the header shows Play and the Cross key says Pause. */
+    /* Keep playback state above the song title, leaving the top bar
+     * identical on both tabs. State also indexes the labels above. */
     static const ThemeIcon symbols[] = {
         ICON_STOP, ICON_PLAY, ICON_PLAY, ICON_PAUSE, ICON_REPLAY, ICON_STOP
     };
-    framebuffer_icon(symbols[state], 20, 15);
-    framebuffer_text(36, 11, states[state], BLUE);
-    framebuffer_text(201, 11, "Now Playing", INK);
+    framebuffer_icon(symbols[state], 218, 50);
+    framebuffer_text(234, 46, states[state], ACCENT);
     /* Keep the right edge fixed as the song count grows. Each letter
      * advances seven pixels, so a six-character label starts 42 pixels to
-     * the left of 465. */
+     * the left of 458. */
     snprintf(text, sizeof(text), "%d of %d", app_state.queue.position, app_state.queue.count);
-    framebuffer_text(465 - 7 * (int)strlen(text), 11, text, INK);
+    framebuffer_text(458 - 7 * (int)strlen(text), 46, text, INK);
 
-    draw_cover(track);
+    draw_cover(track, themed);
     snprintf(text, sizeof(text), "%.35s", track->title);
     /* The PSP font advances seven pixels per byte. Limit each
      * line to 35 bytes and offset a second title pass by one pixel for weight. */
@@ -360,22 +409,30 @@ void now_playing_render(void) {
     /* A zero in the first byte means an empty artist. Use a display-only fallback
      * without changing the stored tag. */
     snprintf(text, sizeof(text), "%.35s", track->artist[0] ? track->artist : "Unknown artist");
-    framebuffer_text(208, 95, text, BLUE);
+    framebuffer_text(208, 95, text, ACCENT);
     snprintf(text, sizeof(text), "%.35s", track->album);
     framebuffer_text(208, 114, text, GRAY);
-    framebuffer_fill_rect(208, 142, 250, 1, 0xffe9e5e1);
+    /* A 10-pixel strip occupies [127,137) above the rule on line 142.
+     * Start at 208 with the CPU alert for FLAC. For direct WAV and PSP
+     * MP3 move the two labels left by the unused chip and its gap. */
+    int badges_x = track->format == AUDIO_FLAC ? 208 : 194;
+    song_badges(track->format, track->rate, 0, badges_x, 132);
     /* Pair each physical direction with its playback action. The center
      * button stays blue, with the same Cross key used to open a song. */
     framebuffer_icon(ICON_LEFT, 218, 174);
     framebuffer_icon(ICON_RIGHT, 448, 174);
     framebuffer_icon(ICON_PREVIOUS, 245, 174);
     framebuffer_icon(ICON_NEXT, 421, 174);
-    framebuffer_fill_rect(279, 159, 108, 30, BLUE);
-    framebuffer_fill_rect(280, 160, 106, 1, 0xfff6bc71);
+    /* The 108 × 30 button stays fixed even as its caption changes.
+     * Without its picture, draw the blue face and top highlight. */
+    if (!framebuffer_background(BACKGROUND_PLAYBACK_BUTTON, 279, 159)) {
+        framebuffer_fill_rect(279, 159, 108, 30, ACCENT);
+        framebuffer_fill_rect(280, 160, 106, 1, 0xfff6bc71);
+    }
     /* A skip goes through Playing → Loading → Playing. Using Play in
      * the middle would move Cross three pixels right for a frame and
      * then back again. Keep Pause in both states, including repeated
-     * skips. The header still reports Loading until sound starts.
+     * skips. The status above the title still reports Loading until sound starts.
      *
      * Each line below pairs a state with the next available action.
      * Stop returns to Idle. A failed open allows a retry with Play. */
@@ -387,7 +444,10 @@ void now_playing_render(void) {
         [PLAYBACK_FINISHED] = "Replay",
         [PLAYBACK_ERROR]    = "Play"
     };
-    const char *action = actions[state];
+    /* A restored song is silent like Ready, but Cross continues from
+     * the displayed time. Square clears that time and brings back Play. */
+    const char *action = (state == PLAYBACK_IDLE || state == PLAYBACK_ERROR) && app_state.resume_seconds
+        ? "Resume" : actions[state];
     /* Center the pair at x = 333, allowing 26 pixels for the key and gap. */
     int left = 333 - (26 + 7 * (int)strlen(action)) / 2;
     /* For Pause, 26 + 5 × 7 = 61 pixels. Integer division gives a
@@ -402,15 +462,14 @@ void now_playing_render(void) {
      *
      * Resume has an extra letter. Recompute both positions together. */
     framebuffer_icon(ICON_CROSS, left + 10, 174);
-    framebuffer_text(left + 26, 170, action, WHITE);
+    framebuffer_text(left + 26, 170, action, BUTTON_TEXT);
     draw_device_status();
     draw_progress(track->duration, app_state.elapsed);
-    framebuffer_fill_rect(0, 250, 480, 22, 0xfff3f0ed);
     /* A 20-pixel cell centered at 261 stays inside the 22-pixel footer. */
     framebuffer_icon(ICON_CIRCLE, 23, 261);
     framebuffer_icon(ICON_SQUARE, 218, 261);
     framebuffer_icon(ICON_SELECT, 417, 261);
-    framebuffer_text(38, 257, "Files", GRAY);
+    framebuffer_text(38, 257, "Browse", GRAY);
     framebuffer_text(233, 257, "Stop", GRAY);
     framebuffer_text(439, 257, "Exit", GRAY);
 }

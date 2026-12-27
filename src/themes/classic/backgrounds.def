@@ -1,0 +1,18 @@
+/* The packer and renderer share this map. TAB lists the file prefix
+ * and used rows in pages A and B. Zero means no file for that page.
+ * BACKGROUND gives a PNG name, tab, page (0 = A, 1 = B), first row,
+ * width and height. Each rectangle starts at column zero. */
+TAB(BROWSE, "browse", 152, 0)
+BACKGROUND(BROWSE_SELECTION, BROWSE, 0,  0, 480, 20)
+BACKGROUND(BROWSE_NORMAL,    BROWSE, 0, 20, 480, 20)
+BACKGROUND(BROWSE_TABS,      BROWSE, 0, 40, 480, 27)
+BACKGROUND(BROWSE_FOLDER,    BROWSE, 0, 67, 480, 24)
+BACKGROUND(BROWSE_FOOTER,    BROWSE, 0, 91, 480, 61)
+
+TAB(PLAYER, "now_playing", 256, 61)
+BACKGROUND(NOW_PLAYING_BODY,   PLAYER, 0,   0, 480, 219)
+BACKGROUND(NOW_PLAYING_FOOTER, PLAYER, 0, 219, 480,  22)
+BACKGROUND(PROGRESS_TRACK,     PLAYER, 0, 241, 350,  10)
+BACKGROUND(VOLUME_TRACK,       PLAYER, 0, 251,  60,   5)
+BACKGROUND(NOW_PLAYING_HEADER, PLAYER, 1,   0, 480,  31)
+BACKGROUND(PLAYBACK_BUTTON,    PLAYER, 1,  31, 108,  30)

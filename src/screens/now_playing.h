@@ -7,6 +7,8 @@
  * went down. Pass the HOLD position to now_playing_poll() and the single
  * action chosen by controls_read() to now_playing_update().
  *
+ * L and R also work before choosing a song. The empty view accepts
+ * Back and leaves playback alone. Stop keeps the last song available.
  * Main combines requests from both calls with changes to the song or clock.
  * It can then draw once, even if several things happened together.
  */
@@ -45,7 +47,8 @@ int now_playing_update(InputAction action);
  * Call inside a drawing frame after main accepts any new song details or
  * playback state. Missing information has a visible fallback. Drawing never
  * waits for an MP3 or picture to finish loading. During a skip the
- * header may show Loading while the center label stays on Pause.
+ * status may show Loading while the center label stays on Pause.
+ * An empty queue shows the shared tab bar and No song selected.
  * If opening fails, the next draw offers Play so the listener can retry.
  */
 void now_playing_render(void);

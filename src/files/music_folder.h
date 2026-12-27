@@ -35,7 +35,8 @@
 /** Save a copy of each name before the next directory read replaces it. */
 typedef struct music_entry {
     char name[TRACK_NAME_SIZE]; /**< Name without the parent directory. */
-    int folder;                 /**< One for a directory, zero for an MP3. */
+    unsigned short folder;      /**< One for a directory, zero for a song. */
+    unsigned short rate;        /**< 44100 or 48000 for a badge, zero otherwise. */
 } MusicEntry;
 
 /** After sorting, directories is the first possible song index. The last
@@ -44,7 +45,7 @@ typedef struct music_folder {
     char path[MUSIC_PATH_SIZE];         /**< Actual directory, including fallback. */
     MusicEntry entries[FOLDER_CAPACITY]; /**< Only the first count rows are live. */
     int count;                          /**< Rows retained, from 0 through 128. */
-    int directories;                    /**< Index of the first MP3, or count. */
+    int directories;                    /**< Index of the first song, or count. */
     int truncated;                      /**< Another matching entry existed. */
     const char *notice;                 /**< Borrowed error literal or NULL. */
 } MusicFolder;

@@ -9,7 +9,8 @@
  * are reachable. UTF-16 names are converted for the current font.
  * The picture comes from cover.c, which checks the song's folder.
  *
- * This code opens the MP3 separately from the sound decoder. Each open file
+ * For WAV and FLAC, read the speed, duration and list of credits.
+ * The worker opens each song separately from the sound decoder. Each open file
  * keeps its own place. Reading the title at the beginning here cannot send
  * the music back to the start.
  */
@@ -18,6 +19,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <stdint.h>
 
 /**
  * @brief Read four bytes of a tag as one length.
@@ -189,7 +192,126 @@ static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled)
 }
 
 /**
- * @brief Show a useful name immediately, even before opening the MP3.
+ * @brief Read credits from a FLAC comment or a WAV list of labels.
+ *
+ * FLAC stores a four-byte length then text such as ARTIST=Eve. WAV
+ * puts the name IART before the length and stores Eve after it. In both
+ * cases the size arrives low byte first. Keep only the bytes needed to
+ * draw the text, giving decode_label its usual UTF-8 marker.
+ *
+ * @param info Selected track, with fallback labels already installed.
+ * @param file Borrowed stream at the first text payload after the section header.
+ * @param left Bytes remaining inside that section, excluding outside padding.
+ */
+static void read_credits(TrackInfo *info, FILE *file, unsigned int left) {
+    int wav = info->format == AUDIO_WAV;
+    unsigned char field[8];
+    unsigned int count = 128; /* Bound work on damaged files with many tiny labels. */
+    /* WAV needs a four-byte INFO signature. FLAC starts with the length
+     * of the encoder's name, which is not a credit for the artist. */
+    if (left < 4 || fread(field, 1, 4, file) != 4) return;
+    left -= 4;
+    if (wav) {
+        /* LIST can describe other things, including timing cues. */
+        if (memcmp(field, "INFO", 4)) return;
+    } else {
+        /* FLAC records the byte count before the encoder name. */
+        unsigned int vendor = audio_little_word(field);
+        /* Skip the vendor name and read the number of comments. Check
+         * the space before subtracting to avoid an unsigned wrap. */
+        if (left < 4 || vendor > left - 4 || fseek(file, vendor, SEEK_CUR) ||
+            fread(field, 1, 4, file) != 4) return;
+        left -= vendor + 4;
+        /* Respect a short list without increasing the work limit. */
+        if (audio_little_word(field) < count) count = audio_little_word(field);
+    }
+    /* A WAV item begins with four letters and its size. A FLAC item
+     * has just the size. Consume both header and payload every turn. */
+    unsigned int prefix = wav ? 8 : 4;
+    for (unsigned int i = 0; i < count && left >= prefix; ++i) {
+        /* No complete size means no reliable address for the next item. */
+        if (fread(field, 1, prefix, file) != prefix) return;
+        left -= prefix;
+        unsigned int bytes = audio_little_word(field + prefix - 4);
+        /* WAV rounds odd payloads up to an even number of bytes. */
+        if (bytes > left || (wav && bytes == left && (bytes & 1))) return;
+        unsigned int span = bytes + (wav && (bytes & 1));
+        left -= span;
+        /* Leave the first byte available for the encoding marker and
+         * the last for a zero, even if the tag is unusually long. */
+        unsigned char data[4 * sizeof(info->title) + 2];
+        unsigned int take = bytes < sizeof(data) - 2 ? bytes : sizeof(data) - 2;
+        /* A partial label or a failed skip makes the next size unreliable.
+         * Keep the credits we have already read and stop here. */
+        if (fread(data + 1, 1, take, file) != take ||
+            (span > take && fseek(file, span - take, SEEK_CUR))) return;
+        data[1 + take] = 0;
+        /* Pair the three names for each format. All destination arrays
+         * have the same capacity. Unknown keys leave every label intact. */
+        static const char *const keys[][2] = {
+            {"title=", "INAM"}, {"artist=", "IART"}, {"album=", "IPRD"}
+        };
+        char *labels[] = {info->title, info->artist, info->album};
+        /* Try each of the three keys once, stopping on a match. */
+        for (int k = 0; k < 3; ++k) {
+            const char *key = keys[k][wav];
+            unsigned int offset = wav ? 0 : strlen(key);
+            /* FLAC keys ignore case. WAV stores the four letters separately. */
+            if (wav ? memcmp(field, key, 4) : strncasecmp((char *)data + 1, key, offset)) continue;
+            /* Skip empty text so it cannot hide the fallback filename. */
+            if (take > offset && data[offset + 1]) {
+                /* Replace the equals sign or the spare byte with ID3's
+                 * UTF-8 marker. The first actual letter stays in place. */
+                data[offset] = 3;
+                decode_label(labels[k], sizeof(info->title), data + offset, take - offset + 1);
+            }
+            /* One item can fill only one destination. */
+            break;
+        }
+    }
+}
+
+/**
+ * @brief Locate the credit list near the start of a selected WAV or FLAC.
+ *
+ * A picture can be much larger than a song title. Skip entire sections by
+ * their declared size, reading at most 32 headers to find a comment list.
+ * This runs only on selection, leaving album browsing cheap.
+ *
+ * @param info File worker's private result with the detected format.
+ * @param file Borrowed stream at byte zero, closed by track_info_load.
+ */
+static void find_credits(TrackInfo *info, FILE *file) {
+    int wav = info->format == AUDIO_WAV;
+    unsigned char header[8];
+    unsigned int width = wav ? 8 : 4;
+    /* audio_probe already checked RIFF/WAVE or fLaC. Step over it. */
+    if (fseek(file, wav ? 12 : 4, SEEK_SET)) return;
+    /* Read one section at a time until sound starts, credits are found,
+     * or the work limit prevents a long scan through malformed metadata. */
+    for (int i = 0; i < 32; ++i) {
+        /* Missing header bytes make the section length unknowable. */
+        if (fread(header, 1, width, file) != width) return;
+        /* FLAC writes a 24-bit size high byte first. In its first byte
+         * the low seven bits name the section and bit seven means last. */
+        unsigned int bytes = wav ? audio_little_word(header + 4) :
+            (unsigned int)(header[1] << 16 | header[2] << 8 | header[3]);
+        /* Leave room for padding in a signed PSP seek. */
+        if (bytes >= INT32_MAX) return;
+        /* FLAC type four and WAV LIST can carry our text. */
+        if (wav ? !memcmp(header, "LIST", 4) : (header[0] & 127) == 4) {
+            read_credits(info, file, bytes);
+            return;
+        }
+        /* Never search through the sound itself for text. */
+        if (wav ? !memcmp(header, "data", 4) : (header[0] & 128)) return;
+        /* Include any WAV pad byte before the next section header. */
+        if (fseek(file, bytes + (wav && (bytes & 1)), SEEK_CUR)) return;
+    }
+}
+
+/**
+ * @brief Show a useful name immediately, even before opening the song.
  *
  * Erase the previous song's details first. Otherwise a song without an
  * artist could appear to be by the previous singer. Looking for the last
@@ -219,13 +341,13 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path) 
  *
  * A playable MP3 can have no tag, no picture or both. Begin with the same
  * labels the screen can already show. Read any useful text, close this copy
- * of the song and then look for artwork. Only failure to open the MP3 makes
+ * of the song and then look for artwork. Only failure to open the song makes
  * the function return zero.
  *
  * @param[out] info Place for the answer. It receives usable labels even on
  *        failure.
  * @param folder Directory to search for the cover and use as the album name.
- * @param path Full path to the MP3, including its filename.
+ * @param path Full path to the song, including its filename.
  * @param cancelled Address of the number main sets to 1 when it no longer
  *        needs this song.
  * @return 1 when the file opened, 0 for fallback text only.
@@ -239,7 +361,22 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     /* A NULL handle cannot be read or closed. Return zero to the startup
      * probe with the path-based defaults intact. */
     if (!file) return 0;
-    read_tags(info, file, cancelled);
+    /* Read speed from the actual file. A duration of 96,000 pairs at
+     * 48,000 per second is two seconds. Unknown rates must skip division. */
+    info->format = audio_format(path);
+    AudioHeader header = audio_probe(file, info->format);
+    info->rate = header.rate;
+    /* Preserve zero for a missing rate. A missing count also yields zero. */
+    if (header.rate) info->duration = header.frames / header.rate;
+    /* MP3 tags start at byte zero. The other readers can look up
+     * credits after audio_probe has verified their file signatures. */
+    if (info->format == AUDIO_MP3) {
+        /* Keep the filename if we cannot rewind to the ID3 header. */
+        if (!fseek(file, 0, SEEK_SET)) read_tags(info, file, cancelled);
+    } else if (header.rate) {
+        /* A recognized WAV or FLAC can still have no credits at all. */
+        find_credits(info, file);
+    }
     fclose(file);
     /* A new selection can arrive during tag parsing. Pass the same
      * cancellation word into the decoder so it can also stop between

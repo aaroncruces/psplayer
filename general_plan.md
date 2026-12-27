@@ -1,5 +1,9 @@
 # General Plan
 
+This is the historical prototype plan. The Home screen and its source
+assets have been retired. See [Classic](specs/theme-design.md) for the
+current theme layout and the [roadmap](specs/roadmap.md) for priorities.
+
 For a PSP homebrew multimedia app, it is better to think of the project as a
 small game/app engine than like an Android app.
 
@@ -111,7 +115,7 @@ This checklist records the original prototype plan. Use the
 - [x] Add `init_subsystems/` for pick-and-choose PSP initialization boilerplate.
 - [x] Move screens out of `src/lib/` into `src/screens/`.
 - [x] Add `src/state/` for shared app state owned by the app.
-- [x] Add `src/themes/default/images/` for the first replaceable UI theme.
+- [x] Add the first replaceable Home theme, since retired.
 - [x] Add the first graphical home screen.
 - [x] Replace the temporary blocking loop with a real app loop.
 - [x] Add a placeholder graphical file browser screen.
@@ -143,7 +147,6 @@ This checklist records the original prototype plan. Use the
 
 ```text
 src/main.c
-src/themes/default/images/
 src/screens/
   hello_world.*
   home_screen.*
