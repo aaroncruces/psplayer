@@ -1,15 +1,15 @@
 # PSPlayer first release
 
-The first release should let someone find an MP3, play it, and see what
-album it belongs to. Keep the steps simple on a handheld PSP.
+The first release should let someone find a song, play it, and see what
+album it belongs to. Prioritize reliable playback and broader format support.
 
 Target all PSP models using the [PSP-1000 hardware baseline](architecture.md).
 
 ## Core features
 
-- Browse folders and select MP3 files in a file browser.
+- Browse folders and select supported music files in a file browser.
 - Find and select music through a music library.
-- Play the selected MP3 from either view and provide basic playback controls.
+- Play the selected song from either view and provide basic playback controls.
 - Keep the player at full channel gain. Use the physical +/− buttons for
   system volume and show the current system level when available.
 - Show album information and cover artwork when available.
@@ -19,9 +19,9 @@ Target all PSP models using the [PSP-1000 hardware baseline](architecture.md).
 The library offers three lists for finding music already on the Memory Stick.
 Users can play their files without creating or maintaining a catalog.
 
-- **All Songs** lists every MP3 in the library.
-- **Albums** treats each folder containing MP3s as one album. Opening an
-  album shows the MP3s directly inside that folder. Album tags are optional.
+- **All Songs** lists every supported song in the library.
+- **Albums** treats each folder containing songs as one album. Opening an
+  album shows the songs directly inside that folder. Album tags are optional.
 - **Artists** groups songs by artist.
 
 The file browser remains available separately for navigating the folder tree.
@@ -44,7 +44,8 @@ Editing tags and reorganizing files are outside the first release.
    cover independently. Skip image comparisons and deduplication.
 3. Show the active theme's default cover if neither source works.
 
-During discovery, prepare [PSP-ready textures](architecture.md#album-artwork-cache)
+The current build [caches folder art on selection](006-artwork.md).
+Embedded pictures and discovery are later steps. During discovery, prepare [PSP-ready textures](architecture.md#album-artwork-cache)
 for later launches within a fixed disk budget. Start with 64 MiB, adjustable
 at build time only. A valid cache hit avoids decoding the source again.
 Refresh Library updates changed artwork. Clearing the cache must leave
@@ -97,19 +98,12 @@ play the next song in that order. Stop after the last song.
 Browsing another folder or list leaves the playback order unchanged.
 Selecting a song there starts playback from that new list.
 
-### Global and contextual settings
+### Global settings
 
 The rightmost **Settings** tab holds app-wide preferences, including the
 active theme.
 
-Press **START** to open a modal menu over the current screen. Its options
-depend on the active view and selection. For example, if a song is playing
-while the user highlights a different album in the Library, START opens
-options for the highlighted album. On Now Playing, START opens options for
-the current song.
-
-While the menu is open, input goes to the menu. Closing it returns the user
-to the same tab and selection.
+Reserve START for a future contextual menu.
 
 ### Themes
 
@@ -145,10 +139,12 @@ See [theme design](theme-design.md) for requirements and implementation ideas.
 
 Load the saved library immediately and check for changes in the background.
 
+Explore analog seeking and a START menu for the highlighted item in Browse
+or Library and the current song in Now Playing. Restore the selection on close.
 Add Repeat One, Repeat All, and Shuffle after the first release. Track
 these and other deferred features in the [project checklist](../TODO.md).
 
 Add a button remapping screen in Settings that edits the same `store/controls.ini`.
 
-The [WAV and FLAC comparison](007-formats.md) extends this MP3 baseline. Other audio formats and video remain future work.
+Video can follow once music playback is stable.
 Consider applying themes immediately if memory and playback tests support it.

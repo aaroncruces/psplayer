@@ -3,11 +3,14 @@
  * @brief Find a song's speed even when the title says nothing about it.
  *
  * The file worker reads a few bytes per song before displaying a folder.
- * The audio worker uses the same WAV rules on its own file. Both keep
+ * Standalone AAC has a short ADTS header before each packet. The player
+ * peels that header off before the same hardware call that handles M4A.
+ * The audio worker rechecks headers on its own file. Both workers keep
  * their own positions and close their own files. A bad header leaves the
  * rate blank. Drawing a row never has to open the Memory Stick again.
  */
 #include "audio_format.h"
+#include "m4a.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -24,7 +27,7 @@
  */
 AudioFormat audio_format(const char *path) {
     const char *dot = strrchr(path, '.');
-    /* Without an extension none of our three readers has a claim. */
+    /* Without an extension none of our readers has a claim. */
     if (!dot) return AUDIO_UNKNOWN;
     /* A zero comparison means the entire suffix matched, including its end. */
     if (!strcasecmp(dot, ".mp3")) return AUDIO_MP3;
@@ -32,6 +35,12 @@ AudioFormat audio_format(const char *path) {
     if (!strcasecmp(dot, ".flac")) return AUDIO_FLAC;
     /* WAV still needs a check that its contents are plain stereo samples. */
     if (!strcasecmp(dot, ".wav")) return AUDIO_WAV;
+    /* Only the header can confirm the WMA version inside the file. */
+    if (!strcasecmp(dot, ".wma")) return AUDIO_WMA;
+    /* M4A names a container. Check the actual audio before decoding. */
+    if (!strcasecmp(dot, ".m4a")) return AUDIO_AAC;
+    /* Standalone AAC stores packet lengths inside each ADTS header. */
+    if (!strcasecmp(dot, ".aac")) return AUDIO_ADTS;
     /* Leave pictures and other files out of the queue. */
     return AUDIO_UNKNOWN;
 }
@@ -106,6 +115,262 @@ static AudioHeader wave_header(FILE *file) {
 }
 
 /**
+ * @brief Read a little-endian number occupying two bytes in a WMA header.
+ *
+ * The first byte counts units and the second counts groups of 256.
+ * For example, the bytes 61 01 in hexadecimal identify WMA v2 as 0x0161.
+ *
+ * @param p Two readable bytes borrowed from this object's header.
+ * @return Unsigned 16-bit value widened for length comparisons.
+ */
+static unsigned int asf_short(const unsigned char *p) {
+    /* Each byte is unsigned, so shifting the high byte cannot change its sign. */
+    return p[0] | p[1] << 8;
+}
+
+/**
+ * @brief Copy a bounded UTF-16LE label into a Classic text field.
+ *
+ * Names use two bytes per character. Read at most 95 characters and
+ * consume the rest so the following artist still starts at the right
+ * byte. A missing character in the current font appears as a question mark.
+ *
+ * @param file Current text position, borrowed from the header reader.
+ * @param length Text length in bytes, already bounded by the object.
+ * @param out Writable 96-byte row including its final zero.
+ * @return One after consuming the field, zero on malformed or missing data.
+ */
+static int asf_text(FILE *file, unsigned int length, char *out) {
+    unsigned char data[190]; /* Two bytes for each of 95 visible letters. */
+    unsigned int take = length < sizeof(data) ? length : sizeof(data);
+    /* Reject partial character pairs and stop on a truncated field. */
+    if ((length & 1) || fread(data, 1, take, file) != take) return 0;
+    unsigned int used = 0;
+    /* Each pair adds one display character until a zero or the byte limit. */
+    for (unsigned int i = 0; i < take; i += 2) {
+        unsigned int ch = asf_short(data + i);
+        /* Some encoders include a terminator in the length. */
+        if (!ch) break;
+        out[used++] = ch >= 32 && ch < 127 ? (char)ch : '?';
+    }
+    out[used] = 0;
+    /* Long strings can have bytes left after the part that fits on screen. */
+    return take == length || !fseek(file, length - take, SEEK_CUR);
+}
+
+/**
+ * @brief Read the title, artist or named fields in one ASF credit object.
+ *
+ * An ASF file wraps its music in sections called objects. One stores
+ * title and author at fixed positions. Another stores named values such
+ * as WM/AlbumTitle. Keep every length inside this object's payload so
+ * a broken credit cannot consume the following audio header.
+ *
+ * @param file Borrowed file at the beginning of the payload.
+ * @param left Remaining bytes before the next object.
+ * @param named Nonzero for a list of named values.
+ * @param tags Borrowed output rows owned by the file worker.
+ * @return One for complete fields, zero for an invalid size or read.
+ */
+static int asf_credits(FILE *file, unsigned int left, int named, AudioTags *tags) {
+    unsigned char h[10]; /* Five 16-bit lengths precede the ordinary title. */
+    /* The first two lengths describe title and author, in that order. */
+    if (!named) {
+        /* A short table cannot tell us where the author begins. */
+        if (left < 10 || fread(h, 1, 10, file) != 10) return 0;
+        unsigned int title = asf_short(h), author = asf_short(h + 2);
+        /* Bound both strings before moving the file cursor. */
+        return title + author <= left - 10 && asf_text(file, title, tags->title) &&
+               asf_text(file, author, tags->artist);
+    }
+    /* The named object begins with the number of key/value records. */
+    if (left < 2 || fread(h, 1, 2, file) != 2) return 0;
+    unsigned int count = asf_short(h);
+    left -= 2;
+    /* Cap the work for a corrupt list. Normal albums have a few keys. */
+    if (count > 256) return 0;
+    /* Read one name and value per pass. Each consumes six header bytes
+     * plus its two declared lengths. Stop after the last record. */
+    for (unsigned int i = 0; i < count; ++i) {
+        char key[96]; /* Only the name lives here. Pictures can stay on disk. */
+        /* Two name-length bytes and four value-header bytes must fit. */
+        if (left < 6 || fread(h, 1, 2, file) != 2) return 0;
+        unsigned int name = asf_short(h);
+        /* Reject a name extending into the next object. */
+        if (name > left - 6 || !asf_text(file, name, key) || fread(h, 1, 4, file) != 4) return 0;
+        left -= 6 + name;
+        unsigned int size = asf_short(h + 2);
+        /* A value can never borrow bytes from the following object. */
+        if (size > left) return 0;
+        left -= size;
+        char *field = NULL;
+        /* Only type zero is text. Use album artist only as a fallback. */
+        if (asf_short(h) == 0) {
+            /* Match known keys without guessing what a binary field means. */
+            if (!strcasecmp(key, "WM/AlbumTitle")) field = tags->album;
+            /* Use a named title when the fixed section was missing or shorter. */
+            else if (!strcasecmp(key, "Title")) field = tags->title;
+            /* Prefer a track performer over the album-wide credit. */
+            else if (!strcasecmp(key, "Author") ||
+                     (!tags->artist[0] && !strcasecmp(key, "WM/AlbumArtist"))) field = tags->artist;
+        }
+        /* Reading or skipping must leave the next name aligned. */
+        if (field) {
+            /* Invalid UTF-16 prevents trusting the remaining fields. */
+            if (!asf_text(file, size, field)) return 0;
+        } else {
+            /* Ignore unrelated credits and embedded images in one jump. */
+            if (size && fseek(file, size, SEEK_CUR)) return 0;
+        }
+    }
+    /* The outer reader jumps to the next object's absolute position. */
+    return 1;
+}
+
+/**
+ * @brief Find the audio stream and duration without starting the Media Engine.
+ *
+ * A .wma suffix alone says nothing about the codec inside. Check the ASF
+ * signatures and accept one stereo Standard v2 stream. A stored play time
+ * includes a startup delay called preroll. Subtract that delay to show
+ * the duration the listener expects. No track list or PC file is needed.
+ *
+ * @param file Private stream opened at byte zero by the caller.
+ * @param tags Optional destination for Now Playing. NULL skips credit objects.
+ * @return Verified rate and estimated stereo pairs, or zeroes on failure.
+ */
+AudioHeader audio_wma(FILE *file, AudioTags *tags) {
+    /* ASF stores 16-byte identifiers in the following on-disk order.
+     * The length after each identifier includes its own 24-byte header.
+     * [0,16) identifier | [16,24) object bytes | [24,end) payload */
+    static const unsigned char header[] = "\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c";
+    static const unsigned char properties[] = "\xa1\xdc\xab\x8c\x47\xa9\xcf\x11\x8e\xe4\x00\xc0\x0c\x20\x53\x65";
+    static const unsigned char stream[] = "\x91\x07\xdc\xb7\xb7\xa9\xcf\x11\x8e\xe6\x00\xc0\x0c\x20\x53\x65";
+    static const unsigned char audio[] = "\x40\x9e\x69\xf8\x4d\x5b\xcf\x11\xa8\xfd\x00\x80\x5f\x5c\x44\x2b";
+    static const unsigned char basic[] = "\x33\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c";
+    static const unsigned char extra[] = "\x40\xa4\xd0\xd2\x07\xe3\xd2\x11\x97\xf0\x00\xa0\xc9\x5e\xa8\x50";
+    unsigned char h[80]; /* Largest fixed prefix inspected below. */
+    AudioHeader empty = {0};
+    /* Never carry text over from the previous song. */
+    if (tags) memset(tags, 0, sizeof(*tags));
+    /* Reject a different container or a header longer than a 32-bit seek. */
+    if (fread(h, 1, 30, file) != 30 || memcmp(h, header, 16) || audio_little_word(h + 20)) return empty;
+    unsigned int end = audio_little_word(h + 16), count = audio_little_word(h + 24);
+    /* Bound both file offsets and the work a folder scan can do per file. */
+    if (end > INT32_MAX || end < 30 || count > 128) return empty;
+    unsigned int next = 30, rate = 0;
+    uint64_t ms = 0; /* Audible milliseconds after removing preroll. */
+    /* Each pass advances next by the entire object, including unused data.
+     * Stop at the advertised count. Every jump stays inside the header. */
+    for (unsigned int i = 0; i < count; ++i) {
+        /* A missing length or a high word would invalidate the next offset. */
+        if (end - next < 24 || fseek(file, next, SEEK_SET) ||
+            fread(h, 1, 24, file) != 24 || audio_little_word(h + 20)) return empty;
+        unsigned int size = audio_little_word(h + 16);
+        /* Zero-sized objects must never keep us in place. */
+        if (size < 24 || size > end - next) return empty;
+        next += size;
+        size -= 24;
+        /* Play duration is in 100 ns ticks. Preroll is already milliseconds. */
+        if (!memcmp(h, properties, 16)) {
+            /* The 64-bit duration starts at byte 40 of this payload. */
+            if (size < 80 || fread(h, 1, 80, file) != 80 || audio_little_word(h + 60)) return empty;
+            uint64_t ticks = audio_little_word(h + 40) | (uint64_t)audio_little_word(h + 44) << 32;
+            unsigned int delay = audio_little_word(h + 56);
+            /* Limit playback to the player's signed millisecond seek range. */
+            if (ticks / 10000 <= delay || ticks / 10000 - delay > INT32_MAX) return empty;
+            ms = ticks / 10000 - delay;
+        } else if (!memcmp(h, stream, 16)) {
+            /* Stream 1 must be unencrypted audio with a WAVEFORMATEX
+             * description at byte 54. Refuse multiple streams and video. */
+            if (rate || size < 72 || fread(h, 1, 72, file) != 72 || memcmp(h, audio, 16) ||
+                asf_short(h + 48) != 1 || audio_little_word(h + 40) < 18 ||
+                audio_little_word(h + 40) > size - 54 || asf_short(h + 54) != 0x161 ||
+                asf_short(h + 56) != 2 || !asf_short(h + 66) || asf_short(h + 66) > 8192 ||
+                asf_short(h + 68) != 16) return empty;
+            rate = audio_little_word(h + 58);
+            /* Other rates cannot use our tested speaker configuration. */
+            if (rate != 44100 && rate != 48000) return empty;
+        } else if (tags && (!memcmp(h, basic, 16) || !memcmp(h, extra, 16))) {
+            /* Browse skips text. The selected song reads only its own tags. */
+            if (!asf_credits(file, size, !memcmp(h, extra, 16), tags)) return empty;
+        }
+    }
+    /* A missing duration or audio stream leaves no trustworthy stopping point. */
+    if (!rate || !ms) return empty;
+    /* Convert time back to pairs so the other readers share the same units. */
+    return (AudioHeader){rate, (ms * rate + 500) / 1000};
+}
+
+/**
+ * @brief Check one seven-byte ADTS header and find the compressed length.
+ *
+ * ADTS puts a short description before every AAC packet. For a 417-byte
+ * frame with no checksum, the music occupies the last 410 bytes. The
+ * PSP receives those bytes alone. Accept one AAC-LC stereo block per frame.
+ *
+ * @verbatim
+ * byte 0    1        2        3        4        5        6
+ * 11111111  1111M00P 01rrrrXC CCxxxxLL LLLLLLLL LLLxxxxx xxxxxx00
+ * M MPEG version   P no checksum   r speed   C channels   L total bytes
+ * x fields that do not change where this packet starts or ends
+ * @endverbatim
+ *
+ * @param h Seven readable bytes before the payload.
+ * @param size Destination for the payload length, valid only on success.
+ * @return Stereo rate in Hz, or zero for an unsupported or damaged header.
+ */
+static unsigned int adts_rate(const unsigned char *h, unsigned int *size) {
+    /* Check twelve sync bits and layer zero. Either MPEG version works.
+     * The high profile bits 01 mean LC. The low two bits of the last
+     * byte must be zero so a frame contains exactly one raw block. */
+    if (h[0] != 255 || (h[1] & 0xf6) != 0xf0 || (h[2] >> 6) != 1 || (h[6] & 3)) return 0;
+    unsigned int channels = ((h[2] & 1) << 2) | (h[3] >> 6);
+    unsigned int speed = (h[2] >> 2) & 15; /* Index 4 is 44.1 kHz, 3 is 48 kHz. */
+    /* The player reserves a stereo channel at one of these two speeds. */
+    if (channels != 2 || (speed != 3 && speed != 4)) return 0;
+    unsigned int total = ((h[3] & 3) << 11) | (h[4] << 3) | (h[5] >> 5);
+    unsigned int header = h[1] & 1 ? 7 : 9; /* Optional two-byte CRC follows. */
+    /* Reject zero audio and oversized frames before writing to the module. */
+    if (total <= header || total - header > AAC_PACKET_BYTES) return 0;
+    *size = total - header;
+    /* The caller can reserve the channel without guessing from bitrate. */
+    return speed == 4 ? 44100 : 48000;
+}
+
+/**
+ * @brief Strip one ADTS header and keep the audio worker on a frame boundary.
+ *
+ * After a successful read the cursor already points at the next header.
+ * A bookmark uses a scratch row to pass earlier frames without decoding
+ * them. Sequential reads also detect a truncated skipped frame.
+ *
+ * @param file Borrowed audio cursor immediately before a header.
+ * @param rate Fixed speed from the initial probe.
+ * @param packet Module input row, or NULL while seeking.
+ * @return Compressed bytes, zero on a clean end, -1 on a malformed frame.
+ */
+int adts_packet(FILE *file, unsigned int rate, unsigned char *packet) {
+    unsigned char h[7], crc[2]; /* Only the fixed seven bytes are mandatory. */
+    size_t got = fread(h, 1, sizeof(h), file);
+    /* Ending exactly between frames is the only normal end of an ADTS song. */
+    if (!got && feof(file) && !ferror(file)) return 0;
+    unsigned int size;
+    /* Reject a short header or rate change before trusting the next size. */
+    if (got != sizeof(h) || !rate || adts_rate(h, &size) != rate) return -1;
+    /* When protection is present, skip the checksum. It is not sound. */
+    if (!(h[1] & 1) && fread(crc, 1, 2, file) != 2) return -1;
+    unsigned char discard[AAC_PACKET_BYTES]; /* Temporary on the worker stack. */
+    /* Read exactly the advertised bytes. A short read invalidates the song. */
+    if (fread(packet ? packet : discard, 1, size, file) != size) return -1;
+    /* The decoder can inspect the whole window. Clear the unused end only
+     * when this packet will actually be submitted to the hardware. */
+    if (packet) memset(packet + size, 0, AAC_PACKET_BYTES - size);
+    /* A positive count advances the caller by one packet of 1,024 pairs. */
+    return size;
+}
+
+/**
  * @brief Get the speed from the stream before drawing the badge.
  *
  * An MP3 may start with a large ID3 picture. Jump over it in one seek.
@@ -117,6 +382,10 @@ static AudioHeader wave_header(FILE *file) {
  * @return Header numbers, or zeroes if no suitable header was found.
  */
 AudioHeader audio_probe(FILE *file, AudioFormat format) {
+    /* Browse skips ASF credits and never loads the WMA module. */
+    if (format == AUDIO_WMA) return audio_wma(file, NULL);
+    /* Browse needs a rate without opening the decoder or reading tags. */
+    if (format == AUDIO_AAC) return m4a_header(file, NULL, NULL);
     /* WAV has a variable number of sections before its audio. */
     if (format == AUDIO_WAV) return wave_header(file);
     unsigned char h[26];
@@ -134,8 +403,9 @@ AudioHeader audio_probe(FILE *file, AudioFormat format) {
         for (int i = 22; i < 26; ++i) count = count << 8 | h[i];
         return (AudioHeader){rate, count};
     }
-    /* Ten bytes are enough for the optional MP3 tag header. */
-    if (format != AUDIO_MP3 || fread(h, 1, 10, file) != 10) return empty;
+    /* Both MP3 and ADTS can begin with a ten-byte ID3 header. */
+    if ((format != AUDIO_MP3 && format != AUDIO_ADTS) || fread(h, 1, 10, file) != 10) return empty;
+    unsigned int first = 0; /* Absolute byte offset of the first audio header. */
     /* An untagged file already has the first audio header in h. */
     if (!memcmp(h, "ID3", 3)) {
         unsigned int skip = 0;
@@ -147,8 +417,19 @@ AudioHeader audio_probe(FILE *file, AudioFormat format) {
         }
         /* ID3v2.4 can add a ten-byte footer after the stated payload. */
         if (h[3] == 4 && (h[5] & 16)) skip += 10;
+        first = 10 + skip;
+        size_t need = format == AUDIO_ADTS ? 7 : 4;
         /* A failed jump or missing packet leaves no reliable rate. */
-        if (fseek(file, skip, SEEK_CUR) || fread(h, 1, 4, file) != 4) return empty;
+        if (fseek(file, first, SEEK_SET) || fread(h, 1, need, file) != need) return empty;
+    }
+    /* The audio worker will recheck the header and consume the whole
+     * packet. Leave the cursor at its first byte even for untagged AAC. */
+    if (format == AUDIO_ADTS) {
+        unsigned int size;
+        unsigned int rate = adts_rate(h, &size);
+        /* There is no duration table. Avoid scanning the whole album. */
+        if (!rate || fseek(file, first, SEEK_SET)) return empty;
+        return (AudioHeader){rate, 0};
     }
     /* Require MPEG-1 Layer III. The last bit only signals a checksum. */
     if (h[0] != 255 || (h[1] & 254) != 250) return empty;

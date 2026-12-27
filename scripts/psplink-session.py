@@ -81,7 +81,13 @@ def start_shell():
 
 
 def launch(owner, shell):
-    """Start the requested module and mirror shell output in the terminal."""
+    """Start the requested module and mirror shell output in the terminal.
+
+    The volume build can also play WMA on firmware 6.61. Ask PSPLink for
+    that version before loading its own ASF reader and our temporary helper.
+    Only selecting a WMA song loads the decoder itself. Older builds without
+    these files keep the normal volume-reader startup path.
+    """
     timeout = float(os.getenv("PSPLINK_PSPSH_TIMEOUT", "10"))
     wait_for(SHELL, shell, "host0:/>", timeout)
     app = os.getenv("PSP_APP_NAME", "psplayer")
@@ -105,6 +111,15 @@ def launch(owner, shell):
             # load confirmation so a missing import cannot strand the UI.
             print("ldstart host0:/volume-reader.prx", file=pipe)
             wait_for(SHELL, shell, "Load/Start host0:/volume-reader.prx UID:", timeout)
+            # These modules must be present before the on-demand decoder
+            # can resolve its firmware imports. They disappear on reset.
+            if (BUILD / "wma/helper.prx").is_file() and (BUILD / "codecs/wma.prx").is_file():
+                print("pspver", file=pipe)
+                wait_for(SHELL, shell, "Version: ", timeout)
+                if "0x06060110" in SHELL.log.read_text(errors="replace"):
+                    for module in ("flash0:/kd/libasfparser.prx", "host0:/wma/helper.prx"):
+                        print(f"ldstart {module}", file=pipe)
+                        wait_for(SHELL, shell, f"Load/Start {module} UID:", timeout)
         if remote:
             if not re.fullmatch(r"ms0:/[a-zA-Z0-9_/-]+/remotejoy\.prx", remote):
                 raise ValueError("Expected a Memory Stick path ending in /remotejoy.prx")

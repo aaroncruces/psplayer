@@ -33,20 +33,22 @@ use the current mapping for each action.
 | Circle | Back or cancel | Back |
 | Square | Play or pause | Stop |
 | Triangle | Additional action when available | Track information |
-| START | Context menu | Playback options |
+| START | Reserved | Reserved |
 | SELECT | Exit | Exit |
 | L / R | Previous or next tab | Previous or next tab |
 | D-pad up / down | Move through lists | Reserved |
-| D-pad left / right, tap | Navigate options | Previous or next track |
-| D-pad left / right, hold | Fast navigation | Seek backward or forward |
+| D-pad left / right | Navigate options | Previous or next track immediately |
 | Analog stick | Fast scrolling | Reserved |
 
 Without a saved song, open Browse directly. An open modal takes priority over the screen behind it.
-A hold used to seek must not also skip a track on release.
+Seeking and the START menu are [deferred](../TODO.md#playback-controls-and-modes).
+The analog stick is a candidate for seeking in Now Playing.
 
 The [physical HOLD switch](003-device-status.md#listening-with-hold)
 locks player commands in both tabs and dims the screen for ten seconds.
-Release the switch for a full second before pressing SELECT to exit.
+The first unlocked sample restores the picture. Buttons already down
+must be released, then pressed again. Fresh presses work immediately.
+The [one-second test](hold-guard.md) applies only to accidental POWER.
 
 ## Editing the controls
 
@@ -70,13 +72,11 @@ Use sections for contexts. This example shows a subset of the defaults.
 confirm=CROSS
 back=CIRCLE
 play_pause=SQUARE
-context_menu=START
 
 [now_playing]
 play_pause=CROSS
 stop=SQUARE
 track_info=TRIANGLE
-context_menu=START
 ```
 
 Load and validate the file once at startup. Create an editable default file
@@ -89,7 +89,5 @@ unknown buttons, use defaults for that section and leave the file intact.
 - Manually swap Cross and Square in the `[now_playing]` section of
   `store/controls.ini`, then restart. Verify that playback
   controls and prompts change there while list navigation stays the same.
-- Open the context menu and confirm an option. Verify that pressing confirm
-  does not also toggle playback on the underlying screen.
 - Test a conflicting mapping and a missing file. Verify that the player
   still starts and that confirm and back remain usable.

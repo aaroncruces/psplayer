@@ -238,7 +238,65 @@ try {
     await delay(350);
     if (process.argv[3] === 'demo') {
         await checkAlbum();
-    } else if (process.argv[3] === 'formats') {
+    } else if (['aac', 'adts'].includes(process.argv[3])) {
+        const standalone = process.argv[3] === 'adts';
+        await capture('aacRows', 'cb018f0e3cbe9f362a90339d4c4d68b5b263f1fdfacc5552138f9e1d0566377b');
+        assert.doesNotMatch(log(), /sceKernelLoadModule\(.*codecs\/aac\.prx/);
+        for (const hz of [44100, 48000]) {
+            const start = log().length;
+            await press('cross');
+            await press('rtrigger');
+            await capture('aac' + hz, hz === 44100
+                ? 'd97e707b630f899f75239c2bcca30bde76c34ccbd7cd8f5a600f14a97c21d049'
+                : standalone ? '4477f22efe68a832d2de377fea5e137a933f833dd900c095ba6156a222a3884c'
+                    : '88d8a69a3e082c483878b44d2a9821dd12fd04c7b22ce267c28b703a2313414b', 'progress');
+            const part = log().slice(start);
+            const calls = [...part.matchAll(/([0-9a-f]+)=sceAudioSRCOutputBlocking\(00008000, ([0-9a-f]+)\)/gi)];
+            assert.ok(calls.length > 10, 'Expected AAC output at ' + hz);
+            assert.ok(part.includes('00000000=sceAudioSRCChReserve(1024, ' + hz + ', 2)'));
+            const banks = new Set(calls.map(call => call[2]));
+            assert.equal(banks.size, 2, 'Both speaker banks must be used');
+            const address = parseInt(calls.at(-1)[2], 16);
+            const data = await request('memory.read', {address, size: 4096});
+            const pcm = Buffer.from(data.base64, 'base64');
+            const left = Array.from({length: 1024}, (_, i) => pcm.readInt16LE(i * 4));
+            const cycles = left.filter((v, i) => v > 0 && left[i - 1] <= 0).length;
+            console.log('AAC', hz, 'blocks', calls.length, 'peak', Math.max(...left), 'cycles', cycles);
+            assert.ok(Math.abs(cycles - 440 * 1024 / hz) < 1.2 && Math.max(...left) > 1000);
+            await press('square');
+            await press('ltrigger');
+            await press('down');
+        }
+        // Unsupported M4A must never skip to the recovery MP3 by itself.
+        const before = log().length;
+        await press('cross');
+        assert.doesNotMatch(log().slice(before), /sceAudioSRCOutputBlocking|PSPlayerAAC/);
+        await press('down');
+        await press('cross');
+        assert.match(log().slice(before), /sceAudioSRCChReserve\(1152, 44100, 2\)/);
+        await press('square');
+        console.log('PASS stereo AAC, lossless rejection and recovery to MP3');
+    } else if (process.argv[3] === 'wma') {
+        // Browsing reads the two real headers without starting the decoder.
+        await capture('wmaRows', 'f9370a8b57a6ba21f75955dcafd8d0eaa164791832f48d25753d27cbed42e918');
+        assert.doesNotMatch(log(), /sceKernelLoadModule\(.*codecs\/wma\.prx/);
+        // A missing native service must leave each selected song in place.
+        for (const rate of [44100, 48000]) {
+            await press('cross');
+            await press('rtrigger');
+            await capture('wma' + rate, rate === 44100
+                ? 'f17ea95246f74b1aed8652134545d0978d20dcec9d1ecc543f2c5faeaf3856d8'
+                : 'd630590a89cd319739d84f504bdf34c016352b386173218b670db8dc2b8a429c');
+            assert.doesNotMatch(log(), /=sceAudioSRCOutputBlocking/);
+            await press('ltrigger');
+            await press('down');
+        }
+        // Only the explicit third selection can start the recovery MP3.
+        await press('cross');
+        assert.match(log(), /=sceAudioSRCOutputBlocking/);
+        await press('square');
+        console.log('PASS WMA rows, missing decoder, MP3 recovery');
+    } else if (['formats', 'missing-flac'].includes(process.argv[3])) {
         await checkFormats();
     } else if (process.argv[3] === 'exit') {
         await checkExit();
@@ -543,6 +601,9 @@ async function checkResume() {
  */
 async function checkFormats() {
     await capture('formatRows', 'fca64e76db5598664a5324fbb2db64956020a6c137128f6c5eab05e12c395f6a');
+    // Merely reading both FLAC headers must leave the decoder on disk.
+    const missing = process.argv[3] === 'missing-flac';
+    assert.doesNotMatch(log(), /sceKernelLoadModule\(.*codecs\/flac\.prx/);
     let played = 0;
     for (const codec of ['flac', 'wav', 'mp3']) {
         for (const hz of [44100, 48000]) {
@@ -553,6 +614,25 @@ async function checkFormats() {
             // while WAV and FLAC each supply 1024 interleaved pairs.
             const pairs = codec === 'mp3' ? 1152 : 1024;
             const calls = [...part.matchAll(/([0-9a-f]+)=sceAudioSRCOutputBlocking\(00008000, ([0-9a-f]+)\)/gi)];
+            // Missing code must fail just this row. A silent automatic
+            // skip would accidentally play the WAV further down the list.
+            if (missing && codec === 'flac') {
+                assert.match(part, /sceKernelLoadModule\(.*codecs\/flac\.prx/);
+                assert.equal(calls.length, 0);
+                await capture('missingFlac' + hz);
+                await press('down');
+                continue;
+            }
+            // One start for two FLAC songs. The first WAV takes over
+            // only after the PSP has stopped and unloaded that same ID.
+            if (!missing && codec === 'wav' && hz === 44100) {
+                const starts = [...log().matchAll(/sceKernelStartModule\(([0-9a-f]+),.*PSPlayerFLAC/gi)];
+                assert.equal(starts.length, 1);
+                const id = starts[0][1];
+                const stop = part.indexOf('sceKernelStopModule(' + id);
+                const unload = part.indexOf('sceKernelUnloadModule(' + id + ')');
+                assert.ok(stop >= 0 && unload > stop && part.indexOf('sceAudioSRCChReserve(') > unload);
+            }
             // This PPSSPP version rejects 48 kHz MP3 in the firmware
             // call. Only that specific failure counts as a known limitation.
             if (!calls.length && codec === 'mp3' && hz === 48000 &&
@@ -577,7 +657,7 @@ async function checkFormats() {
             await press('square');
             await press('rtrigger');
             await capture(codec + hz, null, 'progress');
-            const atlas = await request('memory.read', {address: pageB + 64 * 1024, size: 4096});
+            const atlas = await request('memory.read', {address: pageB + 64 * 1024, size: 8192});
             assert.ok(Buffer.from(atlas.base64, 'base64').equals(readFileSync(theme + 'formats.rgba4444')));
             played++;
             console.log('Output', codec, hz, calls.length, 'blocks, peak', Math.max(...left));
@@ -585,6 +665,8 @@ async function checkFormats() {
             await press('down');
         }
     }
+    // MP3 and WAV must work without the optional package in either mode.
+    assert.equal((log().match(/sceKernelStartModule\(.*PSPlayerFLAC/g) || []).length, missing ? 0 : 1);
     console.log('Format probe completed with audio output for ' + played + ' of 6 combinations');
 }
 

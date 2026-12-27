@@ -1,9 +1,9 @@
 /**
  * @file decoder.c
- * @brief Turn an MP3, WAV or FLAC file into numbers the PSP can play.
+ * @brief Turn an MP3, AAC, WAV, WMA or FLAC file into numbers the PSP can play.
  *
- * WAV and FLAC use pcm_reader.c to supply stereo pairs. Only MP3 uses
- * the firmware setup steps below. All three share one output channel.
+ * AAC, WAV, WMA and FLAC use pcm_reader.c to supply stereo pairs. Only MP3 uses
+ * the firmware setup steps below. All five share one output channel.
  *
  * An MP3 stores sound in a compact form. The speakers need a steady sequence
  * of values instead. The PSP's built-in MP3 decoder does the conversion. It
@@ -256,7 +256,7 @@ static int refill(int fd, int handle) {
  * variable tells us how far we got in both cases.
  */
 void decoder_close(void) {
-    /* Only WAV and FLAC own a PCM reader. Its negative stage skips all
+    /* All formats except MP3 use the PCM reader. Its negative stage skips all
      * MP3 tests below and reaches the shared reset to CLOSED. */
     if (stage == PCM_OPEN) pcm_close();
     /* These are separate if statements. A song that reached
@@ -289,7 +289,7 @@ void decoder_close(void) {
  * keeps track of exactly what needs undoing.
  *
  * MP3 restarts need a few silent packets before the first audible one.
- * WAV and FLAC readers seek directly to the requested pair.
+ * WAV and FLAC seek to a sample pair. WMA seeks in milliseconds and AAC by packet.
  *
  * @param[in,out] second Whole seconds below 86,400, reset to zero on fallback.
  * @param running Audio worker permission check, false when stopped.
@@ -302,9 +302,13 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
      * nothing, so neither early return should invoke cleanup. */
     if (!path || stage != CLOSED) return -1;
     AudioFormat format = audio_format(path);
+    /* Reuse the resident module between two FLACs. WAV, AAC, WMA and
+     * MP3 can give it back before reserving any playback resources. */
+    if (format != AUDIO_FLAC) pcm_release();
     /* WAV already contains samples. FLAC uses the CPU to reconstruct them.
-     * Both bypass all PSP MP3 module and packet setup below. */
-    if (format == AUDIO_WAV || format == AUDIO_FLAC) {
+     * WMA and AAC have native modules. All four bypass MP3 setup. */
+    if (format == AUDIO_WAV || format == AUDIO_FLAC || format == AUDIO_WMA ||
+        format == AUDIO_AAC || format == AUDIO_ADTS) {
         int speed = pcm_open(path, format, *second);
         /* A failed reader has already cleaned up. Keep CLOSED for retry. */
         if (speed > 0) stage = PCM_OPEN;

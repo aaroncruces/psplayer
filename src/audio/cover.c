@@ -1,49 +1,28 @@
 /**
  * @file cover.c
- * @brief Turn a folder picture into the square cover you see on Now Playing.
+ * @brief Show the same album picture again without decoding it again.
  *
- * Imagine opening an album with a 1200 by 1200 JPEG. Ask the decoder for
- * a quarter of the width and height. That gives us 300 colors per row.
- * We sample the 168 colors we need from each useful row and then reuse
- * the same small buffer. Progressive JPEGs need extra working memory
- * inside the decoder even when we ask for a smaller picture.
+ * Start with track_info_load() on the file worker. A second Kaizin song
+ * can use the square already in RAM. After Under Blue has replaced it,
+ * cover_load() can read Kaizin's saved colors from the application folder.
+ * Only a missing, changed or damaged entry needs codecs/artwork.prx.
  *
- * Start at cover_load(). It looks for a file, then decode_jpeg() or
- * decode_png() reads it. Both use prepare_crop() to work out where to look
- * in the photo and sample_row() to copy the useful pixels. The PSP graphics
- * chip later draws from that finished copy, called a texture. Opening a file
- * is never part of drawing the screen.
- *
- * Album files are read-only. We keep one finished cover in RAM and never
- * write a thumbnail beside the songs. Switching songs in the same folder can
- * reuse it. Switching folders can replace its contents. The old frame must
- * finish drawing and the screen must let go of the old cover before this
- * file thread can start changing those pixels.
+ * One worker owns the page below. Main releases its previous reference
+ * after drawing finishes, before the worker changes albums. The worker
+ * lends the page to the reader, unloads that reader and tells the graphics
+ * chip where to find the finished colors. A failed save still leaves the
+ * picture usable. A failed read leaves the screen free to show a placeholder.
+ * No code here writes to the music folder or runs in the drawing loop.
  */
-#include "cover.h"
+#include "artwork.h"
 #include "files/music_folder.h"
 #include "mp3_player.h"
 
 #include <pspkernel.h>
-#include <setjmp.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <jpeglib.h>
-#include <png.h>
-
-/* This is the largest row or column we sample. PNG supplies original
- * rows. JPEG can reduce each edge by up to eight before returning rows. */
-#define DECODE_LIMIT 512
-#define JPEG_SOURCE_LIMIT (8 * DECODE_LIMIT)
-/* A row can contain four channels with one byte per channel. The decoder
- * may write at most 2,048 bytes into it. */
-#define ROW_BYTES (DECODE_LIMIT * 4)
-/* Multi-scan files keep intermediate numbers for the full image. Allow
- * up to 9 MiB for those numbers. Give libjpeg another MiB of headroom
- * for its allocation decisions. This setting is guidance, not a fixed
- * allocation or a hard cap on all of the library's internal memory. */
-#define JPEG_COEFFICIENT_LIMIT (9L * 1024 * 1024)
-#define JPEG_MEMORY_LIMIT (JPEG_COEFFICIENT_LIMIT + 1024 * 1024)
+#include <unistd.h>
 
 /* Reject a build that could place visible texels beyond the end of their
  * storage. The graphics chip requires power-of-two dimensions. */
@@ -74,553 +53,338 @@ static const TexturePage cover_page = {
 };
 static const TextureRegion cover_region = {&cover_page, 0, 0, COVER_SIZE, COVER_SIZE};
 
-/** Source coordinates for the square crop. Several texels can share a row. */
-typedef struct crop {
-    unsigned short x[COVER_SIZE]; /**< Source column for each output column. */
-    unsigned short y[COVER_SIZE]; /**< Source row for each output row. */
-    unsigned int next;            /**< First destination row still needed. */
-} Crop;
+/* Each name has its own slot so adding cover.jpg invalidates a cached
+ * PNG too. A missing or empty file leaves both fields zero. */
+typedef struct source_stamp {
+    SceOff bytes;           /**< Full file length, including metadata. */
+    ScePspDateTime changed; /**< The PSP's last modification date and time. */
+} SourceStamp;
+
+/* These are disposable PSP-native files. Zero every byte before filling
+ * the fields so even the padding between fields compares consistently.
+ *
+ *  [ identity | checksum ][ 168 rows × 256 colors × 2 bytes ]
+ *  ^ file starts here     ^ read 86,016 bytes directly into pixels
+ *  Rows 168 through 255 of the RAM page never need to travel to disk.
+ */
+typedef struct cover_key {
+    char folder[MUSIC_PATH_SIZE];         /**< Full path catches filename collisions. */
+    SourceStamp source[ARTWORK_SOURCES];  /**< In JPEG, JPEG alias, PNG order. */
+    unsigned int version;                 /**< Change when conversion rules change. */
+    unsigned int side, stride;            /**< Visible and stored row widths in colors. */
+} CoverKey;
+
+typedef struct cover_header {
+    CoverKey key;           /**< Which album and source files produced the rows. */
+    unsigned int checksum;  /**< Detect damaged colors before drawing them. */
+} CoverHeader;
+
+/* The file worker starts in the application directory. These names are
+ * fixed, never taken from an album or from a saved file. Reserve a whole
+ * entry for the temporary write even when the directory is full. */
+#define ART_DIRECTORY "cache/artwork"
+#define ART_PENDING ART_DIRECTORY "/pending.tmp"
+#define ART_ROWS (COVER_SIZE * COVER_TEXTURE_SIZE * sizeof(*pixels))
+#define ART_BUDGET (64u * 1024 * 1024)
+#define ART_CAPACITY (ART_BUDGET / (sizeof(CoverHeader) + ART_ROWS) - 1)
+_Static_assert(ART_BUDGET >= 2 * (sizeof(CoverHeader) + ART_ROWS), "Allow a cover and its replacement.");
+
+/* Each item is just the eight-digit filename as a number. The last item
+ * was used most recently. Remembering this in RAM avoids writing a date
+ * to the card every time a listener revisits an album. */
+static unsigned int recent[ART_CAPACITY];
+static size_t used;  /* Only [0, used) contains known names. */
+static int indexed;  /* Set once a complete directory listing succeeded. */
 
 /**
- * @brief Work out which original pixels will fill the square on screen.
+ * @brief Turn a sequence of bytes into a repeatable 32-bit number.
  *
- * Imagine a 240 by 168 photo. The largest square we can take is 168 pixels
- * wide. That leaves 72 columns to remove. Taking 36 off each side keeps the
- * center. Output column 0 reads original column 36, and column 167 reads
- * column 203.
+ * For an album path this gives a short filename. For the saved rows it
+ * lets us detect an accidental change to a pixel. Two paths could give
+ * the same number, so the header must also match the entire path.
  *
- * We only need to calculate these positions once. Store them in x and y so
- * the row reader can look up a position without repeating the divisions for
- * every pixel.
- *
- * @param[out] crop Arrays in which to record the original row and column numbers.
- * @param width Validated source width in pixels.
- * @param height Validated source height in pixels.
+ * @param data Borrowed folder string or RGB565 rows.
+ * @param size How many bytes to include, excluding a string's final zero.
+ * @return The FNV-1a value, including ordinary unsigned wraparound.
  */
-static void prepare_crop(Crop *crop, unsigned int width, unsigned int height) {
-    /* Here width and height describe what the decoder returns. For
-     * 240 × 168 there is no vertical margin. Right edges are exclusive.
-     *
-     *     0     36                   204    240
-     *     ┌──────┬────────────────────┬──────┐
-     *     │ skip │  keep 168 columns  │ skip │
-     *     │  36  │    36 ... 203      │  36  │
-     *     └──────┴────────────────────┴──────┘
-     *            ↓                    ↓
-     *         output 0          stop before 168
-     *
-     * A tall cover has the same margins above and below instead. */
-    /* Choose the shorter side so the square never reaches past either
-     * edge. Integer division drops a fraction. If we need to remove an
-     * odd number of columns, the extra one comes off the right. */
-    unsigned int side = width < height ? width : height;
-    /* Count from output position 0 to 167. First find how far that
-     * position lies inside the square. For a 336-pixel square each step
-     * advances by two original pixels. Then add the margin we skipped on
-     * the left or top. */
-    for (unsigned int i = 0; i < COVER_SIZE; ++i) {
-        unsigned int offset = i * side / COVER_SIZE;
-        crop->x[i] = (width - side) / 2 + offset;
-        crop->y[i] = (height - side) / 2 + offset;
+static unsigned int cover_hash(const void *data, size_t size) {
+    const unsigned char *bytes = data; /* Look at one byte regardless of its original type. */
+    unsigned int hash = 2166136261u;   /* FNV-1a's 32-bit starting value. */
+    /* Mix in the next byte, then multiply by the FNV prime. Stop before
+     * index size, the first byte outside the caller's data. */
+    for (size_t i = 0; i < size; ++i) {
+        hash = (hash ^ bytes[i]) * 16777619u;
     }
-    crop->next = 0;
+    /* The same bytes in the same order always give the same answer. */
+    return hash;
 }
 
 /**
- * @brief Make one color the PSP can store in two bytes.
+ * @brief Count the player's existing covers once before allowing a write.
  *
- * A PNG can say how much of the background shows through a pixel. That
- * fourth value is called alpha. Our final picture has room for only red,
- * green and blue, so we work out how the pixel would look on white first.
- * Half-transparent red becomes pink.
+ * Only eight hexadecimal digits followed by .art belong to this cache.
+ * At startup the previous session's files all have equal priority. Each
+ * actual visit moves one to the back of the list. A failed listing disables
+ * saving for this request because we cannot safely choose a file to evict.
  *
- * The PSP format here is RGB565. The digits tell us how the 16 available
- * bits are shared. Red gets five, green gets six and blue gets five. Each
- * shift below moves one color into its place in that single number.
- *
- * @param p Three color bytes with an optional fourth alpha byte.
- * @param channels Three for opaque JPEG, four for normalized PNG.
- * @return PSP RGB565 with red in the low five bits.
+ * @return One when every existing entry fits in the in-memory list.
  */
-static unsigned short cover_pixel(const unsigned char *p, int channels) {
-    unsigned int red = p[0], green = p[1], blue = p[2];
-    /* The fourth byte exists only when channels is four. Test that first.
-     * An alpha of 255 means entirely visible, so those colors stay as
-     * they are. */
-    if (channels == 4 && p[3] != 255) {
-        unsigned int alpha = p[3];
-        /* For each color, 255 minus its value is how far it is from
-         * white. Keep only the fraction given by alpha, then subtract
-         * that distance from white. Adding 127 before dividing by 255
-         * rounds to the nearest whole number. */
-        red = 255 - ((255 - red) * alpha + 127) / 255;
-        green = 255 - ((255 - green) * alpha + 127) / 255;
-        blue = 255 - ((255 - blue) * alpha + 127) / 255;
+static int index_covers(void) {
+    /* Reopening albums after this first scan needs no directory walk. */
+    if (indexed) return 1;
+    int dir = sceIoDopen(ART_DIRECTORY);
+    /* A missing directory or unavailable card can still allow RAM playback. */
+    if (dir < 0) return 0;
+    used = 0;
+    int result; /* Positive means a name, zero means end, negative means error. */
+    /* Ask for one entry each time. Clear device-specific pointers before
+     * calling the PSP. Stop at the end, an error or a full list. */
+    for (;;) {
+        SceIoDirent item = {0};
+        result = sceIoDread(dir, &item);
+        /* Both end and failure still need a directory close. */
+        if (result <= 0) break;
+        const char *name = item.d_name; /* Valid only for this iteration. */
+        /* Leave temporary files and unrelated names entirely alone. */
+        if (strspn(name, "0123456789abcdefABCDEF") != 8 || strcasecmp(name + 8, ".art")) continue;
+        /* More entries than this build allows means reads only. */
+        if (used == ART_CAPACITY) break;
+        recent[used++] = strtoul(name, NULL, 16);
     }
-    /* Shifting right drops low precision bits. Shift the remaining green
-     * bits left by five and blue by eleven so the three fields occupy
-     * disjoint parts of one 16-bit word. */
-    return (red >> 3) | ((green >> 2) << 5) | ((blue >> 3) << 11);
+    sceIoDclose(dir);
+    /* A positive result here means we stopped early with an extra file. */
+    indexed = result == 0;
+    return indexed;
 }
 
 /**
- * @brief Copy the parts of this row that the finished cover needs.
+ * @brief Keep this album at the newest end of the eviction list.
  *
- * Suppose the source is only two pixels tall. To fill 168 rows, the screen
- * needs the first source row 84 times. A single if would fill only one. The
- * while loop writes all 84 before the decoder replaces row with the second
- * source row. When shrinking a large image some source rows are never
- * needed, and this loop runs zero times.
+ * Visiting A after A, B, C leaves B, C, A. At capacity a new D can
+ * replace B. This ordering lasts until exit. We never rewrite a healthy
+ * entry just to remember a visit.
  *
- * An interlaced PNG supplies its picture in stages, called passes. Each pass
- * fills only some positions. For such a file the two continue statements
- * protect the colors that belong to a different pass.
- *
- * @param[in,out] crop Row cursor and immutable source coordinates.
- * @param row Colors for this line. The decoder reuses this space on its next read.
- * @param y Zero-based source row.
- * @param channels Bytes per source pixel, three or four.
- * @param pass Adam7 pass from zero to six, or -1 for a complete row.
+ * @param id Number used in the cache filename.
+ * @return Zero if a full directory could not make room for this entry.
  */
-static void sample_row(Crop *crop, const unsigned char *row, unsigned int y,
-                       int channels, int pass) {
-    /* next is the first row still missing from the finished square. Check
-     * it is below 168 before looking it up. If it wants this source row
-     * y, fill it and check again. Once it wants a later y, return to the
-     * decoder for more data. */
-    while (crop->next < COVER_SIZE && crop->y[crop->next] == y) {
-        /* Use next before incrementing it. Row 1 begins at slot 256, even
-         * though we draw only 168 colors from row 0. Move next forward
-         * here so a continue also makes progress. */
-        unsigned short *dest = pixels + crop->next++ * COVER_TEXTURE_SIZE;
-        /* A pass of -1 means every position is available. For an
-         * interlaced file, skip an entire row when this pass has no
-         * colors for it. */
-        if (pass >= 0 && !PNG_ROW_IN_INTERLACE_PASS(y, pass)) continue;
-        /* Stop at the crop edge. The unused 88 texels at the right of each
-         * stored row never appear on screen. */
-        for (int i = 0; i < COVER_SIZE; ++i) {
-            unsigned int x = crop->x[i];
-            /* Adam7 also splits columns. Ignore any byte left over from an
-             * earlier row until this pass supplies the requested x. */
-            if (pass >= 0 && !PNG_COL_IN_INTERLACE_PASS(x, pass)) continue;
-            /* Column x begins x times channels bytes into the source row.
-             * For example the third RGB pixel starts at byte 6. Put the
-             * converted color in column i of our destination. */
-            dest[i] = cover_pixel(row + x * channels, channels);
-        }
+static int remember_cover(unsigned int id) {
+    size_t i = 0; /* First possible match or the oldest item if full. */
+    /* Move past other albums until this one turns up or the list ends. */
+    while (i < used && recent[i] != id) ++i;
+    /* A new album needs an empty slot. Replacing existing art uses its own. */
+    if (i == used && used == ART_CAPACITY) {
+        char oldest[sizeof(ART_DIRECTORY "/00000000.art")];
+        snprintf(oldest, sizeof(oldest), ART_DIRECTORY "/%08x.art", recent[0]);
+        /* A failed removal leaves the old order and the disk limit intact. */
+        if (sceIoRemove(oldest) < 0) return 0;
+        i = 0;
     }
-}
-
-/* setjmp saves a place in decode_jpeg() to return to if the library
- * fails. The decoder record must still be usable when we get back there.
- * Both variables live outside the function and survive that jump. This
- * works because just one file thread decodes a picture at a time. */
-static struct jpeg_decompress_struct jpeg;
-static jmp_buf jpeg_failure;
-
-/**
- * @brief Bring a failed JPEG read back to our own cleanup code.
- *
- * The JPEG library calls this function when it cannot continue. Its usual
- * response would end the program, stopping the music because of a broken
- * picture. Instead we go back to the recovery point installed by
- * decode_jpeg(). That function can clean up and let the caller try a PNG.
- *
- * @param codec JPEG library data. This handler uses the saved jump location
- *        instead.
- */
-static void jpeg_error(j_common_ptr codec) {
-    /* The library requires this argument even though we have only one
-     * active decoder. Casting to void says we intentionally ignore it.
-     * longjmp makes the earlier setjmp call return 1 this time. */
-    (void)codec;
-    longjmp(jpeg_failure, 1);
-}
-
-/**
- * @brief Stop work on an old cover while a progressive JPEG is opening.
- *
- * Switching albums can happen before libjpeg returns even the first row.
- * Its progress callback gives us a chance to leave during those early
- * passes. Use the same cleanup path as a failed read so no unfinished
- * picture becomes the next song's cover.
- *
- * @param codec Current decoder. Its client_data borrows the worker's
- *        cancellation flag for the lifetime of this decode.
- */
-static void jpeg_progress(j_common_ptr codec) {
-    const atomic_uint *cancelled = codec->client_data;
-    /* A value of one means the worker has a newer request or is exiting.
-     * Otherwise return normally and let the decoder continue this pass. */
-    if (atomic_load_explicit(cancelled, memory_order_relaxed)) jpeg_error(codec);
-}
-
-/**
- * @brief Convert a row of printer colors into the three colors of the
- *        screen.
- *
- * Some JPEGs describe ink on paper. Their four numbers represent cyan,
- * magenta, yellow and black (CMYK). Cyan takes away red light, magenta takes
- * away green and yellow takes away blue. Black darkens all three. We
- * estimate how much light remains for each screen color.
- *
- * The old row needs four bytes per pixel and the new row needs three.
- * Reading from left to right lets us reuse the same array safely. For
- * instance, the second input begins at byte 4 while its output starts at
- * byte 3.
- *
- * @param row One row of ink values. Its first bytes become the new RGB colors.
- * @param width Number of pixels in the row.
- * @param inverted Nonzero for Adobe's inverted channel convention.
- */
-static void cmyk_to_rgb(unsigned char *row, unsigned int width, int inverted) {
-    /* Each turn reads one four-byte pixel. Save its black value before
-     * changing any of the row. In an ordinary file we subtract ink from
-     * 255 to find the light left over. Adobe files can store that
-     * reversed value already. */
-    for (unsigned int x = 0; x < width; ++x) {
-        const unsigned char *p = row + 4 * x;
-        unsigned int light = inverted ? p[3] : 255 - p[3];
-        /* Repeat for the three screen colors. Multiplying by light
-         * darkens each by the same amount of black. Dividing by 255
-         * brings the answer back into the 0 to 255 range. */
-        for (int i = 0; i < 3; ++i) {
-            unsigned int color = inverted ? p[i] : 255 - p[i];
-            row[3 * x + i] = (color * light + 127) / 255;
-        }
+    /* Slide the newer names left one place over the old occurrence.
+     * memmove permits overlap. A new name in a non-full list just appends. */
+    if (i < used) {
+        memmove(recent + i, recent + i + 1, (used - i - 1) * sizeof(*recent));
+        --used;
     }
-}
-
-/**
- * @brief Read a JPEG one line at a time and keep the colors needed for the
- *        cover.
- *
- * The header at the start of the file tells us the size and type of the
- * image. Once we know it fits, we ask libjpeg for a row, copy the useful
- * pixels and reuse the row for the next read. The final check matters
- * because a damaged file can still produce plausible looking rows.
- *
- * A 1200-pixel JPEG is too wide for the row buffer. Let libjpeg reduce it
- * during decoding. A progressive image still needs room for detail from
- * earlier passes, so check that separately before starting the decoder.
- *
- * @param file Open stream at the first byte, closed by cover_load.
- * @param cancelled Number main changes to 1 to ask us to stop reading the picture.
- * @return 1 for a complete image, 0 after cancellation or decode failure.
- */
-static int decode_jpeg(FILE *file, const atomic_uint *cancelled) {
-    /* Start with the library's usual error handling, then replace just
-     * the function it calls for fatal errors. errors must stay in scope
-     * while the decoder might use it. */
-    struct jpeg_error_mgr errors;
-    jpeg.err = jpeg_std_error(&errors);
-    errors.error_exit = jpeg_error;
-    /* On the first visit setjmp returns zero. A fatal library error
-     * returns here a second time with a nonzero value, bypassing the
-     * unfinished read. */
-    if (setjmp(jpeg_failure)) {
-        jpeg_destroy_decompress(&jpeg);
-        /* The caller still owns the file. Report failure so it can close
-         * the stream and consider a PNG in the same folder. */
-        return 0;
-    }
-    jpeg_create_decompress(&jpeg);
-    jpeg.mem->max_memory_to_use = JPEG_MEMORY_LIMIT;
-    jpeg_stdio_src(&jpeg, file);
-    /* A JPEG larger than 4096 on either edge would exceed our row limit
-     * even at one eighth size. Reject it before allocating image data. */
-    if (jpeg_read_header(&jpeg, TRUE) != JPEG_HEADER_OK ||
-        jpeg.image_width > JPEG_SOURCE_LIMIT || jpeg.image_height > JPEG_SOURCE_LIMIT ||
-        atomic_load_explicit(cancelled, memory_order_relaxed)) goto failed;
-
-    /* Multiple scans build a picture in stages. The decoder keeps blocks
-     * of numbers called coefficients until it has all the stages. A normal
-     * single-pass JPEG can be read row by row without that extra storage. */
-    if (jpeg_has_multiple_scans(&jpeg)) {
-        /* Count every color channel at full resolution to be conservative.
-         * JPEG groups at most four 8-pixel blocks along each edge, so round
-         * both edges up to 32. A 1200-pixel side becomes 1216. The earlier
-         * 4096 limit keeps this multiplication within a PSP integer. */
-        size_t width = (jpeg.image_width + 31) & ~31u;
-        size_t height = (jpeg.image_height + 31) & ~31u;
-        size_t bytes = width * height * jpeg.num_components * sizeof(JCOEF);
-        /* Leave memory for the playing song. A rejected picture can still
-         * fall back to another file in the folder. */
-        if (bytes > JPEG_COEFFICIENT_LIMIT) goto failed;
-    }
-
-    /* Start with a scale of 1/1 so smaller files keep their original rows. */
-    jpeg.scale_num = 1;
-    jpeg.scale_denom = 1;
-    /* Trace a 1200 × 1200 cover through the row decoder.
-     *
-     *   divisor 1      2       4
-     *   width 1200 → 600 → 300     fits the 512-pixel limit
-     *                        ↓
-     *                  one row at a time
-     *                        ↓
-     *                  168 × 168 crop → 256 × 256 page in RAM
-     *
-     * These are candidate widths. Only the chosen size is decoded.
-     * Reducing the output does not remove the separate working space
-     * a progressive image needed in the check above. */
-    /* Double the divisor until both edges fit. For 1200, dividing by
-     * two still gives 600. Four gives 300. Compare before division so
-     * a 513-pixel edge never rounds down to the allowed 512. */
-    while (jpeg.image_width > DECODE_LIMIT * jpeg.scale_denom ||
-           jpeg.image_height > DECODE_LIMIT * jpeg.scale_denom) {
-        jpeg.scale_denom *= 2;
-    }
-    /* libjpeg calls this local monitor during long reads. Its generic
-     * data pointer carries the worker's flag, which we only read. Both
-     * stay valid until jpeg_destroy_decompress releases this decoder. */
-    struct jpeg_progress_mgr progress = {.progress_monitor = jpeg_progress};
-    jpeg.client_data = (void *)cancelled;
-    jpeg.progress = &progress;
-
-    /* A gray JPEG can repeat the brightness in all three colors. CMYK and
-     * YCCK are two ways to store printer colors. Ask for the four ink
-     * values in both cases and convert them below. */
-    int cmyk = jpeg.jpeg_color_space == JCS_CMYK || jpeg.jpeg_color_space == JCS_YCCK;
-    jpeg.out_color_space = cmyk ? JCS_CMYK : JCS_RGB;
-    /* Check the actual output before allowing the first row write. This
-     * also protects the fixed buffer if a decoder cannot honor the scale. */
-    if (!jpeg_start_decompress(&jpeg) || jpeg.output_width > DECODE_LIMIT ||
-        jpeg.output_height > DECODE_LIMIT || jpeg.output_components != (cmyk ? 4 : 3)) goto failed;
-    Crop crop;
-    prepare_crop(&crop, jpeg.output_width, jpeg.output_height);
-    /* unsigned char row holds the actual bytes. line points to its first
-     * byte. libjpeg expects an array of pointers, one per line requested.
-     * Giving it &line for a single line satisfies that interface with no
-     * second copy. */
-    unsigned char row[ROW_BYTES];
-    JSAMPROW line = row;
-    /* Each successful read advances output_scanline by one. Stop at the
-     * declared height even if no later row contributes to the crop. */
-    while (jpeg.output_scanline < jpeg.output_height) {
-        /* The read advances output_scanline, so save its old index. */
-        unsigned int y = jpeg.output_scanline;
-        /* The left side of || runs first. A cancellation skips the read
-         * altogether. A short read also leaves the texture incomplete.
-         * Both paths release the decoder below. */
-        if (atomic_load_explicit(cancelled, memory_order_relaxed) ||
-            jpeg_read_scanlines(&jpeg, &line, 1) != 1) goto failed;
-        /* Only four-component input needs conversion. After this point the
-         * sampler can always step three bytes per JPEG pixel. */
-        if (cmyk) cmyk_to_rgb(row, jpeg.output_width, jpeg.saw_Adobe_marker);
-        sample_row(&crop, row, y, 3, -1);
-    }
-    /* libjpeg can invent data to complete a row when a file is cut short.
-     * Even if it returned all rows, reject a warning so a usable PNG can
-     * take its place. */
-    if (!jpeg_finish_decompress(&jpeg) || errors.num_warnings) goto failed;
-    jpeg_destroy_decompress(&jpeg);
-    /* The decoder owns no more memory. The completed pixels still live in
-     * our separate texture page. */
+    recent[used++] = id;
+    /* The caller may now publish the file under its final name. */
     return 1;
-
-failed:
-    /* Destroy also frees a decoder abandoned before the last scanline. */
-    jpeg_destroy_decompress(&jpeg);
-    return 0;
 }
 
 /**
- * @brief Read a PNG and give the crop code the same four values for every
- *        pixel.
+ * @brief Copy a verified saved square straight into the graphics page.
  *
- * A black and white PNG might store just a brightness. Another might store a
- * number that means "look up this color in a table". We ask libpng to turn
- * both into red, green, blue and opacity. That gives every pixel a
- * predictable address, four bytes after its neighbor.
+ * If someone replaces cover.png, even a correctly sized old texture may
+ * show the wrong album art. Compare all three source stamps before reading
+ * any colors. A short read or a damaged row leaves the page unpublished.
  *
- * For an ordinary image we visit the rows once. Some files store a rough
- * picture first and fill gaps in later passes. This scheme is called Adam7.
- * Its outer loop makes seven passes. The inner loop visits the rows for one
- * pass. Only the positions supplied in that pass can be copied.
- *
- * @param file Open file at its first byte. The calling function closes it.
- * @param cancelled Number checked before each row. A value of 1 asks us to stop.
- * @return 1 for a complete image, 0 for failure or cancellation.
+ * @param path Application-relative name ending in .art.
+ * @param key Current folder and picture details.
+ * @return One for a complete match, zero to try the original images.
  */
-static int decode_png(FILE *file, const atomic_uint *cancelled) {
-    /* png keeps track of the reading process and info describes the
-     * picture. Create both before saving the error recovery point so a
-     * jump back still leaves us the two addresses we need to release. */
-    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
-    /* No handle exists yet. This is the only allocation failure that needs
-     * no cleanup. */
-    if (!png) return 0;
-    png_infop info = png_create_info_struct(png);
-    /* The decoder exists even if allocating its metadata failed. Let the
-     * failure label release whichever objects were created. */
-    if (!info) goto failed;
-    /* Install the recovery point before parsing any file data. A fatal PNG
-     * error jumps here and follows the same cleanup path. */
-    if (setjmp(png_jmpbuf(png))) goto failed;
-    png_init_io(png, file);
-    /* Set the size limit before reading the header. Ignore extra
-     * information such as written comments or color profiles. Keep what
-     * determines the pixels, including the color table and transparency. */
-    png_set_user_limits(png, DECODE_LIMIT, DECODE_LIMIT);
-    png_set_keep_unknown_chunks(png, PNG_HANDLE_CHUNK_NEVER, NULL, -1);
-    png_read_info(png, info);
-    unsigned int width = png_get_image_width(png, info);
-    unsigned int height = png_get_image_height(png, info);
-    int type = png_get_color_type(png, info);
-
-    /* Ask for one byte per color. Expand table entries to their colors,
-     * tiny gray values to the full brightness range, and one gray value
-     * to three equal red, green and blue values. */
-    png_set_strip_16(png);
-    png_set_expand(png);
-    png_set_gray_to_rgb(png);
-    /* An image may have an alpha byte for every pixel or name a special
-     * color that should be transparent (tRNS). When it has neither, ask
-     * libpng to add a fourth byte of 255. That means fully visible. */
-    if (!(type & PNG_COLOR_MASK_ALPHA) && !png_get_valid(png, info, PNG_INFO_tRNS)) {
-        png_set_add_alpha(png, 255, PNG_FILLER_AFTER);
-    }
-    int passes = png_set_interlace_handling(png);
-    png_read_update_info(png, info);
-    /* Check the transformed layout before letting libpng write to a fixed
-     * array. A single unexpectedly wide row could overwrite the worker
-     * stack. */
-    if (png_get_rowbytes(png, info) != width * 4 || width > DECODE_LIMIT ||
-        height > DECODE_LIMIT) goto failed;
-
-    Crop crop;
-    prepare_crop(&crop, width, height);
-    /* Start the scratch row at zero because an interlaced read may leave
-     * some positions unchanged. Only columns from the current pass are
-     * sampled. */
-    unsigned char row[ROW_BYTES] = {0};
-    /* Start at the top of the output for each pass because even the first
-     * row can be missing colors until a later pass. passes is one for an
-     * ordinary picture and seven for Adam7. */
-    for (int pass = 0; pass < passes; ++pass) {
-        crop.next = 0;
-        /* libpng needs one call for every source row in each pass, even
-         * for rows outside the crop. y resets to zero at the beginning of
-         * each pass. */
-        for (unsigned int y = 0; y < height; ++y) {
-            /* A new request makes the partial pixels obsolete. Leave both
-             * loops through one cleanup path instead of finishing another
-             * pass. */
-            if (atomic_load_explicit(cancelled, memory_order_relaxed)) goto failed;
-            png_read_row(png, row, NULL);
-            sample_row(&crop, row, y, 4, passes == 1 ? -1 : pass);
-        }
-    }
-    /* Read through the end marker before making the page available. */
-    png_read_end(png, NULL);
-    png_destroy_read_struct(&png, &info, NULL);
-    /* Only a complete stream reaches this return. All requested samples
-     * now belong to this image. */
-    return 1;
-
-failed:
-    /* Cancellation and decoder errors leave the page unlabelled. Free the
-     * library state before cover_load considers another file. */
-    png_destroy_read_struct(&png, &info, NULL);
-    return 0;
+static int read_cover(const char *path, const CoverKey *key) {
+    int file = sceIoOpen(path, PSP_O_RDONLY, 0);
+    /* The first visit normally has no saved file. */
+    if (file < 0) return 0;
+    CoverHeader header; /* Read a complete header before examining its fields. */
+    /* Each && stops on failure. In particular a truncated read never mixes
+     * the tail of the last album with the beginning of this one. */
+    int valid = sceIoRead(file, &header, sizeof(header)) == sizeof(header) &&
+                !memcmp(&header.key, key, sizeof(*key)) &&
+                sceIoRead(file, pixels, ART_ROWS) == ART_ROWS &&
+                header.checksum == cover_hash(pixels, ART_ROWS);
+    sceIoClose(file);
+    /* Only matching, complete rows let the caller skip the decoder. */
+    return valid;
 }
 
 /**
- * @brief Find the best available cover or report that the screen needs a
- *        placeholder.
+ * @brief Save one finished square without touching the music directory.
  *
- * The folder name written in cover_folder is our promise that every visible
- * pixel belongs to that folder. Suppose we start replacing album A with B
- * and the read fails halfway. The memory now contains pieces of both.
- * Erasing A's name before the first write makes sure neither album can claim
- * that half-written picture.
+ * Fill pending.tmp first. A full card can leave a short write. Closing
+ * that file and removing it keeps the old entry usable. Even a failed
+ * rename leaves the finished page in RAM for the listener.
  *
- * We try cover.jpg, cover.jpeg and then cover.png. A complete read earns a new
- * folder name. The next song in that folder can use the same picture
- * immediately. Replacing the file on disk while staying in that folder will
- * not change the picture until we load it again.
+ * @param path Final application-relative name.
+ * @param id Number encoded in that name.
+ * @param header Current source details. This call fills the checksum.
+ */
+static void save_cover(const char *path, unsigned int id, CoverHeader *header) {
+    /* Existing directories are fine. Opening the temporary file below
+     * is the real test of whether the application folder is writable. */
+    sceIoMkdir("cache", 0777);
+    sceIoMkdir(ART_DIRECTORY, 0777);
+    /* Without a complete listing we cannot enforce the storage budget. */
+    if (!index_covers()) return;
+    int file = sceIoOpen(ART_PENDING, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0666);
+    /* A read-only installation can still display the new square. */
+    if (file < 0) return;
+    header->checksum = cover_hash(pixels, ART_ROWS);
+    /* A short header leaves no usable place for the rows. Always close
+     * the handle, even if the first write already failed. */
+    int full = sceIoWrite(file, header, sizeof(*header)) == sizeof(*header) &&
+               sceIoWrite(file, pixels, ART_ROWS) == ART_ROWS;
+    int closed = sceIoClose(file);
+    /* Only a complete temporary file can replace a stale or damaged one.
+     * Some PSP filesystems require the old name to be free before rename. */
+    if (full && closed >= 0 && remember_cover(id)) {
+        sceIoRemove(path);
+        /* Success moved the temporary file, so there is nothing to clean. */
+        if (sceIoRename(ART_PENDING, path) >= 0) return;
+        /* A failed rename makes the in-memory directory count uncertain. */
+        indexed = 0;
+    }
+    /* The next album must never open a partially written entry. */
+    sceIoRemove(ART_PENDING);
+}
+
+/**
+ * @brief Borrow the image libraries for a single conversion.
  *
- * @param folder Nonempty folder path shorter than MUSIC_PATH_SIZE, valid for
- *        the whole call.
- * @param cancelled Address of the number main sets to 1 when a newer song
- *        takes priority or the player exits.
- * @return Address of the finished square, or NULL on cancellation or if
- *        no picture worked.
+ * Only the application folder supplies code. The worker passes paths to
+ * the album as data. Like the FLAC reader, this module gives us one
+ * function address. Call it on the existing file thread and discard that
+ * address before unloading. The player owns pixels throughout the call.
+ *
+ * @param paths Three candidate filenames valid until this function returns.
+ * @param cancelled Set by main to interrupt a long decode.
+ * @return One for a complete square, zero if loading or conversion failed.
+ */
+static int make_cover(const char *const *paths, const atomic_uint *cancelled) {
+    /* Keep an ID across calls only if the PSP refused cleanup. Never
+     * accumulate copies of the module after repeated failed unloads. */
+    static SceUID module = -1;
+    static int started; /* Only a running module needs the stop callback. */
+    ArtworkEntry entry = NULL; /* The new module fills this during startup. */
+    int status = 0;            /* Separate from the kernel call's result. */
+    int complete = 0;          /* Leave a placeholder on any failed start. */
+    /* A previous cleanup failure needs another stop or unload attempt
+     * before a future request can safely load fresh code. */
+    if (module < 0) {
+        char path[MP3_PATH_SIZE]; /* The file worker inherited main's folder explicitly. */
+        const char suffix[] = "codecs/artwork.prx";
+        /* Leave space for the name, a possible slash and the final zero. */
+        if (!getcwd(path, sizeof(path) - sizeof(suffix)) || !path[0]) return 0;
+        size_t length = strlen(path);
+        /* A root such as host0:/ already has the separator. */
+        if (path[length - 1] != '/') path[length++] = '/';
+        memcpy(path + length, suffix, sizeof(suffix));
+        module = sceKernelLoadModule(path, 0, NULL);
+        /* The song remains playable even if the reader is missing. */
+        if (module < 0) return 0;
+        ArtworkLink link = { ARTWORK_VERSION, &entry };
+        int result = sceKernelStartModule(module, sizeof(link), &link, &status, NULL);
+        started = result >= 0 && status == 0;
+        /* The module can decline a mismatched version. In every case
+         * follow the cleanup path below, including a broken JPEG. */
+        if (started && entry) complete = entry(paths, cancelled, pixels);
+    }
+    /* Stop releases the private heap. The finished page lives elsewhere. */
+    if (started) {
+        /* A failed stop leaves code in use. Keep its ID for the next call. */
+        if (sceKernelStopModule(module, 0, NULL, &status, NULL) < 0 || status) return complete;
+        started = 0;
+    }
+    /* Only the PSP can confirm the code is gone and the ID is reusable. */
+    if (sceKernelUnloadModule(module) >= 0) module = -1;
+    /* The caller checks cancellation again before saving these colors. */
+    return complete;
+}
+
+/**
+ * @brief Find a finished picture in RAM, on disk or in the album itself.
+ *
+ * Play A, B, A. Before B can overwrite A, erase A's name. If the read
+ * fails halfway, neither name can claim the mixed rows. Returning to A
+ * checks the saved source sizes and dates and reads its colors directly.
+ * Only when those checks fail does the worker need the image libraries.
+ *
+ * @param folder Nonempty directory name shorter than MUSIC_PATH_SIZE.
+ * @param cancelled Main sets this to one when it no longer needs the answer.
+ * @return The player's borrowed square, or NULL for cancellation or missing art.
  */
 const TextureRegion *cover_load(const char *folder, const atomic_uint *cancelled) {
-    /* If the listener has moved on, even a ready picture would answer the
-     * wrong request. We need only the cancellation number itself, so an
-     * atomic read with memory_order_relaxed is sufficient. */
+    /* The worker must leave a superseded request unpublished. */
     if (atomic_load_explicit(cancelled, memory_order_relaxed)) return NULL;
-    /* A successful decode is the only way to publish a folder name.
-     *
-     *   Song 2 in A → key A → reuse the finished pixels
-     *   Song 1 in B → key A → clear key → try B → publish B on success
-     *                                           → leave empty on failure
-     *
-     * With no key, partial rows from a failed attempt cannot be a hit. */
+    /* A second song in the current album needs no filesystem access here. */
     if (!strcmp(folder, cover_folder)) return &cover_region;
     cover_folder[0] = 0;
-    /* In const char *const, the first const protects the letters, and the
-     * second protects the address of each name. The separate writable
-     * path array combines the folder and one name at a time. */
-    static const char *const names[] = {"cover.jpg", "cover.jpeg", "cover.png"};
-    char path[MP3_PATH_SIZE];
-    /* Divide the array's byte size by one element's size to count
-     * candidates. Try JPEG first. A missing or unusable candidate advances
-     * i to the next filename. */
-    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
-        /* Reject truncation and skip absent candidates. Avoid opening a
-         * second file after cancellation, even if the first read failed. */
-        if (atomic_load_explicit(cancelled, memory_order_relaxed)) return NULL;
-        int length = snprintf(path, sizeof(path), "%s/%s", folder, names[i]);
-        /* snprintf reports the length it wanted, excluding the terminator.
-         * A result equal to the capacity would lose that terminator or
-         * part of the name. */
-        if (length < 0 || (size_t)length >= sizeof(path)) continue;
-        FILE *file = fopen(path, "rb");
-        /* A missing file is ordinary. Continue to the next candidate
-         * without trying to read a NULL stream. */
-        if (!file) continue;
 
-        /* Read one byte to decide which library to try. Put the byte back
-         * with ungetc() because the library expects to start at the
-         * beginning. This also allows a PNG mistakenly named cover.jpg to
-         * work. */
-        int first = fgetc(file);
-        int complete = 0;
-        /* An empty file or failed pushback leaves no usable signature.
-         * Keep complete at zero in either case. */
-        if (first != EOF && ungetc(first, file) != EOF) {
-            /* These leading bytes select a parser. The parser still
-             * validates the full file, so a matching first byte alone
-             * cannot approve a cover. */
-            if (first == 0xff) complete = decode_jpeg(file, cancelled);
-            /* A PNG begins with 0x89. Any other signature keeps complete
-             * at zero and takes the fallback path below. */
-            else if (first == 0x89) complete = decode_png(file, cancelled);
-        }
-        fclose(file);
-        /* Failure may have written some rows. Keep the key empty and let
-         * the next candidate replace them. */
-        if (!complete) continue;
-        /* A request can be superseded during the final library call. In
-         * that case return before advertising the new page. */
-        if (atomic_load_explicit(cancelled, memory_order_relaxed)) return NULL;
-
-        /* The processor may still have the newest colors in its own
-         * cache. Write them back to main memory so the graphics chip sees
-         * them too. Include the unused end of each row in this byte
-         * count, because the next row starts 256 colors later. */
-        sceKernelDcacheWritebackRange(pixels, COVER_TEXTURE_SIZE * COVER_SIZE * sizeof(*pixels));
-        strcpy(cover_folder, folder);
-        /* The caller receives just the description of the visible crop. No
-         * texture bytes are copied here. */
-        return &cover_region;
+    static const char *const names[ARTWORK_SOURCES] = {"cover.jpg", "cover.jpeg", "cover.png"};
+    char storage[ARTWORK_SOURCES][MP3_PATH_SIZE]; /* Paths live until the reader returns. */
+    const char *paths[ARTWORK_SOURCES];          /* Empty string for each missing source. */
+    CoverHeader header;
+    memset(&header, 0, sizeof(header)); /* Includes unused path bytes and padding. */
+    strcpy(header.key.folder, folder);
+    header.key.version = ARTWORK_VERSION;
+    header.key.side = COVER_SIZE;
+    header.key.stride = COVER_TEXTURE_SIZE;
+    /* The reader has its own C runtime and working directory. Give it
+     * device-qualified paths even for the relative demo beside EBOOT.
+     * A real album already begins with a device such as ms0:. */
+    char base[MUSIC_PATH_SIZE] = "";
+    if (!strchr(folder, ':')) {
+        /* Without a known starting directory the demo path is ambiguous. */
+        if (!getcwd(base, sizeof(base) - 1) || !base[0]) return NULL;
+        /* Only append a slash when the directory is below the root. */
+        if (base[strlen(base) - 1] != '/') strcat(base, "/");
     }
-    /* All filenames were tried. A NULL region tells draw_cover() to
-     * paint its placeholder. */
-    return NULL;
+    int found = 0; /* An album without any picture never needs a module. */
+    /* Record all three candidates. A newly added cover.jpg must replace
+     * even a still-valid cover.png on our next visit. */
+    for (int i = 0; i < ARTWORK_SOURCES; ++i) {
+        paths[i] = "";
+        int length = snprintf(storage[i], sizeof(storage[i]), "%s%s/%s", base, folder, names[i]);
+        /* Never open an incomplete path. Another name may still fit. */
+        if (length < 0 || (size_t)length >= sizeof(storage[i])) continue;
+        SceIoStat info = {0}; /* Ask the filesystem for size and date without reading pixels. */
+        /* An empty or absent file cannot supply an image signature. */
+        if (sceIoGetstat(storage[i], &info) < 0 || info.st_size <= 0) continue;
+        paths[i] = storage[i];
+        header.key.source[i].bytes = info.st_size;
+        header.key.source[i].changed = info.sce_st_mtime;
+        found = 1;
+    }
+    /* Leave the old RAM key empty when no image remains in this album. */
+    if (!found || atomic_load_explicit(cancelled, memory_order_relaxed)) return NULL;
+    unsigned int id = cover_hash(folder, strlen(folder));
+    char path[sizeof(ART_DIRECTORY "/00000000.art")];
+    snprintf(path, sizeof(path), ART_DIRECTORY "/%08x.art", id);
+    /* A hit comes with the correct stride. Only update the order in RAM. */
+    if (read_cover(path, &header.key)) {
+        /* A failed listing must never hide an otherwise good picture. */
+        if (index_covers()) remember_cover(id);
+    } else {
+        /* A failed decode may leave partial rows. Neither save nor show them. */
+        if (!make_cover(paths, cancelled) ||
+            atomic_load_explicit(cancelled, memory_order_relaxed)) return NULL;
+        save_cover(path, id, &header);
+    }
+    /* Main might have changed songs during a slow Memory Stick operation. */
+    if (atomic_load_explicit(cancelled, memory_order_relaxed)) return NULL;
+    /* The graphics chip reads RAM directly. Flush the 168 complete rows
+     * including their padding, then label the page for the next track. */
+    sceKernelDcacheWritebackRange(pixels, ART_ROWS);
+    strcpy(cover_folder, folder);
+    /* The region describes a crop. Returning its address copies no colors. */
+    return &cover_region;
 }

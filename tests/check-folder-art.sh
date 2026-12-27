@@ -6,7 +6,8 @@ cd "$(dirname "$0")/.."
 mkdir -p tmp/ppsspp-tests
 work=$(mktemp -d "$PWD/tmp/ppsspp-tests/covers.XXXXXXXX")
 cp release/EBOOT.PBP "$work/"
-mkdir -p "$work/themes"
+mkdir -p "$work/themes" "$work/codecs"
+cp release/codecs/artwork.prx "$work/codecs/"
 cp -R release/themes/classic "$work/themes/"
 album="$work/demo"
 mkdir "$album"
@@ -14,13 +15,30 @@ cp tests/fixtures/demo/track.mp3 "$album/"
 
 # Run just the large covers during JPEG work, or include them in the full
 # suite. The original invalid JPEG stays in place through the PNG cases.
-variants=(priority png fallback gray gray_alpha oversized invalid crop adam7 progressive cmyk truncated)
+variants=(priority cached corrupt partial png fallback gray gray_alpha oversized invalid crop adam7 progressive cmyk truncated)
 if [[ ${1:-} == --large-jpeg ]]; then variants=(); fi
 for variant in "${variants[@]}" large_baseline large_progressive jpeg_suffix jpeg_budget jpeg_limit; do
     case "$variant" in
         priority)
             magick -size 2x2 xc:red -quality 100 "$album/cover.jpg"
             magick -size 2x2 xc:blue "png24:$album/cover.png"
+            expected=FF0000 ;;
+        cached)
+            # A fresh process must draw the red JPEG without its decoder.
+            # Even rewriting identical bytes would change this timestamp.
+            entry=("$work"/cache/artwork/*.art)
+            [[ ${#entry[@]} == 1 && -s ${entry[0]} ]]
+            touch -t 200001010000 "${entry[0]}"
+            mv "$work/codecs/artwork.prx" "$work/reader.off"
+            expected=FF0000 ;;
+        corrupt)
+            mv "$work/reader.off" "$work/codecs/artwork.prx"
+            # Change a visible color without changing the file length.
+            printf '\000\000' | dd of="${entry[0]}" bs=1 seek=1130 conv=notrunc status=none
+            expected=FF0000 ;;
+        partial)
+            # Simulate a short payload with an intact header.
+            truncate -s 4096 "${entry[0]}"
             expected=FF0000 ;;
         png)
             mv "$album/cover.jpg" "$work/red.jpg"
@@ -106,6 +124,18 @@ for variant in "${variants[@]}" large_baseline large_progressive jpeg_suffix jpe
     find "$album" -type f -exec sha256sum {} + | sort > "$work/after"
     cmp "$work/before" "$work/after"
     run=$(sed -n 's/^Test screenshots and log in //p' "$work/$variant.log")
+    case "$variant" in
+        cached)
+            [[ $(stat -c %y "${entry[0]}") == 2000-* ]]
+            ! grep -q 'artwork.prx' "$run/ppsspp.log" || exit 1 ;;
+        priority|corrupt|partial|png)
+            # Follow the actual module ID from startup to removal. The
+            # decoder's workspace must disappear before normal playback.
+            module=$(sed -n "s/.*sceKernelStartModule(\([^,]*\),.*'PSPlayerArt'.*/\1/p" "$run/ppsspp.log")
+            [[ -n "$module" ]]
+            grep -Fq "sceKernelUnloadModule($module)" "$run/ppsspp.log"
+            [[ ! -e "$work/cache/artwork/pending.tmp" ]] ;;
+    esac
     # Sample inside the cover, away from the border and placeholder text.
     # Compare the six RGB digits even when the screenshot includes alpha.
     for frame in ready playing finished; do

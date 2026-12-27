@@ -11,7 +11,8 @@ Follow the [roadmap](specs/roadmap.md) for playable features. Keep the
 [MVP alignment tracker](specs/004-mvp-alignment.md) for earlier evidence
 and deferred hardware checks.
 
-- [ ] **Next session** — Define the [theme format](specs/theme-design.md) with the user. Keep the approved Classic appearance as the example.
+- [ ] **Next up for 1.0** — Expand [audio format support](specs/007-formats.md) one format at a time. Prefer a native decoder when available. Verify playback, pause, resume, switching formats and end of track on the PSP.
+- [x] Define the [first Classic theme format](specs/theme-design.md#classic-theme-definition) with replaceable colors and artwork.
 - [ ] Revisit the broader code review, resource validation and optimization in a later iteration.
 
 ## First release
@@ -72,7 +73,6 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 - [x] Confirm [shared tabs](specs/003-now-playing.md#tab_bar_render) and the empty Now Playing view on the PSP.
 - [ ] Add Library and Settings to the current Browse and Now Playing tabs.
-- [ ] Open contextual menus with START and restore the previous selection on close.
 - [ ] Keep global preferences in Settings and preserve them across restarts.
 
 ### Files and Library
@@ -100,9 +100,8 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [ ] Compare the same MP3 in PSPlayer and the native PSP player at the same system volume and on the same output.
 - [x] Separate [native MP3 decoding, playback and PSP audio output](specs/004-mvp-alignment.md#step-3-evidence). Verify that output uses the decoder's PCM address.
 - [x] Verify [silent 44.1 and 48 kHz stereo MP3 completion](specs/003-playback-tests.md#decoder-retest-on-psp-3000) on the PSP-3000. PPSSPP rejected 48 kHz during `sceMp3Init`.
-- [ ] Verify seeking and paused resume with constant and variable bit rate files.
+- [ ] Verify paused resume with constant and variable bit rate files.
 - [x] Skip to the previous or next track in the starting folder.
-- [ ] Seek within the current track.
 - [x] Implement [Normal folder playback](specs/002-folder-playback.md). Follow the displayed order and stop after the last song.
 - [ ] Apply the same playback order to Library lists.
 - [x] Verify that browsing another folder leaves playback order intact and selecting a new song replaces it.
@@ -114,10 +113,11 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Choose [folder artwork before embedded front covers](specs/first-release.md#album-artwork).
 - [x] Load `cover.jpg`, `cover.jpeg` then `cover.png` on selection, reuse the folder thumbnail and [check fallback during MP3 playback in PPSSPP](specs/003-playback-tests.md#folder-artwork).
 - [x] [Measure the decoders](specs/004-mvp-alignment.md#step-6-evidence) and sample rows into a reusable texture with cancellation between rows.
+- [x] [Load the picture reader on demand](specs/006-artwork.md), save the finished rows once per album and reuse them after a restart.
 - [ ] Build the [texture cache](specs/architecture.md#album-artwork-cache) during discovery. Share folder covers across tracks. Keep every generated file inside the application folder and leave source folders untouched.
-- [ ] Enforce a build-time disk limit (initially 64 MiB). Test a full cache with a reduced limit and least-recently-used eviction.
+- [ ] Test the 64 MiB file budget with a reduced limit and least-recently-used eviction.
 - [ ] Test a folder with different embedded pictures. Confirm one folder texture and zero embedded picture extractions. Remove the folder cover and refresh to verify per-track fallback.
-- [ ] Verify zero source image decodes on repeat playback, relaunch, and an unchanged library refresh with valid cache entries.
+- [ ] Verify zero source image decodes on an unchanged library refresh with valid cache entries.
 - [ ] Test changed covers, interrupted writes, low storage, cache deletion, and playback before the first scan.
 - [ ] Test oversized, invalid, and valid PNG and JPEG images during playback on the PSP-3000.
 
@@ -188,7 +188,10 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 - [ ] Revisit optional enhancements for newer PSP models as features are added.
 
-### Playback modes
+### Playback controls and modes
+
+- [ ] Explore analog stick seeking within a song. Preserve immediate Left and Right track changes. Test constant and variable bit rate files.
+- [ ] Open a themeable contextual menu with START. Return to the same selection on close and keep the confirmation press from reaching the screen below.
 
 - [ ] Repeat One — replay the current track when it ends.
 - [ ] Repeat All — return to the first track after the last track ends.
@@ -201,11 +204,23 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 ### Media formats
 
 - [x] Implement the [16-bit stereo WAV and FLAC comparison](specs/007-formats.md) with rate and CPU warning artwork.
+- [x] Move [FLAC into an on-demand PSP module](specs/007-formats.md#what-stays-in-ram-during-an-mp3). Check reuse, unload and missing-module behavior in PPSSPP and switching songs on the PSP-3000.
 - [x] Retest [early MP3 endings](specs/003-playback-tests.md#early-mp3-ends) after switching formats on the PSP-3000.
 - [x] Review the [compact format badges and Browse pause](specs/007-formats.md#compact-labels-and-browse-playback) on the PSP.
 - [ ] Confirm both rates for all three formats by ear on the PSP-3000.
 - [ ] Measure FLAC battery impact against the same MP3 at the same clock speed, volume and brightness.
-- [ ] Evaluate additional audio formats.
+- [x] [Research native WMA and a standalone decoder](specs/007-formats.md#wma-feasibility). Prefer the PSP Media Engine and avoid an FFmpeg runtime dependency.
+- [x] Verify [WMA v2 stereo samples at 44.1 and 48 kHz](specs/wma-probe.md) with a temporary kernel helper and Sony’s ASF reader in PSPLink.
+- [x] Listen to [Kaizin in WMA](specs/wma-probe.md#private-album-test) on the PSP with buffered output and the Classic test screen.
+- [x] Confirm the first automatic WMA transition by ear.
+- [x] Compare [double-buffered WMA output](specs/wma-probe.md#why-alternate-two-buffers) with the 24-slot test on the PSP-3000 and listen for crackling.
+- [x] Play [WMA from Browse](specs/wma-playback.md) on the PSP-3000 in PSPLink. The listener confirmed sound and folder covers on WMA and MP3.
+- [ ] Diagnose [Loading after long display idle](specs/wma-playback.md#long-idle-with-the-display-off). Choosing a different song recovered playback. The PSP did not suspend.
+- [ ] Verify repeated WMA → MP3 → WMA transitions, automatic advance and bookmark recovery in the regular player.
+- [ ] Supply and test standalone WMA startup outside PSPLink. Keep the diagnostic separate from the release.
+- [x] Check [AAC-LC in M4A](specs/aac-playback.md) on the PSP-3000 at 44.1 and 48 kHz.
+- [x] Play [standalone ADTS .aac](specs/aac-playback.md#standalone-aac-with-adts-headers) through the same hardware decoder on the PSP-3000.
+- [ ] Check automatic advance and bookmark timing on the device for both AAC layouts.
 - [ ] Plan video support once music playback is stable.
 
 ## Investigations
@@ -213,4 +228,7 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 These ideas need hardware testing before they enter a release.
 
 - [ ] **Power management** — Test turning off the display on HOLD, keeping audio playing, and restoring the display on unlock.
+- [x] Verify standalone [sleep recovery](specs/003-device-status.md#recover-a-song-after-system-sleep) on the PSP-3000. Further investigation of intermittent freezes under PSPLink is deferred.
+- [x] Try immediate unlock and a separate [one-second POWER guard](specs/hold-guard.md) in the temporary PSPLink test.
+- [ ] Decide how to offer the POWER guard outside PSPLink. Investigate volume and mute while locked separately.
 - [ ] **Themes** — Evaluate switching themes without a restart. Check peak memory and audio continuity.

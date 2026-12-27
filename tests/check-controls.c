@@ -3,9 +3,9 @@
  * @brief Try short sequences of button presses without needing a PSP.
  *
  * Start at main(). Each expect_input() gives the real controls_read() one
- * reading. Replace the controller and clock calls so we can reproduce a
- * brief flicker in the switch without having to touch a real latch at
- * exactly the right time. A failed reading can interrupt a release too.
+ * reading. Unlock and press Cross on the very next reading. The player
+ * should pause immediately. Keep Cross down through unlock instead and the
+ * song must continue. Supply the display clock directly to the timer.
  *
  * These variables live only in the desktop test. The player links the PSP
  * controller library and never includes this file.
@@ -20,20 +20,6 @@
  * supplies that reading. Zero means no data and a negative result fails. */
 static unsigned int buttons;
 static int result = 1;
-static unsigned int clock_us; /* Simulated microseconds, advanced by main. */
-
-/**
- * @brief Give the input reader a repeatable clock for the release delay.
- *
- * The clock stands still between calls until the test moves it. That lets
- * two successive samples fall just one microsecond apart at the deadline.
- *
- * @return The low 32 bits of simulated time, including a possible wrap.
- */
-unsigned int sceKernelGetSystemTimeLow(void) {
-    /* Reading time has no side effects, just like checking a watch. */
-    return clock_us;
-}
 
 /**
  * @brief Supply a controller reading from the test instead of hardware.
@@ -131,26 +117,21 @@ int main(void) {
     assert(!controls_read(&untouched));
     result = 1;
     expect_input(PSP_CTRL_HOLD | PSP_CTRL_RIGHT, 0, 1);
-    /* A momentary open contact cannot skip a track. Touching HOLD
-     * again cancels the partial release even if SELECT comes next. */
-    expect_input(PSP_CTRL_RIGHT, 0, 1);
-    clock_us = 80000;
+    /* Unlock immediately. Right was already down, so there is no skip.
+     * A different key pressed on the next reading must work right away. */
+    expect_input(PSP_CTRL_RIGHT, 0, 0);
+    expect_input(PSP_CTRL_CROSS, ACTION_PLAY_PAUSE, 0);
+    expect_input(0, 0, 0);
+    /* A missed reading cannot turn SELECT into an exit on unlock.
+     * Releasing and pressing it again must work without a timer. */
     expect_input(PSP_CTRL_HOLD, 0, 1);
-    clock_us = 300000;
-    expect_input(PSP_CTRL_SELECT, 0, 1);
     result = 0;
     assert(!controls_read(&untouched));
     result = 1;
-    /* Check both sides of a release that straddles the clock wrap. */
-    clock_us = 0u - 100000u;
-    expect_input(PSP_CTRL_SELECT, 0, 1);
-    clock_us = 150000; /* The old 250 ms delay must still be locked. */
-    expect_input(PSP_CTRL_SELECT, 0, 1);
-    clock_us = 899999;
-    expect_input(PSP_CTRL_SELECT, 0, 1);
-    clock_us++;
     expect_input(PSP_CTRL_SELECT, 0, 0);
     expect_input(PSP_CTRL_SELECT, 0, 0);
+    expect_input(0, 0, 0);
+    expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
     expect_input(0, 0, 0);
 
     /* Start one second before the 32-bit counter wraps. Release early,

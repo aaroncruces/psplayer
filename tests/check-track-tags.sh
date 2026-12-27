@@ -6,7 +6,8 @@ cd "$(dirname "$0")/.."
 mkdir -p tmp/ppsspp-tests
 work=$(mktemp -d "$PWD/tmp/ppsspp-tests/tags.XXXXXXXX")
 cp release/EBOOT.PBP "$work/"
-mkdir -p "$work/themes"
+mkdir -p "$work/themes" "$work/codecs"
+cp release/codecs/artwork.prx "$work/codecs/"
 cp -R release/themes/classic "$work/themes/"
 cp -R tests/fixtures/demo "$work/demo"
 

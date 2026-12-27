@@ -54,10 +54,10 @@ HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now) 
 
 ### [`controls_read`](../../src/input/controls.c#L59)
 
-HOLD blocks even SELECT. An open reading must last one second. A locked
-sample or a failed read starts the wait over. The first accepted release tells us which keys
-are already down. For example, Cross held through unlock cannot start
-a song until you release and press it again.
+HOLD blocks even SELECT. The first good open reading restores the
+picture and tells us which keys are already down. For example, Cross
+held through unlock cannot start a song until you release and press it
+again. Press Cross on the next reading instead and it works immediately.
 
 With the switch open, press START alone and you get no action. Press SELECT with Cross and
 the reader returns Exit immediately. This prevents starting a song while
@@ -85,40 +85,14 @@ int controls_read(InputSample *sample) {
     /* Static storage starts at zero and survives a screen change. The
      * temporary pad belongs to this call and receives one PSP reading. */
     static unsigned int previous;
-    /* A candidate release needs a start time and a separate flag because
-     * zero is also a valid time when the microsecond counter wraps. */
-    static unsigned int released_at;
-    static int releasing;
     SceCtrlData pad;
-    /* Zero means no sample and a negative value means an error. Preserve
-     * previous in both cases or a held button could look newly pressed. */
-    if (sceCtrlReadBufferPositive(&pad, 1) <= 0) {
-        /* A gap cannot prove a continuous release. Start timing again
-         * on the next good unlocked sample, keeping the saved buttons. */
-        releasing = 0;
-        return 0;
-    }
+    /* No sample or an error cannot prove the latch opened. Keep the last
+     * good buttons and leave the caller's record untouched until retry. */
+    if (sceCtrlReadBufferPositive(&pad, 1) <= 0) return 0;
 
-    /* Compare the last accepted HOLD bit with the raw switch. While
-     * testing a release, retain HOLD in the reading saved below. This
-     * also keeps main's original ten-second countdown running. */
+    /* Read the old switch bit before replacing it. On the first unlocked
+     * turn, report the real open position but ignore any pocket press. */
     int was_locked = (previous & PSP_CTRL_HOLD) != 0;
-    if (was_locked && !(pad.Buttons & PSP_CTRL_HOLD)) {
-        /* Measure real time because the screen-off loop polls less often. */
-        unsigned int now = sceKernelGetSystemTimeLow();
-        /* Only the first open reading starts the one-second wait. */
-        if (!releasing) {
-            released_at = now;
-            releasing = 1;
-        }
-        /* Unsigned subtraction survives the clock wrapping through zero. */
-        if (now - released_at < 1000000u) pad.Buttons |= PSP_CTRL_HOLD;
-    } else {
-        /* A return to HOLD cancels a suspected release. During ordinary
-         * unlocked use there is no timer to run and no clock to read. */
-        releasing = 0;
-    }
-
     /* ~ flips each old bit. The & keeps a button only if it is down now
      * and was up last time. Remember releases too, even on a quiet turn. */
     unsigned int pressed = pad.Buttons & ~previous;
@@ -198,23 +172,7 @@ int controls_read(InputSample *sample) {
 
 ## `tests/check-controls.c`
 
-### [`sceKernelGetSystemTimeLow`](../../tests/check-controls.c#L33)
-
-The simulated clock gives the test exact control of the unlock threshold. Try 999,999 microseconds and then 1,000,000. Only the latter restores the picture.
-
-<details>
-<summary>Read the full function</summary>
-
-```c
-unsigned int sceKernelGetSystemTimeLow(void) {
-    /* Reading time has no side effects, just like checking a watch. */
-    return clock_us;
-}
-```
-
-</details>
-
-### [`sceCtrlReadBufferPositive`](../../tests/check-controls.c#L49)
+### [`sceCtrlReadBufferPositive`](../../tests/check-controls.c#L35)
 
 The desktop test supplies this function under the name of the PSP's
 controller call. Setting the result to zero or to a negative value lets us
@@ -237,7 +195,7 @@ int sceCtrlReadBufferPositive(SceCtrlData *pad, int count) {
 
 </details>
 
-### [`expect_input`](../../tests/check-controls.c#L69)
+### [`expect_input`](../../tests/check-controls.c#L55)
 
 Think of each call as one moment in a recording of the buttons. A zero
 in the first argument releases every button. A zero in the second means
@@ -261,9 +219,10 @@ static void expect_input(unsigned int down, unsigned int actions, int hold) {
 
 </details>
 
-### [`main`](../../tests/check-controls.c#L88)
+### [`main`](../../tests/check-controls.c#L74)
 
-Read two neighboring calls together. The test switches to Files while
+Read two neighboring calls together. Unlock with Right held and then
+press Cross. Only the new press should pause the song. The test switches to Files while
 Cross is still down, then later switches to Now Playing while the shoulder
 is still down. Either transition would undo itself or start a song if the
 reader forgot the earlier press. This test checks the requests. The
@@ -320,26 +279,21 @@ int main(void) {
     assert(!controls_read(&untouched));
     result = 1;
     expect_input(PSP_CTRL_HOLD | PSP_CTRL_RIGHT, 0, 1);
-    /* A momentary open contact cannot skip a track. Touching HOLD
-     * again cancels the partial release even if SELECT comes next. */
-    expect_input(PSP_CTRL_RIGHT, 0, 1);
-    clock_us = 80000;
+    /* Unlock immediately. Right was already down, so there is no skip.
+     * A different key pressed on the next reading must work right away. */
+    expect_input(PSP_CTRL_RIGHT, 0, 0);
+    expect_input(PSP_CTRL_CROSS, ACTION_PLAY_PAUSE, 0);
+    expect_input(0, 0, 0);
+    /* A missed reading cannot turn SELECT into an exit on unlock.
+     * Releasing and pressing it again must work without a timer. */
     expect_input(PSP_CTRL_HOLD, 0, 1);
-    clock_us = 300000;
-    expect_input(PSP_CTRL_SELECT, 0, 1);
     result = 0;
     assert(!controls_read(&untouched));
     result = 1;
-    /* Check both sides of a release that straddles the clock wrap. */
-    clock_us = 0u - 100000u;
-    expect_input(PSP_CTRL_SELECT, 0, 1);
-    clock_us = 150000; /* The old 250 ms delay must still be locked. */
-    expect_input(PSP_CTRL_SELECT, 0, 1);
-    clock_us = 899999;
-    expect_input(PSP_CTRL_SELECT, 0, 1);
-    clock_us++;
     expect_input(PSP_CTRL_SELECT, 0, 0);
     expect_input(PSP_CTRL_SELECT, 0, 0);
+    expect_input(0, 0, 0);
+    expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
     expect_input(0, 0, 0);
 
     /* Start one second before the 32-bit counter wraps. Release early,

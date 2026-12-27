@@ -36,6 +36,11 @@ with tempfile.TemporaryDirectory() as folder:
     make()
     tmp, release = root / "tmp", root / "release"
     assert (release / "EBOOT.PBP").is_file() and (tmp / "psplayer.elf").is_file()
+    # PSPLink and the Memory Stick need the same four optional modules. A
+    # missing module must never go unnoticed in a clean release build.
+    for codec in (Path("codecs/flac.prx"), Path("codecs/aac.prx"), Path("codecs/wma.prx"), Path("codecs/artwork.prx")):
+        assert (release / codec).stat().st_size > 0
+        assert (release / codec).read_bytes() == (tmp / codec).read_bytes()
     assets = files(release / "themes")
     buttons = Path("classic/buttons.rgba4444")
     formats = Path("classic/formats.rgba4444")
@@ -63,7 +68,7 @@ with tempfile.TemporaryDirectory() as folder:
     # B has no unused tail on disk. Its final row ends with the
     # padding to the right of the 108-pixel playback button.
     assert assets[header][-808:] == bytes(808)
-    assert len(assets[formats]) == 64 * 32 * 2
+    assert len(assets[formats]) == 64 * 64 * 2
     assert len(assets[buttons]) == len(assets[symbols]) == 32 * 256 * 2
     # The first icon in each margin must match its own source. Catch
     # swapped sheets, accidental padding and changes in channel order.
@@ -81,7 +86,7 @@ with tempfile.TemporaryDirectory() as folder:
             opacity = pixels[4 * i + 3]
             assert word >> 12 == min(15, max(0, (3 * opacity - 128) // 32))
         assert any(0 < byte >> 4 < 15 for byte in assets[sheet][1::2])
-    # Check the two margin sheets and three rows of independent badges
+    # Check the two margin sheets and five rows of independent badges
     # against their own image to catch a misplaced crop or a swapped page.
     for sheet, name, x, y, width, height in (
             (buttons, "song", 0, 220, 16, 20),
@@ -91,6 +96,10 @@ with tempfile.TemporaryDirectory() as folder:
             *((formats, name + suffix, i * 20, y, 20, 10)
               for y, suffix in ((0, ""), (10, "_selected"))
               for i, name in enumerate(("flac", "wav", "rate_44100"))),
+            (formats, "aac", 0, 40, 20, 10),
+            (formats, "aac_selected", 20, 40, 20, 10),
+            (formats, "wma", 0, 30, 20, 10),
+            (formats, "wma_selected", 20, 30, 20, 10),
             (formats, "rate_48000", 0, 20, 20, 10),
             (formats, "rate_48000_selected", 20, 20, 20, 10),
             (formats, "cpu", 40, 20, 12, 10),

@@ -56,3 +56,22 @@ Choose a track long enough to stay playing while the debugger inspects
 the first few seconds. The six subfolders are named MP3, FLAC or WAV
 followed by a space and 44100 or 48000. None of these private files
 belong in an EBOOT or a distributed theme.
+
+## Private WMA album
+
+With the 14 Kaizin WAVs and cover in `formats/WAV 44100`, run
+`bash scripts/prepare-wma-test.sh` from the project root. The script
+creates `formats/WMA 44100` beside the WAVs using WMA Standard v2,
+44.1 kHz stereo at 128 kbit/s. A repeat checks the existing copy.
+It decodes each file on the PC and writes a small list of packet
+counts and filenames to `tmp/wma/album.txt`. It pads a 168-pixel copy
+of the cover to a 256 × 256 RGB565 texture in `tmp/wma/cover.rgb565`.
+Keep both test files on the PC. The silent run also writes a private
+comparison excerpt to `tmp/wma/check.pcm`.
+Only the WMA files and cover go into the new folder on the card.
+Both the list and the local music stay out of Git.
+
+The [album test](../../specs/wma-probe.md#private-album-test) uses
+the console's own decoder. The original comparison started with MP3,
+so this conversion tests compatibility and playback. It cannot establish
+how the encoders compare when starting from a lossless recording.

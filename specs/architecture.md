@@ -148,10 +148,21 @@ keeps its original mp3_ entry points so the queue has one owner.
    [native audio output](../src/audio/audio_output.h). Drain the channel
    before closing the decoder.
 
-The [worker](playback-review.md#audio_thread) owns the lifetime of both
-modules. Only that worker calls the decoder. The UI requests playback
+The [worker](playback-review.md#audio_thread) owns an open song and calls
+the decoder. Main can unload a closed module once the last worker is gone.
+The UI requests playback
 through `mp3_play` and never touches the codec handle or borrowed samples.
 Firmware initialization failure follows the existing playback error path.
+
+Keep additional software decoders out of the main executable. Use the
+[FLAC module](007-formats.md#what-stays-in-ram-during-an-mp3) as the
+first example of the [shared interface](../src/audio/codec.h). Read tags
+and rates without loading executable code. Load only a known module from
+the application directory when playback needs it. Reuse it across songs
+of the same format and release it before switching to another decoder.
+Check the module and heap budget for each new format on the PSP-1000
+baseline. A single module can use more RAM while active than the same
+decoder linked into the player.
 
 The player owns playback state, position, and track order across all tabs.
 Keep MP3 handles and stream refill logic inside the decoder. Report end of
@@ -185,11 +196,16 @@ The worker [decodes smaller JPEG rows](006-artwork.md#large-folder-jpegs)
 while loading the selected song. It keeps a single reusable texture in
 RAM. It opens album files for reading only. The album directory and its
 parents must stay free of generated textures, hidden files, temporary
-writes and cache indexes. Keep any future artwork cache entirely under
+writes and cache indexes. Keep the artwork cache entirely under
 `cache/artwork/` in the application folder. If that location is unavailable,
 continue with the in-memory texture alone.
 
-#### Planned cache behavior
+The [current reader](006-artwork.md#when-do-we-decode-again) checks the
+cache on song selection. The worker loads `codecs/artwork.prx` only for
+a miss with a source to try. Checking and rebuilding entries during a
+library refresh remains future work.
+
+#### Discovery and embedded artwork
 
 - Follow the [folder-first lookup order](first-release.md#album-artwork)
   before processing embedded images. With a usable folder cover, store one
@@ -212,10 +228,10 @@ continue with the in-memory texture alone.
 
 ### Storage and playback
 
-- The proposed layout keeps disposable textures in `cache/artwork/` under
-  the application folder. Store only references in the library index. Start
-  with 256 × 256 RGB565 for opaque covers, or 128 KiB per texture. Measure
-  conversion workspace and final texture memory separately.
+- Keep disposable textures in `cache/artwork/` under
+  the application folder. The current 256 × 256 RGB565 page takes 128 KiB
+  in RAM. Only the first 168 rows and a header go to disk. Store only
+  references in the future library index.
 - Keep the current texture in memory while its source stays the same.
   Otherwise, show the theme placeholder until the worker reads and validates
   the cached texture. Only display results for the current request.
@@ -223,8 +239,8 @@ continue with the in-memory texture alone.
   directly from Files before scanning. Avoid duplicate requests for the
   same cover. Keep file access and decoding off the audio and rendering threads.
 - Set the disk cache limit at compile time, initially 64 MiB. Keep it out
-  of Settings and INI files. At 128 KiB per texture, 512 is the upper bound
-  before overhead. Budget for temporary writes and cache metadata.
+  of Settings and INI files. Today 769 [album entries](006-artwork.md#what-stays-on-the-card)
+  fit with room for a temporary write, counting file contents.
 - When discovery fills the cache, keep indexing tracks and defer additional
   conversions until requested. On a playback miss, evict the least recently
   used entries as needed. Refresh scans must not evict recently played covers
@@ -233,8 +249,7 @@ continue with the in-memory texture alone.
   write. If storage is full or read-only, use the prepared image in memory
   for this session where possible. Playback must continue.
 
-An isolated PSP build linked libpng, zlib, libjpeg, and libGU together.
-On-device decoding, memory use, and playback continuity still need testing.
+Keep libpng, zlib and libjpeg in the artwork module. libGU stays in the player.
 
 ## GPU rendering
 

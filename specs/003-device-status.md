@@ -70,11 +70,11 @@ black screen. After the screen went black only unlocking had an effect.
 Touching the locked switch during dimming could disturb the picture.
 The cause of the changing readings has not been measured.
 
-**Release filter.** Any HOLD reading locks immediately. The first open
-reading starts a one-second wait. The player keeps the lock during that wait,
-so an 80 ms interruption leaves the dimming countdown and song alone.
-A locked or failed reading cancels the release. The player remembers
-buttons down on the first accepted release and requires a fresh press.
+**Release.** The first open reading now restores the picture and accepts
+fresh presses from the next reading onward. A failed read leaves the last
+good position intact. Removing the old delay means a loose contact can
+briefly wake the screen again. Only the separate [POWER experiment](hold-guard.md)
+uses a one-second window.
 
 **Sleep and wake.** In the first 250 ms test, sliding up through the
 middle to POWER put the PSP to sleep. On wake the listener saw Cannot
@@ -83,11 +83,73 @@ exception on user_main. The saved instruction address was four bytes
 into the main thread stack, outside the executable. The saved return
 address followed the idle display wait. There was no audio worker left.
 This identifies a stopped UI thread without explaining what caused
-the exception. A PSPLink reset recovered the session. The requested
-one-second delay replaces 250 ms. Tests check the old boundary as well
-as the final microsecond of the new wait.
+the exception. A PSPLink reset recovered the session. We then tried a
+one-second button delay before separating unlock from POWER.
 
-The one-second hardware check is pending.
+**Second hardware trial.** The listener slid from HOLD through to POWER
+with the one-second filter. The PSP slept and showed Cannot play on wake.
+PSPLink again reported a stopped main thread at `0x0BE80004`, with the
+same exception. Delaying normal button input cannot intercept POWER.
+
+### Recover a song after system sleep
+
+Keep the song and elapsed whole seconds in RAM. The exit bookmark is
+still written only when leaving the app. The [power callback](playback-review.md#power_callback)
+follows the [SDK registration example](https://github.com/pspdev/pspsdk/blob/master/src/samples/power/main.c).
+It hands [two flags](playback-review.md#psp_take_power_events) to
+[main](003-now-playing.md#service_sleep). Battery changes alone do nothing.
+
+```mermaid
+flowchart TD
+    A[Sleep notification] --> B{Open song?}
+    B -->|Playing or loading| C[Keep second and stop audio]
+    B -->|Paused| D[Keep second and stop audio]
+    B -->|No| E[Leave selection alone]
+    C -->|Wake| F[Request same song at saved second]
+    D -->|Wake| G[Ready until Cross]
+    E -->|Wake| H[Redraw without starting audio]
+```
+
+If both flags arrive together, close the old stream first. Wait up to
+two seconds of running time for a missing wake event, then give storage
+half a second to return. A failed reopen leaves the second available for
+Cross. This does not suppress a physical POWER press.
+
+**Automated check.** A temporary PPSSPP build sent simulated suspend and
+wake notices. Active playback released its output and resumed on the same
+song. A paused song released output and stayed silent until Cross. The normal
+bookmark and both volume indicator checks passed. Only the physical PSP can
+tell us whether the main thread survives the original fault.
+
+**Personal check on the PSP-3000.** With HOLD untouched, a short POWER
+press still led to a frozen player on wake. The listener reproduced it
+with the new callback and again with a temporary build that put thread
+stacks at lower addresses. We removed that experiment and its heap limit.
+
+**What PSPLink saw.** The first run reported two exceptions at
+`0x0BE80004`. In the second, the callback thread stopped at `0x09988E04`,
+four bytes into its stack. Its second argument `0x000210DD` includes
+`0x00020000`, the SDK flag for resuming. The PSP had killed the main thread.
+Its stack marker and the sampled instructions at the start of the player
+(`0x08804000`) and callback thread (`0x0880C7A0`) all read as zero.
+The callback and file threads still had their stack markers. This explains
+why simply reopening a song cannot fix this freeze. It does not identify
+what cleared memory. Suspending during an album scan or cover read is
+still unverified.
+
+**Standalone comparison.** The original stack layout is back. PPSSPP
+passed the bookmark and tab tests on the rebuilt package. For the
+Categories plugin, the test lives beside PSPLink in
+`ms0:/PSP/GAME/TOOLS/PSPlayerWake`. Its EBOOT and seven Classic files
+matched the host copies byte for byte. The bridge is closed. Launch
+**Game → TOOLS → psplayer** without the debugger or meter. The listener
+confirmed playback resumed after sleep and reported no problems. There
+was no separate paused-time measurement. The freeze is reproducible
+in the PSPLink setup. This comparison also changed the loader, storage
+path and volume module, so it cannot isolate the debugger by itself.
+The later [guard trials](hold-guard.md#test-record) included one
+successful resume under PSPLink and another failed deliberate suspend.
+The listener chose to defer further sleep diagnosis in the debugger.
 
 ## Why the separate test build exists
 

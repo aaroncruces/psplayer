@@ -20,6 +20,9 @@
  * With HOLD on, the main loop still checks for the next song. Only
  * drawing goes quiet after the last black frame. Unlock draws the
  * current title and clock even if several songs passed in the dark.
+ * Actual PSP sleep is a different event. Before handling buttons or
+ * decoder replies, service_sleep() keeps a bookmark in RAM and retires
+ * the old stream so a failed read on wake cannot advance the album.
  */
 #include <pspkernel.h>
 #include <pspctrl.h>
@@ -29,6 +32,7 @@
 #include "files/file_worker.h"
 #include "input/controls.h"
 #include "audio/mp3_player.h"
+#include "audio/pcm_reader.h"
 
 #include "lib/graphics/framebuffer.h"
 #include "lib/init_subsystems/psp_callbacks.h"
@@ -42,6 +46,69 @@
  * executable. PSPLink uses "psplayer" to find our running program. The
  * final two numbers are the major and minor parts of version 1.0. */
 PSP_MODULE_INFO("psplayer", 0, 1, 0);
+
+/* Reserve at most 4 MiB for the player's own malloc calls, including
+ * the 469 KiB of backgrounds that must survive between frames. Leaving
+ * the rest to the PSP lets a FLAC decoder and a temporary JPEG reader
+ * coexist. Neither module takes its private heap from this block. */
+PSP_HEAP_SIZE_KB(4096);
+
+/**
+ * @brief Close the current song for system sleep and reopen it once on wake.
+ *
+ * If Kaizin was playing at 00:25, keep its selected row, cover and second
+ * in memory. Stop the worker before its old file handle can report an error
+ * as the Memory Stick powers down. On wake use the same bookmark path as
+ * a normal launch. A paused track stays quiet at its saved position until
+ * Cross. An idle player or a failed open never starts by itself.
+ *
+ * @param[out] redraw Set main's pending frame request after waking.
+ * @return 1 to wait another turn for the system, 0 for normal processing.
+ */
+static int service_sleep(int *redraw) {
+	/* Only the main thread uses these values. Zero means there is no
+	 * interrupted session. A second sleep notice must not erase the time. */
+	static int waiting;
+	static int play_again;
+	static unsigned int began; /* Low 32 bits of the clock in microseconds. */
+	unsigned int events = psp_take_power_events();
+	/* The usual path needs no clock query or audio operation. */
+	if (!waiting && !(events & PLAYER_SLEEP)) return 0;
+
+	/* The first sleep notice owns the bookmark. Main has not collected
+	 * a failure from the outgoing worker yet, so its clock is still valid. */
+	if (!waiting) {
+		PlaybackState state = mp3_state();
+		play_again = state == PLAYBACK_PLAYING || state == PLAYBACK_LOADING;
+		/* Paused also has an open file. Keep its time, but leave the
+		 * queue ready for Cross rather than playing without permission. */
+		if (play_again || state == PLAYBACK_PAUSED) {
+			app_state.resume_seconds = mp3_seconds();
+			/* Stop wakes a paused worker. The wait is bounded to 500 ms.
+			 * A slow worker keeps ownership until normal cleanup finishes. */
+			mp3_shutdown();
+		}
+		began = sceKernelGetSystemTimeLow();
+		waiting = 1;
+	}
+	/* Wait in short sleeps so an exit request can still reach main. If
+	 * firmware omits the wake notice, two seconds of running clock time
+	 * prevent the player from staying stuck here indefinitely. */
+	if (!(events & PLAYER_WAKE) && sceKernelGetSystemTimeLow() - began < 2000000u) {
+		sceKernelDelayThread(20000);
+		return 1;
+	}
+	/* A second wake notification without another sleep is harmless.
+	 * Give the Memory Stick time to come back before asking for the file. */
+	waiting = 0;
+	sceKernelDelayThread(500000);
+	/* A real failure leaves the bookmark intact for a manual retry.
+	 * Keep a paused song silent and never start audio on the way out. */
+	if (play_again && !psp_exit_requested()) folder_queue_play();
+	/* The screen may have lost its picture. Redraw even a paused tab. */
+	*redraw = 1;
+	return 0;
+}
 
 /**
  * @brief Give one turn of input to the screen that was open when it arrived.
@@ -170,6 +237,9 @@ int main(void) {
 
 	/* Listen for system exit requests even while startup is in progress. */
 	psp_setup_callbacks();
+	/* Remember where the game lives before passing work to threads
+	 * without a starting directory. FLAC code stays on disk for now. */
+	pcm_init();
 	/* Zero uses the PSP's usual controller timing. Screens receive
 	 * actions derived from buttons and the D-pad. Digital mode leaves out
 	 * the stick coordinates that no control uses. */
@@ -184,7 +254,7 @@ int main(void) {
 	 *    32 KiB command list              including two margin sheets
 	 *    16 KiB buttons ──── upload ────→ margin A, then free RAM copy
 	 *    16 KiB symbols ──── upload ────→ margin B, then free RAM copy
-	 *     4 KiB formats ──── upload ────→ after page B, then free RAM copy
+	 *     8 KiB formats ──── upload ────→ after page B, then free RAM copy
 	 *    Browse 152 KiB ──── when shown → shared page A, 256 KiB
 	 *    Player 317 KiB ──── when shown → same A and page B, 64 KiB
 	 *    Keep both sources and 40 bytes of colors until shutdown.
@@ -213,6 +283,9 @@ int main(void) {
 	 * not requested exit. The ! turns an exit request into a false
 	 * condition. */
 	while (is_running && !psp_exit_requested()) {
+		/* Sleep wins over an error or Finished from the old decoder.
+		 * While waiting, check for exit again before touching any file. */
+		if (service_sleep(&redraw)) continue;
 		/* Only one startup request is outstanding at a time.
 		 *
 		 *    demo probe ── found ─────────────────→ demo Ready

@@ -12,7 +12,8 @@
  * drawing code where to find the square. It does not give the caller another
  * copy. If there is no usable picture, the screen can draw the empty cover
  * instead. The worker tries cover.jpg, cover.jpeg and cover.png in order.
- * Album files stay untouched. The only cached copy lives in RAM.
+ * Album files stay untouched. The player keeps one page in RAM and
+ * saves reusable rows under cache/artwork/ beside the executable.
  *
  * @verbatim
  *   In RAM, 2 bytes per color            On Now Playing
@@ -45,6 +46,9 @@
  *
  * Call from the file thread. A second song in the same folder can keep
  * showing the finished picture because that lookup reads no new pixels.
+ * Coming back after another album checks the file sizes and dates first.
+ * Only a missing or invalid saved square needs the image reader module.
+ * If saving fails, this call still returns the complete picture in RAM.
  * Before requesting a different folder, let the graphics chip finish and
  * clear the screen's reference to the picture. The new request can replace
  * every color at that address. The storage belongs to cover.c for the

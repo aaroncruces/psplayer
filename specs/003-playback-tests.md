@@ -9,6 +9,30 @@ under `tmp/ppsspp-tests/run.*/`. These local results are ignored by Git.
 See [the six format and rate checks](007-formats.md#technical-checks)
 for PPSSPP results and the separate listening verdict.
 
+## AAC in Browse
+
+Use `bash scripts/ppsspp-test.sh --adts` for [standalone AAC](aac-playback.md#standalone-aac-with-adts-headers).
+The first file has ID3 credits. The second uses the filename and shows
+an unknown total duration. The same decoder handles both.
+
+Run `bash scripts/ppsspp-test.sh --aac` after building. Check the 44.1
+and 48 kHz labels and both AAC badge states. An Apple Lossless file
+shares the extension but must get no AAC badge or samples. A manually
+selected MP3 must still play. The two tones exercise both positions
+of the metadata box, before or after the music. See the [reader and
+listening check](aac-playback.md#verification).
+
+## WMA in Browse
+
+Run `bash scripts/ppsspp-test.sh --wma`. FFmpeg on the PC makes two
+ten-second test tones with credits at 44.1 and 48 kHz. Compare both
+rows and the two Now Playing captures with the expected screens. Each
+rate should keep the same folder JPEG even after playback fails.
+The temporary installation omits the WMA module. Neither selection
+should emit samples or skip ahead. Choose the MP3 manually and check
+that the audio channel starts. Use the [hardware check](wma-playback.md)
+to hear WMA through Sony's actual decoder.
+
 ## Early MP3 ends
 
 **Listener report on the six-format build.** Selecting an original
@@ -117,7 +141,7 @@ stages the [piano recording and cover](../tests/fixtures/README.md).
 | Visual check | The saved frames showed the cover and title, playback in progress and completion at 01:34. The demo captures do not enforce reference hashes. |
 | Still open | The test prints the peak, channel differences and block count without asserting their values. See the [hardware listening check](#psp-3000-listening-check) for the separate audio result. |
 
-### [`checkDecoder`](../tests/ppsspp-navigation.mjs#L261)
+### [`checkDecoder`](../tests/ppsspp-navigation.mjs#L319)
 
 The launcher retains decoder, output and worker events. Each playable
 track initializes the MP3 pool, reserves one output channel and releases
@@ -159,7 +183,7 @@ function checkDecoder(tracks) {
 
 </details>
 
-### [`checkFileWorker`](../tests/ppsspp-navigation.mjs#L292)
+### [`checkFileWorker`](../tests/ppsspp-navigation.mjs#L350)
 
 The file event and thread IDs differ from the audio worker IDs. One
 startup probe runs in the demo. The folder scenario includes the probe,
@@ -197,7 +221,7 @@ function checkFileWorker(text) {
 
 </details>
 
-### [`checkWorker`](../tests/ppsspp-navigation.mjs#L319)
+### [`checkWorker`](../tests/ppsspp-navigation.mjs#L377)
 
 The launcher retains kernel transitions. Each audio event flag identifies
 one worker lifetime. Only an explicit cancellation may leave the final
@@ -241,7 +265,7 @@ function checkWorker(job) {
 
 </details>
 
-### [`checkExit`](../tests/ppsspp-navigation.mjs#L353)
+### [`checkExit`](../tests/ppsspp-navigation.mjs#L411)
 
 Run `bash scripts/ppsspp-test.sh --exit` to press START during active
 output. Check that audio continues, then press SELECT. The test follows
@@ -278,7 +302,7 @@ async function checkExit() {
 
 </details>
 
-### [`checkAlbum`](../tests/ppsspp-navigation.mjs#L381)
+### [`checkAlbum`](../tests/ppsspp-navigation.mjs#L439)
 
 The client verifies silence at startup by counting logged calls, presses Cross and samples one output buffer. A channel release alone cannot establish audible sound or an exact duration.
 The clock test counts full 1,152-frame stereo blocks at 44.1 kHz. The
@@ -660,6 +684,9 @@ border and the placeholder text.
 | Folder contents | Expected screen pixel after RGB565 conversion |
 | --- | --- |
 | Red JPEG and blue PNG | Red `FF0000` |
+| Same album after relaunch with artwork.prx removed | Same red, original cache timestamp unchanged |
+| One damaged color in the saved rows | Red after a new decoder start and unload |
+| Cache file shortened to 4,096 bytes | Red after a new decoder start and unload |
 | Only a 512 × 512 blue PNG | Blue `0000FF` |
 | Broken JPEG and a half-opaque red PNG | Pink `FF7D7B` |
 | Broken JPEG and a grayscale PNG | Gray `848284` |
@@ -677,13 +704,38 @@ border and the placeholder text.
 | Progressive 1600 × 1600 JPEG and green PNG | Green PNG wins |
 | JPEG 4097 pixels wide and green PNG | Green PNG wins |
 
-All 17 cases passed in PPSSPP. Run `bash tests/check-folder-art.sh --large-jpeg` for just the five new
+All 20 cases passed in PPSSPP. On relaunch the test removes the reader
+from the temporary installation. It also checks that the cache file keeps
+its timestamp and that the log shows no attempt to load the reader. The
+damaged and shortened file cases check the module ID through unload.
+Run `bash tests/check-folder-art.sh --large-jpeg` for the five large JPEG
 cases. The two 1200-pixel JPEGs and both PNG crop tests compare every
 pixel of the 168 × 168 region at Ready, Playing and Finished. Each run
 checks the file names and contents of the temporary album before and
 after playback, including any hidden files.
 The [device measurements](004-mvp-alignment.md#step-6-evidence) cover
 decoder allocations and time with the image bytes already in memory.
+
+In the separate `--formats` test, a fresh album has a single cover.
+PPSSPP started FLAC, started and unloaded the artwork module once, then
+unloaded FLAC on the switch to WAV. One 87,136-byte entry remained. The
+emulator produced samples for both FLAC and WAV rates and 44.1 kHz MP3.
+Native MP3 at 48 kHz still returns the firmware sample-rate error in
+this emulator. Output checks verify sample data. They cannot tell us how
+continuous playback sounds on a PSP.
+
+### PSP-3000 artwork check
+
+The listener tried the build and replied “ok, is this OK?” after exiting.
+The PSPLink run left two files under the host application's
+`tmp/cache/artwork/`. The FLAC 44100 and WAV 44100 folders under Kaizin
+Formats each had a valid path hash, 87,136 bytes and matching pixel
+checksum. Their RGB565 rows were identical. Each folder is an independent
+album, so replacing one source can leave the other untouched. PSPLink
+confirmed the player had unloaded. This verifies creation through the
+USB bridge. The restart without a decoder was checked in PPSSPP. A
+standalone Memory Stick relaunch and a comparison of different album
+pictures remain unverified on hardware.
 
 ### Keeping a cover steady between songs
 
@@ -721,7 +773,7 @@ Both layouts passed the direct launch and playback checks. PPSSPP's
 debugger timed out reading a frame on the first PSP/MUSIC run. A repeat
 with unchanged checks passed.
 
-### [`checkTabs`](../tests/ppsspp-navigation.mjs#L428)
+### [`checkTabs`](../tests/ppsspp-navigation.mjs#L486)
 
 Run `bash scripts/ppsspp-test.sh --tabs`. In the emulator the first
 row has 64 unused bytes. Mark four of them just after column 479.
@@ -816,7 +868,7 @@ async function checkTabs() {
 
 </details>
 
-### [`checkResume`](../tests/ppsspp-navigation.mjs#L511)
+### [`checkResume`](../tests/ppsspp-navigation.mjs#L569)
 
 The first part of the recording plays at 220 Hz. The part after 04:50 plays at 440 Hz. A timer that reads 05:00 while the audio starts over will fail the sample check. Inspect the file before and after SELECT to see which tab and clock survive.
 
@@ -853,9 +905,14 @@ async function checkResume() {
 
 </details>
 
-### [`checkFormats`](../tests/ppsspp-navigation.mjs#L544)
+### [`checkFormats`](../tests/ppsspp-navigation.mjs#L602)
 
-Check the samples delivered to the output channel as well as the rate requested. Count upward crossings of a 440 Hz test tone. A firmware rejection in the emulator is reported separately from sound.
+Run `bash scripts/ppsspp-test.sh --formats` for one FLAC module start
+across both sample rates and an unload before WAV. Repeat with
+`--missing-flac` to verify two failed FLAC requests leave the other
+formats playable. Check the samples delivered to the output channel as
+well as the rate requested. Count upward crossings of a 440 Hz test tone.
+A firmware rejection in the emulator is reported separately from sound.
 
 <details>
 <summary>Read the full function</summary>
@@ -863,6 +920,9 @@ Check the samples delivered to the output channel as well as the rate requested.
 ```js
 async function checkFormats() {
     await capture('formatRows', 'fca64e76db5598664a5324fbb2db64956020a6c137128f6c5eab05e12c395f6a');
+    // Merely reading both FLAC headers must leave the decoder on disk.
+    const missing = process.argv[3] === 'missing-flac';
+    assert.doesNotMatch(log(), /sceKernelLoadModule\(.*codecs\/flac\.prx/);
     let played = 0;
     for (const codec of ['flac', 'wav', 'mp3']) {
         for (const hz of [44100, 48000]) {
@@ -873,6 +933,25 @@ async function checkFormats() {
             // while WAV and FLAC each supply 1024 interleaved pairs.
             const pairs = codec === 'mp3' ? 1152 : 1024;
             const calls = [...part.matchAll(/([0-9a-f]+)=sceAudioSRCOutputBlocking\(00008000, ([0-9a-f]+)\)/gi)];
+            // Missing code must fail just this row. A silent automatic
+            // skip would accidentally play the WAV further down the list.
+            if (missing && codec === 'flac') {
+                assert.match(part, /sceKernelLoadModule\(.*codecs\/flac\.prx/);
+                assert.equal(calls.length, 0);
+                await capture('missingFlac' + hz);
+                await press('down');
+                continue;
+            }
+            // One start for two FLAC songs. The first WAV takes over
+            // only after the PSP has stopped and unloaded that same ID.
+            if (!missing && codec === 'wav' && hz === 44100) {
+                const starts = [...log().matchAll(/sceKernelStartModule\(([0-9a-f]+),.*PSPlayerFLAC/gi)];
+                assert.equal(starts.length, 1);
+                const id = starts[0][1];
+                const stop = part.indexOf('sceKernelStopModule(' + id);
+                const unload = part.indexOf('sceKernelUnloadModule(' + id + ')');
+                assert.ok(stop >= 0 && unload > stop && part.indexOf('sceAudioSRCChReserve(') > unload);
+            }
             // This PPSSPP version rejects 48 kHz MP3 in the firmware
             // call. Only that specific failure counts as a known limitation.
             if (!calls.length && codec === 'mp3' && hz === 48000 &&
@@ -897,7 +976,7 @@ async function checkFormats() {
             await press('square');
             await press('rtrigger');
             await capture(codec + hz, null, 'progress');
-            const atlas = await request('memory.read', {address: pageB + 64 * 1024, size: 4096});
+            const atlas = await request('memory.read', {address: pageB + 64 * 1024, size: 8192});
             assert.ok(Buffer.from(atlas.base64, 'base64').equals(readFileSync(theme + 'formats.rgba4444')));
             played++;
             console.log('Output', codec, hz, calls.length, 'blocks, peak', Math.max(...left));
@@ -905,13 +984,15 @@ async function checkFormats() {
             await press('down');
         }
     }
+    // MP3 and WAV must work without the optional package in either mode.
+    assert.equal((log().match(/sceKernelStartModule\(.*PSPlayerFLAC/g) || []).length, missing ? 0 : 1);
     console.log('Format probe completed with audio output for ' + played + ' of 6 combinations');
 }
 ```
 
 </details>
 
-### [`checkFolders`](../tests/ppsspp-navigation.mjs#L597)
+### [`checkFolders`](../tests/ppsspp-navigation.mjs#L679)
 
 Count the displayed frames as well as checking their contents. Browse
 should be the first frame and the album the second. An extra menu at

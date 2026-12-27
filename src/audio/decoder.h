@@ -1,6 +1,6 @@
 /**
  * @file decoder.h
- * @brief Open one MP3, FLAC or WAV and read its sound a little at a time.
+ * @brief Open one MP3, AAC, FLAC, WMA or WAV and read its sound a little at a time.
  *
  * Use these calls from the audio thread. First get the song's speed from
  * decoder_open(). A result of 44100 means 44,100 pairs of left and right
@@ -32,7 +32,7 @@ typedef int (*DecoderRunning)(void);
  * a second song while one is in use fails without disturbing the first.
  *
  * MP3 restarts need a few silent packets before the first audible one.
- * WAV and FLAC readers seek directly to the requested pair.
+ * WAV and FLAC seek to a sample pair. WMA seeks in milliseconds and AAC by packet.
  *
  * @param[in,out] second Whole seconds below 86,400, reset to zero on fallback.
  * @param running Audio worker permission check, false when stopped.

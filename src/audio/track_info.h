@@ -23,7 +23,7 @@ typedef struct track_info {
     char album[96];              /**< TALB, falling back to the folder name. */
     AudioFormat format;          /**< Chooses the format badge and FLAC CPU warning. */
     unsigned int rate;           /**< Pairs per second from the header, zero if unreadable. */
-    unsigned int duration;       /**< Seconds from MP3 TLEN or a sample count, zero if unknown. */
+    unsigned int duration;       /**< Seconds from ID3 TLEN or a sample count, zero if unknown. */
     const TextureRegion *cover;  /**< Borrowed folder picture. NULL while waiting or if no image loaded. */
 } TrackInfo;
 
@@ -44,7 +44,8 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path);
 /**
  * @brief Read the song's details and try to find a picture beside it.
  *
- * Read MP3 ID3v2.3 and v2.4, WAV LIST/INFO or FLAC Vorbis comments. The current
+ * Read ID3v2.3 and v2.4 on MP3 and standalone AAC, WAV LIST/INFO,
+ * M4A credits, WMA ASF or FLAC Vorbis comments. The current
  * font shows a question mark for letters outside printable ASCII.
  * Run on the file thread. Keep the folder, path and cancellation flag alive
  * until the call returns. Check the return value to see whether the song

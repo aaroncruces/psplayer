@@ -276,12 +276,20 @@ def start_shell():
 Wait for the prompt and ensure this is still the same run before opening the
 command pipe. The [volume test](../003-device-status.md) checks both PRXs
 and waits for a confirmed reader load before the player can import it.
-RemoteJoy remains a separate option. The foreground process mirrors the
+On firmware 6.61 with both WMA modules available, the launcher waits
+for the file reader and temporary helper too. The [decoder](../wma-playback.md)
+waits until a song is chosen. RemoteJoy remains a separate option. The foreground process mirrors the
 shell log to VS Code.
 
 ```python
 def launch(owner, shell):
-    """Start the requested module and mirror shell output in the terminal."""
+    """Start the requested module and mirror shell output in the terminal.
+
+    The volume build can also play WMA on firmware 6.61. Ask PSPLink for
+    that version before loading its own ASF reader and our temporary helper.
+    Only selecting a WMA song loads the decoder itself. Older builds without
+    these files keep the normal volume-reader startup path.
+    """
     timeout = float(os.getenv("PSPLINK_PSPSH_TIMEOUT", "10"))
     wait_for(SHELL, shell, "host0:/>", timeout)
     app = os.getenv("PSP_APP_NAME", "psplayer")
@@ -305,6 +313,15 @@ def launch(owner, shell):
             # load confirmation so a missing import cannot strand the UI.
             print("ldstart host0:/volume-reader.prx", file=pipe)
             wait_for(SHELL, shell, "Load/Start host0:/volume-reader.prx UID:", timeout)
+            # These modules must be present before the on-demand decoder
+            # can resolve its firmware imports. They disappear on reset.
+            if (BUILD / "wma/helper.prx").is_file() and (BUILD / "codecs/wma.prx").is_file():
+                print("pspver", file=pipe)
+                wait_for(SHELL, shell, "Version: ", timeout)
+                if "0x06060110" in SHELL.log.read_text(errors="replace"):
+                    for module in ("flash0:/kd/libasfparser.prx", "host0:/wma/helper.prx"):
+                        print(f"ldstart {module}", file=pipe)
+                        wait_for(SHELL, shell, f"Load/Start {module} UID:", timeout)
         if remote:
             if not re.fullmatch(r"ms0:/[a-zA-Z0-9_/-]+/remotejoy\.prx", remote):
                 raise ValueError("Expected a Memory Stick path ending in /remotejoy.prx")
@@ -318,7 +335,7 @@ def launch(owner, shell):
             time.sleep(0.2)
 ```
 
-### [`run`](../../scripts/psplink-session.py#L121)
+### [`run`](../../scripts/psplink-session.py#L136)
 
 Run chooses the build target from the requested app name and owns both
 tools. Shutdown compares the original launch with the current
@@ -356,7 +373,7 @@ def run():
         host.poll()
 ```
 
-### [`main`](../../scripts/psplink-session.py#L153)
+### [`main`](../../scripts/psplink-session.py#L168)
 
 The existing shell commands select a managed run, a standalone debug bridge, a
 status check or cleanup. Debug preparation refuses to displace a running player

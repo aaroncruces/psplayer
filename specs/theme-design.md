@@ -106,13 +106,15 @@ The notes share rows 220 through 239. Each MP3 image takes the first
 20 pixels of rows 240 through 249 on its sheet. The two margin textures
 still end at row 255. Rows 256 through 271 stay outside each texture.
 
-The third sheet stores the other ten drawings. With 64 pixels per row,
-32 rows and two bytes per pixel, it costs 4 KiB in VRAM.
+The third sheet stores the other fourteen drawings. With 64 pixels per row,
+64 rows and two bytes per pixel, it costs 8 KiB in VRAM. AAC ends at row 49, so a 32-row texture would cut off the letters.
 
 | Source stem | Canvas | Normal (u, v) | Selected (u, v) |
 | --- | --- | --- | --- |
 | `flac` | 20 × 10 | 0, 0 | 0, 10 |
 | `wav` | 20 × 10 | 20, 0 | 20, 10 |
+| `wma` | 20 × 10 | 0, 30 | 20, 30 |
+| `aac` | 20 × 10 | 0, 40 | 20, 40 |
 | `rate_44100` | 20 × 10 | 40, 0 | 40, 10 |
 | `rate_48000` | 20 × 10 | 0, 20 | 20, 20 |
 | `cpu` | 12 × 10 | 40, 20 | 52, 20 |
@@ -215,7 +217,7 @@ see PNGs and the settings and maps. The installable files are under
 | --- | --- | ---: | ---: |
 | `buttons.rgba4444` | `icon_pages[0]` | `0x0003c0` | 16 KiB |
 | `symbols.rgba4444` | `icon_pages[1]` | `0x0443c0` | 16 KiB |
-| `formats.rgba4444` | `icon_pages[2]` | `0x0d8000` | 4 KiB |
+| `formats.rgba4444` | `icon_pages[2]` | `0x0d8000` | 8 KiB |
 | `browse_a.rgb565` | `background_pages[0]` | `0x088000` | 152 KiB |
 | `now_playing_a.rgb565` | `background_pages[0]` | `0x088000` | 256 KiB |
 | `now_playing_b.rgb565` | `background_pages[1]` | `0x0c8000` | 61 KiB |
@@ -342,7 +344,7 @@ With 512 stored pixels per row and two bytes per pixel, each stored row
 costs 1 KiB. Keeping only the used rows of both layouts in main RAM costs
 469 KiB plus descriptors. Tightly packed image data alone is 411.25 KiB.
 The two framebuffers still take 544 KiB including icons. This layout
-reserves 868 KiB including the 4 KiB badge sheet and leaves 1,180 KiB
+reserves 872 KiB including the 8 KiB badge sheet and leaves 1,176 KiB
 outside those allocations. The two background pages alone save 192 KiB
 compared with the original 512 KiB background page.
 Each tab needs to fit the same two pages. Check each future tab
@@ -379,10 +381,12 @@ The right and bottom edges are exclusive.
 | Selected folder | Same symbol sheet | (0, 220) | 32 × 20 | (4, 51 + 20 × slot) |
 | Song / selected | 32 × 256 RGBA4444, buffer 0 | (0, 220) / (16, 220) | 16 × 20 | (36, 51 + 20 × slot) |
 | MP3 / selected | 32 × 256 RGBA4444, buffer 0 / 1 | (0, 240) | 20 × 10 | (448, 56 + 20 × slot) |
-| CPU / selected | 64 × 32 RGBA4444 | (40 or 52, 20) | 12 × 10 | (412, 56 + 20 × slot) |
+| CPU / selected | 64 × 64 RGBA4444 | (40 or 52, 20) | 12 × 10 | (412, 56 + 20 × slot) |
 | 44.1k / selected | Same sheet | (40, 0 or 10) | 20 × 10 | (426, 56 + 20 × slot) |
 | 48k / selected | Same sheet | (0 or 20, 20) | 20 × 10 | (426, 56 + 20 × slot) |
 | FLAC, WAV / selected | Same sheet | (0 or 20, 0 or 10) | 20 × 10 | (448, 56 + 20 × slot) |
+| WMA / selected | Same sheet | (0 or 20, 30) | 20 × 10 | (448, 56 + 20 × slot) |
+| AAC / selected | Same sheet | (0 or 20, 40) | 20 × 10 | (448, 56 + 20 × slot) |
 | Current cover | 256 × 256 RGB565 | (0, 0) | 168 × 168 | (19, 47) |
 | SDK glyph with byte code n | 128 × 128 RGBA4444 | (8 × (n % 16), 8 × floor(n / 16)) | 8 × 8 | Line origin plus 7 pixels per preceding byte |
 | Cross in Browse | 32 × 256 RGBA4444, buffer 0 | (0, 0) | 32 × 20 | (5, 245) |

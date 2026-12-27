@@ -198,7 +198,7 @@ def prepare():
     # Page numbers in icons.def refer to independent files in VRAM.
     # A new Play icon should leave the physical button file untouched.
     names = ("buttons.rgba4444", "symbols.rgba4444", "formats.rgba4444")
-    shapes = ((32, 256), (32, 256), (64, 32))
+    shapes = ((32, 256), (32, 256), (64, 64))
     keys = [key.copy() for name in names]
     # Each list holds rectangles for one sheet. Reject collisions
     # before looking in the cache, even for entirely transparent images.

@@ -1,16 +1,37 @@
 /**
  * @file pcm_reader.h
- * @brief Play stereo WAV and FLAC through the same output as MP3.
+ * @brief Play stereo WAV, FLAC, AAC and WMA through the same output as MP3.
  *
  * The audio worker opens one song, passes each returned block to the
  * PSP and closes after the last sound drains. For a 48 kHz song, each
  * second takes 48,000 left/right pairs. The worker never needs to know
- * whether those pairs came straight from disk or from a FLAC decoder.
+ * whether those pairs came from disk, libFLAC or the Media Engine.
+ * Main first calls pcm_init() to remember the application folder.
+ * AAC and WMA unload on close. M4A uses two file positions and ADTS
+ * needs only one. Closing a FLAC leaves
+ * that code available until pcm_release() or the next change of format.
  */
 #pragma once
 
 #include "audio_format.h"
 #include <stdint.h>
+
+/**
+ * @brief Remember the paths to the optional decoders at startup.
+ *
+ * Call once from main while it knows the game folder. If the path cannot
+ * be saved, AAC, FLAC and WMA fail to open. MP3 and WAV still work.
+ */
+void pcm_init(void);
+
+/**
+ * @brief Give the PSP back an unused AAC, FLAC or WMA module.
+ *
+ * Call between songs on the audio worker before switching formats, or
+ * from main after collecting the last worker. Never unload during a
+ * read. If the PSP refuses cleanup, the next call can retry it.
+ */
+void pcm_release(void);
 
 /**
  * @brief Start one 16-bit stereo recording at 44.1 or 48 kHz.
@@ -20,9 +41,9 @@
  * position fails so the caller can apply its normal recovery policy.
  *
  * @param path Borrowed PSP filename, needed only during setup.
- * @param format AUDIO_FLAC or AUDIO_WAV from the filename.
+ * @param format AUDIO_FLAC, AUDIO_AAC, AUDIO_ADTS, AUDIO_WMA or AUDIO_WAV from the filename.
  * @param second Whole seconds to skip.
- * @return Frames per second, or -1 with all resources released on failure.
+ * @return Frames per second, or -1 with no file open on failure.
  */
 int pcm_open(const char *path, AudioFormat format, unsigned int second);
 
@@ -30,7 +51,7 @@ int pcm_open(const char *path, AudioFormat format, unsigned int second);
  * @brief Borrow one block for the PSP stereo channel.
  *
  * Submit each positive result before asking for another block. The two
- * buffers alternate so the previous submission survives the next read.
+ * WMA rows alternate after each packet. Two blocks can share one row.
  * The final short block can include up to 16 silent pairs for the PSP.
  *
  * @param[out] samples Address receiving alternating left/right values, NULL at end or error.
@@ -43,5 +64,6 @@ int pcm_read(int16_t **samples);
  *
  * Wait for audio_output_close() first. The PSP may still be playing
  * from an address returned by pcm_read(). Closing twice is harmless.
+ * Keep the FLAC code available for the next track until pcm_release().
  */
 void pcm_close(void);

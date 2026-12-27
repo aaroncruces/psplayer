@@ -9,12 +9,13 @@
  * are reachable. UTF-16 names are converted for the current font.
  * The picture comes from cover.c, which checks the song's folder.
  *
- * For WAV and FLAC, read the speed, duration and list of credits.
+ * For M4A, WAV, WMA and FLAC, read the speed, duration and list of credits.
  * The worker opens each song separately from the sound decoder. Each open file
  * keeps its own place. Reading the title at the beginning here cannot send
  * the music back to the start.
  */
 #include "track_info.h"
+#include "m4a.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -116,7 +117,7 @@ static void decode_label(char *text, size_t capacity, const unsigned char *data,
 }
 
 /**
- * @brief Find the title, performing artist, album and duration in an MP3.
+ * @brief Read ID3 credits and duration on MP3 and standalone AAC.
  *
  * Each ID3 frame has a ten-byte header giving its name and length. Read
  * those headers in order. An embedded picture can take hundreds of KiB.
@@ -364,15 +365,34 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     /* Read speed from the actual file. A duration of 96,000 pairs at
      * 48,000 per second is two seconds. Unknown rates must skip division. */
     info->format = audio_format(path);
-    AudioHeader header = audio_probe(file, info->format);
+    /* Only the selected M4A or WMA needs the text fields. Read them alongside
+     * speed and duration so a single pass through the header suffices. */
+    AudioTags tags;
+    int tagged = info->format == AUDIO_WMA || info->format == AUDIO_AAC;
+    AudioHeader header = info->format == AUDIO_AAC ? m4a_header(file, &tags, NULL) :
+                         info->format == AUDIO_WMA ? audio_wma(file, &tags) :
+                         audio_probe(file, info->format);
     info->rate = header.rate;
     /* Preserve zero for a missing rate. A missing count also yields zero. */
-    if (header.rate) info->duration = header.frames / header.rate;
-    /* MP3 tags start at byte zero. The other readers can look up
+    if (header.rate) {
+        /* M4A and ASF durations include fractions of a second. Show 58.8 as
+         * 00:59, matching the listening test and the nearest clock tick. */
+        unsigned int rounding = tagged ? header.rate / 2 : 0;
+        info->duration = (header.frames + rounding) / header.rate;
+    }
+    /* MP3 and standalone AAC tags start at byte zero. The other readers can look up
      * credits after audio_probe has verified their file signatures. */
-    if (info->format == AUDIO_MP3) {
+    if (info->format == AUDIO_MP3 || info->format == AUDIO_ADTS) {
         /* Keep the filename if we cannot rewind to the ID3 header. */
         if (!fseek(file, 0, SEEK_SET)) read_tags(info, file, cancelled);
+    } else if (header.rate && tagged) {
+        /* Keep the filename and folder when either label is missing.
+         * The artist starts empty so the screen can supply its fallback. */
+        if (tags.title[0]) strcpy(info->title, tags.title);
+        /* An empty artist keeps the Unknown artist label. */
+        if (tags.artist[0]) strcpy(info->artist, tags.artist);
+        /* Without an album tag the folder name still identifies this record. */
+        if (tags.album[0]) strcpy(info->album, tags.album);
     } else if (header.rate) {
         /* A recognized WAV or FLAC can still have no credits at all. */
         find_credits(info, file);

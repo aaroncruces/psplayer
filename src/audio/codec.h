@@ -1,0 +1,112 @@
+/**
+ * @file codec.h
+ * @brief Let a song borrow a decoder without keeping it in RAM at startup.
+ *
+ * Browse can read a FLAC title from its header. Only Play needs the code
+ * that turns the compressed song into sound. The audio worker loads a PRX
+ * (a PSP program module) from the application folder and asks it for one
+ * function. It can call that function until the module is stopped.
+ *
+ * FLAC fills the player's next bank on request. WMA instead lends the
+ * address of a block already decoded by the Media Engine. Its startup
+ * message opens one song and the stop operation closes it.
+ * A module owns its file and scratch memory. It never keeps a pointer to
+ * the player's output block after returning or calls the screen code.
+ */
+#pragma once
+
+#include <stdint.h>
+
+/* A new layout or different units require a new version. Version 1 uses
+ * 1,024 pairs per full block, or 4,096 bytes at four bytes per pair. */
+enum { CODEC_VERSION = 1, CODEC_PAIRS = 1024 };
+
+/** A single worker performs these in order. Pause leaves the song open. */
+typedef enum codec_command {
+    CODEC_OPEN,  /**< Borrow path and whole seconds. Return Hz or -1. */
+    CODEC_READ,  /**< Fill output. Return pair count, zero at end, -1 on error. */
+    CODEC_CLOSE  /**< Drop the song and return zero. Safe after a failed open. */
+} CodecCommand;
+
+/* Pass NULL for unused pointers and zero for an unused second. The path
+ * must include the device, for example ms0:/MUSIC/Album/01.flac. */
+typedef int (*CodecEntry)(CodecCommand command, const char *path,
+                          unsigned int second, int16_t *output);
+
+/**
+ * @brief Pass the address of the player's empty function slot at startup.
+ *
+ * @verbatim
+ *  audio worker          PSP copies these fields      module_start
+ *  empty slot <--------- address of that slot <------ write entry here
+ *                         version 1 ----------------> check before writing
+ * @endverbatim
+ *
+ * Only the address survives copying. A function stored directly in the
+ * copy would disappear when the PSP discarded the startup arguments.
+ */
+typedef struct codec_link {
+    unsigned int version; /**< Require a matching contract before calling. */
+    CodecEntry *entry;    /**< Player-owned slot, borrowed only during start. */
+} CodecLink;
+
+/**
+ * A WMA packet can contain two output blocks. Borrow each half straight
+ * from the Media Engine's destination. The next successful submission
+ * retires the previous half. Close the channel before stopping this PRX.
+ *
+ * @param[out] samples Borrowed block of interleaved 16-bit stereo values.
+ * @return 1,024 pairs, zero at the expected end, or -1 on a read failure.
+ */
+typedef int (*WmaRead)(int16_t **samples);
+
+/**
+ * Open one song when starting the native WMA module. Only read survives
+ * startup. The player must close the speaker channel before stopping it.
+ *
+ * @verbatim
+ *   worker -> startup copy -> module opens path, seeks to second
+ *   worker <- *read        <- module publishes a pointer on success
+ * @endverbatim
+ */
+typedef struct wma_link {
+    unsigned int version;   /**< Shared CODEC_VERSION, checked before using pointers. */
+    WmaRead *read;          /**< Address of the player's empty function slot. */
+    const char *path;       /**< Absolute filename borrowed until startup returns. */
+    unsigned int rate;      /**< Verified ASF stream rate in pairs per second. */
+    unsigned int second;    /**< Whole seconds to resume from, zero for a new song. */
+    uint64_t frames;        /**< Approximate total stereo pairs from the ASF duration. */
+} WmaLink;
+
+/**
+ * @brief Decode one AAC packet already placed in the borrowed input row.
+ *
+ * The audio worker fills the row before every call. During initial
+ * warm-up a successful call can consume input without producing sound.
+ *
+ * @param output One aligned bank with space for 1,024 stereo pairs.
+ * @param bytes Valid bytes in the module's input row.
+ * @return Stereo pairs, zero during warm-up or -1 on failure.
+ */
+typedef int (*AacDecode)(int16_t *output, unsigned int bytes);
+
+/** Both fields are owned by the loaded AAC module. Drain the last
+ * speaker submission before stopping it and discard both on unload. */
+typedef struct aac_decoder {
+    unsigned char *packet; /**< One writable AAC_PACKET_BYTES row. */
+    AacDecode decode;      /**< Synchronous call on the audio worker. */
+} AacDecoder;
+
+/** The kernel copies this message. The address inside it still points
+ * to the player's result slot. The module writes both fields on success.
+ *
+ * @verbatim
+ * player -> startup copy [version, rate, address] -> module_start
+ * player <- decoder slot [packet, decode]        <- ready module
+ * @endverbatim
+ */
+typedef struct aac_link {
+    unsigned int version; /**< Both modules agree about the layout. */
+    unsigned int rate;    /**< Verified stereo pairs per second. */
+    AacDecoder *decoder;  /**< Player-owned result, borrowed during startup. */
+} AacLink;

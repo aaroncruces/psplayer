@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the MP3 player in a private Linux network namespace. PPSSPP's
 # debugger listens on every interface, so expose only a private loopback.
-# Usage: bash scripts/ppsspp-test.sh [--formats|--folders|--psp-music|--tabs|--resume|--exit] [path/to/EBOOT.PBP]
+# Usage: bash scripts/ppsspp-test.sh [--adts|--aac|--wma|--formats|--missing-flac|--folders|--psp-music|--tabs|--resume|--exit] [path/to/EBOOT.PBP]
 # The default uses the one-song demo. The optional folder test creates
 # several files to exercise queue behavior. See specs/003-playback-tests.md.
 set -euo pipefail
@@ -10,7 +10,11 @@ mode=demo
 music_path=MUSIC
 # Exit uses the same album but requests shutdown during active output.
 case ${1:-} in
+    --adts) mode=adts; shift ;;
+    --aac) mode=aac; shift ;;
+    --wma) mode=wma; shift ;;
     --formats) mode=formats; shift ;;
+    --missing-flac) mode=missing-flac; shift ;;
     --resume) mode=resume; shift ;;
     --tabs) mode=tabs; shift ;;
     --folders) mode=folders; shift ;;
@@ -20,6 +24,7 @@ case ${1:-} in
 esac
 eboot=$(realpath "${1:-release/EBOOT.PBP}")
 theme="$(dirname "$eboot")/themes/classic"
+artwork="$(dirname "$eboot")/codecs/artwork.prx"
 test -f "$eboot" || { echo "Build PSPlayer before testing." >&2; exit 1; }
 for tool in ffmpeg unshare ip ppsspp-headless node magick timeout; do
     command -v "$tool" >/dev/null || { echo "Missing test dependency: $tool" >&2; exit 1; }
@@ -27,11 +32,63 @@ done
 mkdir -p tmp/ppsspp-tests
 out=$(mktemp -d "$PWD/tmp/ppsspp-tests/run.XXXXXXXX")
 mkdir -p "$out/.ppsspp/$music_path"
-if [[ "$mode" == formats ]]; then
+if [[ "$mode" == aac || "$mode" == adts ]]; then
+    # The installed decoder is a sibling of the player. Test title and
+    # cover loading alongside it, with metadata before and after the music.
+    mkdir -p "$out/codecs"
+    cp "$(dirname "$eboot")/codecs/aac.prx" "$out/codecs/"
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    music="$out/.ppsspp/$music_path"
+    cp tests/fixtures/demo/cover.jpg "$music/"
+    for hz in 44100 48000; do
+        flags=0
+        if [[ $hz == 44100 ]]; then flags=+faststart; fi
+        ffmpeg -v error -nostdin -f lavfi -i "sine=frequency=440:duration=180:sample_rate=$hz" \
+            -ac 2 -c:a aac -profile:a aac_low -b:a 192k -movflags "$flags" \
+            -metadata title="Tone $hz" -metadata artist="PSPlayer" -metadata album="AAC test" \
+            "$music/1 Test $hz.M4A"
+        # Remux the same packets. One .aac has ID3 and one begins directly
+        # with the seven-byte ADTS header. Keep only the selected layout.
+        if [[ $mode == adts ]]; then
+            tags=0
+            if [[ $hz == 44100 ]]; then tags=1; fi
+            ffmpeg -v error -nostdin -i "$music/1 Test $hz.M4A" -c:a copy \
+                -write_id3v2 "$tags" -metadata TLEN=180000 "$music/1 Test $hz.AAC"
+            mv "$music/1 Test $hz.M4A" "$out/"
+        fi
+    done
+    # The same extension can contain lossless audio. Never send it to AAC.
+    ffmpeg -v error -nostdin -f lavfi -i 'sine=frequency=440:duration=1' -ac 2 -c:a alac "$music/2 Lossless.m4a"
+    cp tests/fixtures/demo/track.mp3 "$music/3 Recovery.mp3"
+elif [[ "$mode" == wma ]]; then
+    # The emulator lacks the firmware ASF reader. Leave out the module
+    # so selecting a WMA must fail safely. An MP3 below it must still play.
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    music="$out/.ppsspp/$music_path"
+    for hz in 44100 48000; do
+        ffmpeg -v error -nostdin -f lavfi -i "sine=frequency=440:duration=10:sample_rate=$hz" \
+            -ac 2 -c:a wmav2 -b:a 128k -metadata title="Test $hz" -metadata artist="PSPlayer" \
+            -metadata album="WMA check" "$music/1 Test $hz.WMA"
+    done
+    cp tests/fixtures/demo/track.mp3 "$music/2 Recovery.mp3"
+    # Both WMA selections must show the folder cover even if opening fails.
+    cp tests/fixtures/demo/cover.jpg "$music/"
+elif [[ "$mode" == formats || "$mode" == missing-flac ]]; then
     # One row per reader and speed. A local album can replace the tones
     # without putting any of the owner's music under version control.
     cp "$eboot" "$out/EBOOT.PBP"
+    # Reproduce the installed folder layout. The missing-module test
+    # deliberately runs the same executable without this sibling file.
+    if [[ "$mode" == formats ]]; then
+        mkdir -p "$out/codecs"
+        cp "$(dirname "$eboot")/codecs/flac.prx" "$out/codecs/"
+    fi
     eboot="$out/EBOOT.PBP"
+    # The first FLAC needs artwork while its audio module is resident.
+    # The five later rows share the very same folder and finished page.
+    cp tests/fixtures/demo/cover.jpg "$out/.ppsspp/$music_path/"
     index=0
     for codec in flac wav mp3; do
         for hz in 44100 48000; do
@@ -84,6 +141,11 @@ else
     printf 'invalid' > "$music/Wrong.mp3"
 fi
 # The emulator changes the working directory to the executable's folder.
+# The installed demo may deliberately omit the reader to test a cache hit.
+if [[ "$eboot" == "$out/EBOOT.PBP" && -f "$artwork" ]]; then
+    mkdir -p "$out/codecs"
+    cp "$artwork" "$out/codecs/"
+fi
 # Copy the same per-tab files as the PSP, including incomplete test themes.
 # The debugger also uses these copies to verify their VRAM locations.
 for atlas in "$theme/buttons.rgba4444" "$theme/symbols.rgba4444" "$theme/formats.rgba4444" "$theme/"*.rgb565 "$theme/colors.rgba8888"; do
@@ -99,7 +161,7 @@ export HOME="$1" XDG_CONFIG_HOME="$1/config" XDG_CACHE_HOME="$1/cache"
 # Retain command transitions and sleeping waits. Logging both successful
 # permission checks per block would more than double the folder test log.
 ppsspp-headless --graphics=software --debugger=28701 --log --timeout=1800 \
-    "$2" > >(grep --line-buffered -E '^E |sceKernel(CreateEventFlag|CreateThread|DeleteThread|DeleteEventFlag|ClearEventFlag|SetEventFlag|WaitThreadEnd|ExitGame)|sceKernelWaitEventFlag.*: wait|sceKernelDelayThread\(00004e20|sceAudioSRC|sceMp3(Init|Decode|ReleaseMp3Handle|TermResource)|Setting latched framebuffer|=sceGeListEnQueue' >"$1/ppsspp.log") 2>&1 &
+    "$2" > >(grep --line-buffered -E '^E |sceKernel(LoadModule|StartModule|StopModule|UnloadModule|CreateEventFlag|CreateThread|DeleteThread|DeleteEventFlag|ClearEventFlag|SetEventFlag|WaitThreadEnd|ExitGame)|sceKernelWaitEventFlag.*: wait|sceKernelDelayThread\(00004e20|sceAudiocodec|sceAudioSRC|sceMp3(Init|Decode|ReleaseMp3Handle|TermResource)|Setting latched framebuffer|=sceGeListEnQueue' >"$1/ppsspp.log") 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
 for attempt in {1..100}; do

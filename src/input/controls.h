@@ -31,7 +31,7 @@ typedef enum input_action {
 /** A successful reading can have zero actions and still report HOLD. */
 typedef struct input_sample {
     unsigned int actions; /**< Combine InputAction bits only for this turn. */
-    int hold;             /**< 1 from lock until one second of stable release. */
+    int hold;             /**< 1 while the last good sample has HOLD down. */
 } InputSample;
 
 /** HOLD changes the screen in two stages. The initial zero leaves the
@@ -63,8 +63,8 @@ HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now);
  * This keeps a button held during startup from acting on the first screen.
  * Check the result before using either field. A failed read says nothing
  * about whether the listener released a button. HOLD locks immediately.
- * Allow one second of steady release before waking. The first accepted
- * unlocked sample still gives zero actions, even if SELECT is down.
+ * The first open sample restores the picture without triggering SELECT
+ * or other held keys. Fresh presses work from the next reading onward.
  *
  * @param[out] sample Writable record belonging to the caller. Never retained.
  * @return 1 for a fresh reading, 0 with the record unchanged on failure.

@@ -21,6 +21,7 @@
 #include "mp3_player.h"
 #include "audio_output.h"
 #include "decoder.h"
+#include "pcm_reader.h"
 
 #include <pspkernel.h>
 #include <stdatomic.h>
@@ -349,9 +350,13 @@ static void start_worker(void) {
  * do. Main calls it again on the next turn, even while browsing albums.
  */
 void mp3_update(void) {
-    /* No worker means no kernel query. The result bits remain readable
-     * even if the first block and completion arrived in the same frame. */
-    if (worker < 0) return;
+    /* Main gives the queue one turn to start the next song after an end.
+     * If no worker took over, release any cached decoder now. With no
+     * module this is just an ID check. There is no audio event to poll. */
+    if (worker < 0) {
+        pcm_release();
+        return;
+    }
     u32 bits;
     /* Poll without waiting. A negative result supplies no new state, so
      * let the main thread continue processing input. */
@@ -408,19 +413,19 @@ void mp3_stop(void) {
 }
 
 /**
- * @brief Give the last song time to close before leaving the application.
+ * @brief Give the current song time to close before sleep or exit.
  *
- * Ordinarily mp3_update() checks again later. Once main leaves its loop
- * there is no later turn. Ask for Stop and wait up to half a second, even if
- * the listener had paused. If the PSP is still busy, leave its live
- * resources alone as the program exits.
+ * Main normally keeps checking for a finished worker as you browse.
+ * During sleep it cannot keep checking. Wake even a paused worker so it
+ * can close the song. If it takes too long, mp3_play() can queue a new
+ * request after wake, but only mp3_update() can finish the handover.
  */
 void mp3_shutdown(void) {
     mp3_stop();
-    /* Only after leaving the input loop, allow 500 ms for a final block
-     * and the output drain (up to 250 ms). A stalled firmware call must
-     * never make SELECT wait forever. Leave live resources to process exit
-     * on timeout rather than deleting an event a worker could still use. */
+    /* Allow 500 ms for the last block and for buffered sound to finish
+     * (up to 250 ms). A driver may stall. On timeout the worker still
+     * owns its event until main can check again after wake or the whole
+     * application exits. Deleting that event here could strand the worker. */
     SceUInt timeout = 500000;
     /* Only wait if a thread exists. A successful wait means it can no
      * longer touch its signals, so it is safe to give them back to the
@@ -428,6 +433,9 @@ void mp3_shutdown(void) {
     if (worker >= 0 && sceKernelWaitThreadEnd(worker, &timeout) >= 0) {
         collect_worker();
     }
+    /* Sleep and exit have no next poll. After a timeout the worker
+     * still owns the module and may be executing its instructions. */
+    if (worker < 0) pcm_release();
 }
 
 /**

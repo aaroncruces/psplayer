@@ -41,7 +41,7 @@
  *     Tab artwork in RAM ──┘       │ B  480 × 272      │ symbols │
  *                                  ├───────────────────┴─────────┤
  *                                  │ Backgrounds for active tab  │
- *                                  │ Format and speed icons 4 KiB│
+ *                                  │ Format and speed icons 8 KiB│
  *                                  └─────────────────────────────┘
  *   The GE writes one visible area. The LCD reads the other.
  * @endverbatim
@@ -84,9 +84,9 @@
  *     0x0c8000 ├──────────────────────────────────┤
  *              │ Page B   512 ×  64 × 2 =  64 KiB │
  *     0x0d8000 ├──────────────────────────────────┤
- *              │ Badges    64 ×  32 × 2 =   4 KiB │
- *     0x0d9000 ├──────────────────────────────────┤
- *              │ 1,180 KiB outside these areas    │
+ *              │ Badges    64 ×  64 × 2 =   8 KiB │
+ *     0x0da000 ├──────────────────────────────────┤
+ *              │ 1,176 KiB outside these areas    │
  *     0x200000 └──────────────────────────────────┘
  *
  * This is a 2 MiB planning budget. The last address is the first byte
@@ -106,8 +106,8 @@ static const int formats[] = {
 enum { LARGE_ROWS = 256, SMALL_ROWS = 64, PAGE_COUNT = 2 };
 #define ROW_BYTES (PSP_FRAMEBUFFER_WIDTH * PIXEL_BYTES)
 /* After the last shared background, one permanent badge sheet lives
- * at [0x0d8000, 0x0d9000). Each of its 32 rows takes 64 × 2 bytes. */
-enum { BADGE_WIDTH = 64, BADGE_ROWS = 32 };
+ * at [0x0d8000, 0x0da000). Each of its 64 rows takes 64 × 2 bytes. */
+enum { BADGE_WIDTH = 64, BADGE_ROWS = 64 };
 _Static_assert(2 * FRAME_BYTES + (LARGE_ROWS + SMALL_ROWS) * ROW_BYTES +
                BADGE_WIDTH * BADGE_ROWS * PIXEL_BYTES <= 2 * 1024 * 1024,
                "Classic must fit in 2 MiB of video memory");
@@ -244,7 +244,8 @@ static TexturePage icon_pages[] = {
  *      0..9    | FLAC     | WAV      | 44.1k   |  |
  *     10..19   | highlighted versions          |  |
  *     20..29   | 48k      | selected | CPU  | sel |
- *     30..31   | unused                           |
+ *     30..39   | WMA      | selected | unused         |
+ *     40..63   | unused                           |
  *
  *      v           A, page 0                 B, page 1
  *             0        16        32     0                   32
@@ -431,7 +432,7 @@ static void upload_page(const char *path, TexturePage *page, unsigned char *dest
  *   browse_a.rgb565            152 KiB until exit     0x088000
  *   now_playing_a.rgb565       256 KiB until exit     0x088000
  *   now_playing_b.rgb565        61 KiB until exit     0x0c8000
- *   formats.rgba4444            4 KiB during upload   0x0d8000
+ *   formats.rgba4444            8 KiB during upload   0x0d8000
  *   colors.rgba8888            40 bytes until exit    CPU reads directly
  * @endverbatim
  */

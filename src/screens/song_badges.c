@@ -15,7 +15,7 @@
  * @brief Choose independent theme pictures for the song and its selection.
  *
  * Leave each icon in its own place so mixed albums line up even when a
- * speed is unknown. All three formats share a
+ * speed is unknown. All five formats share a
  * 20-pixel slot and a center point. Textures keep their colors.
  *
  * @param format Type chosen from the song name.
@@ -30,6 +30,9 @@ void song_badges(AudioFormat format, unsigned int rate, int selected, int x, int
      *    +6               +24              +46
      * A cleared track must not inherit the last song's format. */
     if (format == AUDIO_UNKNOWN) return;
+    /* An M4A may contain Apple Lossless. Only a verified AAC stream
+     * earns the AAC badge, so leave this slot empty after a failed probe. */
+    if ((format == AUDIO_AAC || format == AUDIO_ADTS) && !rate) return;
     /* FLAC runs the decompressor on the CPU. Plain WAV needs no such step. */
     if (format == AUDIO_FLAC) {
         framebuffer_icon(selected ? ICON_CPU_SELECTED : ICON_CPU, x + 6, y);
@@ -45,7 +48,10 @@ void song_badges(AudioFormat format, unsigned int rate, int selected, int x, int
     static const ThemeIcon badges[][2] = {
         [AUDIO_MP3] = {ICON_MP3, ICON_MP3_SELECTED},
         [AUDIO_FLAC] = {ICON_FLAC, ICON_FLAC_SELECTED},
-        [AUDIO_WAV] = {ICON_WAV, ICON_WAV_SELECTED}
+        [AUDIO_WAV] = {ICON_WAV, ICON_WAV_SELECTED},
+        [AUDIO_ADTS] = {ICON_AAC, ICON_AAC_SELECTED},
+        [AUDIO_AAC] = {ICON_AAC, ICON_AAC_SELECTED},
+        [AUDIO_WMA] = {ICON_WMA, ICON_WMA_SELECTED}
     };
     framebuffer_icon(badges[format][selected != 0], x + 46, y);
 }

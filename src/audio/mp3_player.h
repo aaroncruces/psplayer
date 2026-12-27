@@ -72,11 +72,12 @@ void mp3_stop(void);
 void mp3_update(void);
 
 /**
- * @brief Give the last song time to close before leaving the application.
+ * @brief Let the song close before system sleep or application exit.
  *
- * Call once when leaving PSPlayer. Use mp3_stop() during normal use. This
- * last call can wait for up to half a second, and after a timeout it is
- * unsafe to start another song.
+ * Main should read mp3_seconds() first if it wants to resume. This call
+ * clears the clock and waits up to half a second. After wake, keep calling
+ * mp3_update() so a slow worker can finish before its replacement starts.
+ * Use mp3_stop() for an ordinary button press so browsing stays responsive.
  */
 void mp3_shutdown(void);
 

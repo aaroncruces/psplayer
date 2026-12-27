@@ -1,6 +1,16 @@
 # PSPlayer
 
-A PSP music player written in C. Browse folders and play MP3, FLAC and WAV in order.
+A PSP music player written in C. Browse folders and play MP3, FLAC, WAV
+and [AAC-LC in .m4a and .aac files](specs/aac-playback.md) in order. Include
+`codecs/aac.prx` for hardware AAC playback at 44.1 and 48 kHz. An M4A
+file containing Apple Lossless cannot use this decoder.
+
+[WMA Standard v2](specs/wma-playback.md) uses the same player on firmware
+6.61 with PSPLink. Build with `./pspdev.sh make volume-test` and start
+`PSP_APP_NAME=psplayer-volume ./scripts/psplink-run.sh` in a fresh session.
+This loads a temporary kernel helper and Sony's file reader. The standalone
+EBOOT still needs a way to start those services.
+
 The [format comparison](specs/007-formats.md) covers 16-bit stereo WAV and
 FLAC at 44.1 and 48 kHz. A chip with an exclamation point identifies
 software decoding, which may use more battery. MP3 uses the PSP decoder.
@@ -84,8 +94,13 @@ and stops at the end. Browsing leaves that order intact. Selecting another
 file replaces the list. The browser shows the song, position and elapsed
 time. See the [folder playback review](specs/002-folder-playback.md).
 
-On a homebrew-enabled PSP, install the EBOOT, `store/` and `themes/` together
-under `PSP/GAME/PSPlayer/`. Existing albums in `PSP/MUSIC/` work without
+On a homebrew-enabled PSP, install the EBOOT, `codecs/`, `store/` and `themes/`
+together under `PSP/GAME/PSPlayer/`. Keep the matching build's
+`codecs/flac.prx` there for [on-demand FLAC playback](specs/007-formats.md#what-stays-in-ram-during-an-mp3).
+MP3 and WAV work without it. Include `codecs/artwork.prx` for new JPEG
+and PNG covers. The [thumbnail cache](specs/006-artwork.md) lives under
+`cache/artwork/` beside EBOOT. It is safe to clear with the player closed.
+Existing albums in `PSP/MUSIC/` work without
 moving any files when there is no `MUSIC/` at the Memory Stick root.
 
 Start with the [fixed Classic layout](src/themes/classic/README.md).
@@ -100,7 +115,7 @@ the matching EBOOT. PSPLink gets the same files under `tmp/themes/classic/`.
 | --- | ---: | --- |
 | `buttons.rgba4444` | 32 × 256 | Hidden columns in framebuffer A |
 | `symbols.rgba4444` | 32 × 256 | Hidden columns in framebuffer B |
-| `formats.rgba4444` | 64 × 32 | Permanent badges after the tab backgrounds |
+| `formats.rgba4444` | 64 × 64 | Permanent badges after the tab backgrounds |
 | `browse_a.rgb565` | 512 × 152 | Main RAM → page A for Browse |
 | `now_playing_a.rgb565` | 512 × 256 | Main RAM → same page A for Now Playing |
 | `now_playing_b.rgb565` | 512 × 61 | Main RAM → page B for Now Playing |

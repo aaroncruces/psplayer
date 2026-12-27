@@ -1,4 +1,4 @@
-# Comparing MP3, FLAC and WAV
+# Comparing MP3, FLAC, WAV, WMA and AAC
 
 Open **Kaizin Formats** in Browse. Pick a folder, then choose the same
 track number in each folder. The highlighted row should show the speed
@@ -24,8 +24,155 @@ The comparison runs at 44,100 and 48,000 Hz. The PCM reader accepts FLAC frames
 up to 4,608 pairs. Other channel layouts, depths, rates, compressed WAV
 and extensible WAV are outside this comparison. The MP3 decoder still
 accepts its existing formats. The new path adds two 4 KiB output banks.
-Only FLAC allocates a temporary 18 KiB frame plus libFLAC's own workspace.
+Only the loaded FLAC module holds an 18 KiB frame plus libFLAC's workspace.
 These figures exclude library code, internal allocations and file buffers.
+
+## AAC in M4A and ADTS
+
+The [standalone .aac reader](aac-playback.md#standalone-aac-with-adts-headers)
+uses the same decoder. In **AAC ADTS** the sizes travel with the packets.
+In **AAC M4A** the player follows a separate size table.
+
+Choose **Kaizin Formats → AAC M4A**. The two songs have different rates.
+Look for AAC beside 44.1k or 48k, with no CPU warning. The application
+reads the song table and the hardware handles the compressed audio.
+Follow the [file layout and decoder calls](aac-playback.md) for the
+exact supported subset and the [two-rate test](003-playback-tests.md#aac-in-browse).
+
+## WMA feasibility
+
+[WMA playback](wma-playback.md) now uses the ordinary folder queue,
+buttons and Now Playing screen. On firmware 6.61 the PSPLink volume
+launcher prepares two services. Choosing a WMA then loads the decoder.
+Check an unprotected Standard v2 file with one 16-bit stereo stream.
+Each submission carries 1,024 pairs. A system without the services can
+still list these files and play the other formats.
+
+### Native route
+
+Sony lists [unprotected WMA](https://manuals.playstation.net/document/en/psp/current/music/filetypes.html)
+and documents [activation](https://manuals.playstation.net/document/en/psp/current/settings/wma.html)
+for the system player. Homebrew has its own startup path. Our SDK includes
+[sceAudiocodec](https://github.com/pspdev/pspsdk/blob/master/src/audio/pspaudiocodec.h)
+but supplies neither a WMA constant nor an ASF parser library.
+
+Think of ASF as the file layout around the song. The parser finds the
+compressed audio packets and timing information. The decoder turns those
+packets into the left and right samples the player sends to the speakers.
+[LightMP3's WMA player](https://github.com/ErikPshat/lightmp3/blob/master/src_v2/players/wmaplayerME.c#L158-L207)
+uses Sony's ASF parser and passes codec number `0x1005` to the PSP. Its
+format tag `0x0161` makes WMA Standard v2 the first candidate. Leave
+Pro, Lossless, Voice and protected files outside this experiment.
+
+LightMP3's [startup code](https://github.com/ErikPshat/lightmp3/blob/master/src_v2/players/player.c#L125-L147)
+loads `flash0:/kd/libasfparser.prx` and uses a separate [kernel helper](https://github.com/ErikPshat/lightmp3/blob/master/src_v2/cooleyesBridge/src/main.c#L55-L76)
+to start the Media Engine. That helper varies by firmware. Whether our
+player can do this in user mode alone remains open.
+
+### First test and fallback
+
+The [isolated PSPLink test and function review](wma-probe.md) confirmed
+that Sony’s ASF parser and Media Engine decoded short WMA v2 stereo tones
+at 44.1 and 48 kHz on firmware 6.61. The kernel helper requested mode 3
+on its own startup thread. The ordinary program could read only its
+result. The PSP reported 43,232 bytes for the decoder’s workspace. This
+excludes the parser, output buffers and module code.
+
+PPSSPP lacks the installed Sony parser. Its [codec memory check](https://github.com/hrydgard/ppsspp/blob/master/Core/HLE/sceAudiocodec.cpp#L784-L789)
+also has a special case for WMA. The emulator verified cleanup on missing
+input. Actual sound samples were checked on hardware. Loading the parser
+outside PSPLink and switching back to MP3 after actual WMA output
+still need separate verification. The [album experiment](wma-probe.md#private-album-test)
+checks sustained playback from the Memory Stick with a known packet
+count per file. It has its own controls and leaves Browse unchanged.
+The [direct output test](wma-probe.md#why-alternate-two-buffers)
+alternates two aligned 16 KiB destinations. An empty decode leaves
+the same destination free. Only successful nonempty submissions allow
+the next decode to use the previous row. The [integrated reader](wma-playback.md#wma_read) now follows
+that same rule inside the regular audio worker.
+
+If the firmware route proves unreliable, evaluate [Rockbox's ASF reader
+and WMA player](https://github.com/Rockbox/rockbox/blob/master/lib/rbcodec/codecs/wma.c)
+in an on-demand `codecs/wma.prx`. Its fixed-point [libwma](https://github.com/Rockbox/rockbox/blob/master/lib/rbcodec/codecs/libwma/wmadec.h)
+supports v1 and v2 and derives from FFmpeg. It can avoid linking the FFmpeg
+libraries while still using code from that project. Check the port's
+licensing, playback continuity, CPU and memory costs before adopting it.
+
+## What stays in RAM during an MP3
+
+Start PSPlayer, browse a FLAC album and play only MP3s. The two 4 KiB
+PCM output banks remain in the player. The FLAC decoder, its 18 KiB
+frame and libogg stay on disk. The first FLAC song loads a user module
+from `codecs/flac.prx` beside the executable. Install only the matching
+module from a trusted build. Like the player, it runs executable code.
+If it is missing, Browse still recognizes FLAC and that song reports
+Cannot play. Selecting MP3 or WAV still works.
+
+```mermaid
+flowchart TD
+    A[Browse or play an MP3] -->|Select FLAC| B[Load and start flac.prx]
+    B -->|Version matches| C[Open song]
+    B -->|Missing or incompatible| D[Stay on selected row with error]
+    C -->|Pause and resume| C
+    C -->|End or skip| E[Drain output and close song]
+    E -->|Next FLAC| C
+    E -->|WAV or MP3| F[Stop module and unload code]
+    E -->|No next song| F
+    C -->|Stop or shutdown| G[Drain output and close song]
+    G --> F
+```
+
+Follow [load_flac](playback-review.md#load_flac) and [module_start](playback-review.md#module_start).
+The player lends a slot for the decoder's function address. Open takes a
+path and a whole-second bookmark. Read fills a block in player memory.
+[Close](playback-review.md#pcm_close) releases the song. If the next
+worker needs that same decoder it reuses the code. If there is no next
+worker, [main](playback-review.md#mp3_update) releases the module on
+the next poll. After a shutdown timeout the old worker still owns it.
+
+### Reserved RAM and occupied RAM
+
+The PSP C runtime asks for its heap when it first needs space for
+`malloc`. Its default in our SDK is the largest free block minus 512 KiB.
+PSPLink counts the whole reservation even if the program has used only
+a fraction of it. With a 20 MiB block available, our earlier FLAC build
+reserved 18 MiB for the player. The current player uses
+`PSP_HEAP_SIZE_KB(4096)` to reserve 4 MiB. The PSP can use the rest for
+stacks and independently loaded modules. The artwork reader reserves
+12 MiB only during conversion and gives it back before the cache write.
+
+| Regular build | Loadable code and data including zero-initialized storage |
+| --- | ---: |
+| Player before either separation | 1,330,148 bytes |
+| Player after moving FLAC alone | 1,103,076 bytes |
+| Player with both readers separate | 536,868 bytes |
+| FLAC module including its frame | 403,056 bytes |
+| Temporary JPEG and PNG module | 726,228 bytes |
+
+These are sums of ELF LOAD memory sizes. Separating the picture reader
+saves 566,208 bytes in the resident player. Each module includes its own
+C runtime. FLAC can also reserve a private 512 KiB heap. Both readers can
+be present when a FLAC starts in an uncached album. The [artwork
+walkthrough](006-artwork.md#what-stays-in-memory) follows the unloading
+step. These image sizes exclude heap reservations, alignment gaps, thread
+stacks and firmware allocations. They do not measure peak heap use, CPU
+time or battery life.
+
+### Why use a heap at all?
+
+The [theme reader](functions/framebuffer.md#read_atlas) loads the Classic
+backgrounds into 64-byte-aligned memory. Browse keeps 152 KiB and Now
+Playing keeps 256 + 61 KiB. All 469 KiB must survive the return from
+the loading function. A local array on its stack would no longer belong
+to it on return. Icon upload buffers can be freed immediately after the
+graphics chip finishes copying them.
+
+The file worker has a 64 KiB stack. Some [progressive JPEGs](006-artwork.md#large-folder-jpegs)
+need several MiB of temporary library storage while decoding. The final
+128 KiB cover is a separate fixed array. Likewise, the 32 KiB audio
+stack holds function calls and local variables. The two output banks
+are fixed arrays in the player and the decoded frame is a fixed array
+inside the FLAC module. None of those three arrays requires malloc.
 
 ## Trace a song through the code
 
@@ -48,7 +195,7 @@ These figures exclude library code, internal allocations and file buffers.
 4. Try a five-second bookmark at 48 kHz. The first wanted pair is number
    240,000 counting from zero. A WAV seek starts 960,000 bytes into the
    data section. A FLAC seek can return part of a frame immediately.
-   [pcm_read](playback-review.md#pcm_read) consumes those pairs before
+   [flac_read](playback-review.md#flac_read) consumes those pairs before
    asking for another frame. Skipping them would cut off music on resume.
 5. [Output](playback-review.md#audio_output_write) keeps full player gain
    and lets the system volume buttons control loudness. Stop and end of
@@ -57,6 +204,20 @@ These figures exclude library code, internal allocations and file buffers.
    bytes left over from a previous read.
 
 ## Technical checks
+
+The on-demand build passed the disposable clean build and copied the
+same decoder to both output folders. In PPSSPP, Browse loaded no FLAC
+code. Two FLAC songs shared one module. The first WAV unloaded it before
+reserving output. A separate test ran five FLAC play, stop and unload
+cycles. Without the module both FLAC rows failed and WAV and 44.1 kHz
+MP3 still played. Bookmark restoration passed. The emulator reported
+some buffer underruns during the format test, so these checks establish
+sample delivery and module lifetime, not uninterrupted listening.
+
+**PSP-3000 listening check.** The listener confirmed the on-demand
+build worked in the FLAC → FLAC → MP3 → FLAC test with the volume
+reader. SELECT unloaded the player and codec. The listening run did
+not measure peak heap use or check a standalone Memory Stick install.
 
 The local [conversion recipe](../tests/fixtures/README.md#private-format-comparison)
 produced 84 files from the 14 MP3s on the owner's Memory Stick. Each

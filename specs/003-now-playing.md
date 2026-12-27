@@ -59,7 +59,7 @@ before the title changes. Sound and labels take different paths.
 ```mermaid
 flowchart TB
     choice["Right • choose song 3"] --> queue["Queue builds the filename"]
-    queue --> audio["Audio thread • MP3, FLAC or WAV"]
+    queue --> audio["Audio thread • MP3, AAC, FLAC, WMA or WAV"]
     queue --> reader["File thread • read tags and find folder art"]
     audio --> output["Stereo samples to the PSP"]
     audio -->|"state and elapsed seconds"| main["Main updates app_state"]
@@ -249,9 +249,13 @@ void session_save(void) {
 
 </details>
 
-### [`main`](../src/main.c#L166)
+### [`main`](../src/main.c#L233)
 
-Read the while loop as one turn of the player. Check the buttons, find out
+At startup [pcm_init](playback-review.md#pcm_init) saves the decoder
+location without opening it. Read the while loop as one turn of the player.
+First handle [sleep and
+wake](#service_sleep) so an interrupted song keeps its place before we
+read any errors from the old audio thread. Then check the buttons, find out
 what the audio and file threads finished, then decide whether the picture
 needs to change. The PSP can play many blocks of sound while the same
 picture stays on the LCD. On [HOLD](003-device-status.md#listening-with-hold),
@@ -299,6 +303,9 @@ int main(void) {
 
 	/* Listen for system exit requests even while startup is in progress. */
 	psp_setup_callbacks();
+	/* Remember where the game lives before passing work to threads
+	 * without a starting directory. FLAC code stays on disk for now. */
+	pcm_init();
 	/* Zero uses the PSP's usual controller timing. Screens receive
 	 * actions derived from buttons and the D-pad. Digital mode leaves out
 	 * the stick coordinates that no control uses. */
@@ -313,7 +320,7 @@ int main(void) {
 	 *    32 KiB command list              including two margin sheets
 	 *    16 KiB buttons ──── upload ────→ margin A, then free RAM copy
 	 *    16 KiB symbols ──── upload ────→ margin B, then free RAM copy
-	 *     4 KiB formats ──── upload ────→ after page B, then free RAM copy
+	 *     8 KiB formats ──── upload ────→ after page B, then free RAM copy
 	 *    Browse 152 KiB ──── when shown → shared page A, 256 KiB
 	 *    Player 317 KiB ──── when shown → same A and page B, 64 KiB
 	 *    Keep both sources and 40 bytes of colors until shutdown.
@@ -342,6 +349,9 @@ int main(void) {
 	 * not requested exit. The ! turns an exit request into a false
 	 * condition. */
 	while (is_running && !psp_exit_requested()) {
+		/* Sleep wins over an error or Finished from the old decoder.
+		 * While waiting, check for exit again before touching any file. */
+		if (service_sleep(&redraw)) continue;
 		/* Only one startup request is outstanding at a time.
 		 *
 		 *    demo probe ── found ─────────────────→ demo Ready
@@ -572,7 +582,63 @@ void folder_queue_prepare_demo(const TrackInfo *info) {
 
 </details>
 
-### [`update_current_screen`](../src/main.c#L61)
+### [`service_sleep`](../src/main.c#L68)
+
+At 00:25, save 25 in RAM and ask the old audio worker to stop. Its last message belongs to the cancelled stream. Wake opens that same file once if it was playing. A paused song keeps the saved second until Cross. If the Memory Stick is unavailable, the retry still has the bookmark.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static int service_sleep(int *redraw) {
+	/* Only the main thread uses these values. Zero means there is no
+	 * interrupted session. A second sleep notice must not erase the time. */
+	static int waiting;
+	static int play_again;
+	static unsigned int began; /* Low 32 bits of the clock in microseconds. */
+	unsigned int events = psp_take_power_events();
+	/* The usual path needs no clock query or audio operation. */
+	if (!waiting && !(events & PLAYER_SLEEP)) return 0;
+
+	/* The first sleep notice owns the bookmark. Main has not collected
+	 * a failure from the outgoing worker yet, so its clock is still valid. */
+	if (!waiting) {
+		PlaybackState state = mp3_state();
+		play_again = state == PLAYBACK_PLAYING || state == PLAYBACK_LOADING;
+		/* Paused also has an open file. Keep its time, but leave the
+		 * queue ready for Cross rather than playing without permission. */
+		if (play_again || state == PLAYBACK_PAUSED) {
+			app_state.resume_seconds = mp3_seconds();
+			/* Stop wakes a paused worker. The wait is bounded to 500 ms.
+			 * A slow worker keeps ownership until normal cleanup finishes. */
+			mp3_shutdown();
+		}
+		began = sceKernelGetSystemTimeLow();
+		waiting = 1;
+	}
+	/* Wait in short sleeps so an exit request can still reach main. If
+	 * firmware omits the wake notice, two seconds of running clock time
+	 * prevent the player from staying stuck here indefinitely. */
+	if (!(events & PLAYER_WAKE) && sceKernelGetSystemTimeLow() - began < 2000000u) {
+		sceKernelDelayThread(20000);
+		return 1;
+	}
+	/* A second wake notification without another sleep is harmless.
+	 * Give the Memory Stick time to come back before asking for the file. */
+	waiting = 0;
+	sceKernelDelayThread(500000);
+	/* A real failure leaves the bookmark intact for a manual retry.
+	 * Keep a paused song silent and never start audio on the way out. */
+	if (play_again && !psp_exit_requested()) folder_queue_play();
+	/* The screen may have lost its picture. Redraw even a paused tab. */
+	*redraw = 1;
+	return 0;
+}
+```
+
+</details>
+
+### [`update_current_screen`](../src/main.c#L128)
 
 Cross opens an album or selects a song inside it. If we acted on every
 reading of a held button, one long press could do both. We remember which
@@ -785,7 +851,7 @@ let metadata parsing stop early without moving the audio stream.
 | TLEN | Whole seconds converted from milliseconds | Empty progress bar and `--:--` |
 | `cover.jpg`, `cover.jpeg`, then `cover.png` | Square RGB565 thumbnail | PSPlayer placeholder |
 
-### [`track_info_defaults`](../src/audio/track_info.c#L325)
+### [`track_info_defaults`](../src/audio/track_info.c#L326)
 
 Erase the previous song's details first. Otherwise a song without an artist
 could appear to be by the previous singer. Looking for the last slash gives
@@ -812,7 +878,7 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path) 
 
 </details>
 
-### [`read_credits`](../src/audio/track_info.c#L206)
+### [`read_credits`](../src/audio/track_info.c#L207)
 
 A WAV artist begins with IART. A FLAC artist begins with artist=. Both feed the same text conversion, keeping the filename if the field is empty.
 
@@ -891,7 +957,7 @@ static void read_credits(TrackInfo *info, FILE *file, unsigned int left) {
 
 </details>
 
-### [`find_credits`](../src/audio/track_info.c#L284)
+### [`find_credits`](../src/audio/track_info.c#L285)
 
 Jump over complete sections to reach the list of credits. A recording can have none, in which case the filename remains useful.
 
@@ -931,7 +997,7 @@ static void find_credits(TrackInfo *info, FILE *file) {
 
 </details>
 
-### [`track_info_load`](../src/audio/track_info.c#L355)
+### [`track_info_load`](../src/audio/track_info.c#L356)
 
 A playable MP3 can have no tag, no picture or both. The worker starts
 its own record with the filename and folder. A skip leaves the visible
@@ -955,15 +1021,34 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     /* Read speed from the actual file. A duration of 96,000 pairs at
      * 48,000 per second is two seconds. Unknown rates must skip division. */
     info->format = audio_format(path);
-    AudioHeader header = audio_probe(file, info->format);
+    /* Only the selected M4A or WMA needs the text fields. Read them alongside
+     * speed and duration so a single pass through the header suffices. */
+    AudioTags tags;
+    int tagged = info->format == AUDIO_WMA || info->format == AUDIO_AAC;
+    AudioHeader header = info->format == AUDIO_AAC ? m4a_header(file, &tags, NULL) :
+                         info->format == AUDIO_WMA ? audio_wma(file, &tags) :
+                         audio_probe(file, info->format);
     info->rate = header.rate;
     /* Preserve zero for a missing rate. A missing count also yields zero. */
-    if (header.rate) info->duration = header.frames / header.rate;
-    /* MP3 tags start at byte zero. The other readers can look up
+    if (header.rate) {
+        /* M4A and ASF durations include fractions of a second. Show 58.8 as
+         * 00:59, matching the listening test and the nearest clock tick. */
+        unsigned int rounding = tagged ? header.rate / 2 : 0;
+        info->duration = (header.frames + rounding) / header.rate;
+    }
+    /* MP3 and standalone AAC tags start at byte zero. The other readers can look up
      * credits after audio_probe has verified their file signatures. */
-    if (info->format == AUDIO_MP3) {
+    if (info->format == AUDIO_MP3 || info->format == AUDIO_ADTS) {
         /* Keep the filename if we cannot rewind to the ID3 header. */
         if (!fseek(file, 0, SEEK_SET)) read_tags(info, file, cancelled);
+    } else if (header.rate && tagged) {
+        /* Keep the filename and folder when either label is missing.
+         * The artist starts empty so the screen can supply its fallback. */
+        if (tags.title[0]) strcpy(info->title, tags.title);
+        /* An empty artist keeps the Unknown artist label. */
+        if (tags.artist[0]) strcpy(info->artist, tags.artist);
+        /* Without an album tag the folder name still identifies this record. */
+        if (tags.album[0]) strcpy(info->album, tags.album);
     } else if (header.rate) {
         /* A recognized WAV or FLAC can still have no credits at all. */
         find_credits(info, file);
@@ -980,7 +1065,7 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
 
 </details>
 
-### [`decode_label`](../src/audio/track_info.c#L68)
+### [`decode_label`](../src/audio/track_info.c#L69)
 
 Take the nine bytes `01 FF FE 45 00 76 00 65 00`. The first three
 tell us to read the low byte of each UTF-16 pair first. The remaining
@@ -1048,7 +1133,7 @@ static void decode_label(char *text, size_t capacity, const unsigned char *data,
 
 </details>
 
-### [`read_tags`](../src/audio/track_info.c#L131)
+### [`read_tags`](../src/audio/track_info.c#L132)
 
 An ID3 tag is a group of small records called frames. Here a frame means a
 named piece of information, such as the title. Each starts with a ten-byte
@@ -1138,7 +1223,7 @@ static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled)
 
 </details>
 
-### [`read_size`](../src/audio/track_info.c#L37)
+### [`read_size`](../src/audio/track_info.c#L38)
 
 Some tag versions use seven bits of each byte for a number and others use
 all eight. Take the four bytes 0, 0, 1, 0. With seven bits per step they
@@ -1176,7 +1261,7 @@ the complete JPEG and PNG functions, a worked crop and the texture lifetime.
 
 ## Drawing the screen
 
-### [`render_current_screen`](../src/main.c#L141)
+### [`render_current_screen`](../src/main.c#L208)
 
 When a shoulder press opens Now Playing, call its renderer once.
 Otherwise draw Browse after the worker has supplied its list or an
@@ -1467,6 +1552,9 @@ void song_badges(AudioFormat format, unsigned int rate, int selected, int x, int
      *    +6               +24              +46
      * A cleared track must not inherit the last song's format. */
     if (format == AUDIO_UNKNOWN) return;
+    /* An M4A may contain Apple Lossless. Only a verified AAC stream
+     * earns the AAC badge, so leave this slot empty after a failed probe. */
+    if ((format == AUDIO_AAC || format == AUDIO_ADTS) && !rate) return;
     /* FLAC runs the decompressor on the CPU. Plain WAV needs no such step. */
     if (format == AUDIO_FLAC) {
         framebuffer_icon(selected ? ICON_CPU_SELECTED : ICON_CPU, x + 6, y);
@@ -1482,7 +1570,10 @@ void song_badges(AudioFormat format, unsigned int rate, int selected, int x, int
     static const ThemeIcon badges[][2] = {
         [AUDIO_MP3] = {ICON_MP3, ICON_MP3_SELECTED},
         [AUDIO_FLAC] = {ICON_FLAC, ICON_FLAC_SELECTED},
-        [AUDIO_WAV] = {ICON_WAV, ICON_WAV_SELECTED}
+        [AUDIO_WAV] = {ICON_WAV, ICON_WAV_SELECTED},
+        [AUDIO_ADTS] = {ICON_AAC, ICON_AAC_SELECTED},
+        [AUDIO_AAC] = {ICON_AAC, ICON_AAC_SELECTED},
+        [AUDIO_WMA] = {ICON_WMA, ICON_WMA_SELECTED}
     };
     framebuffer_icon(badges[format][selected != 0], x + 46, y);
 }

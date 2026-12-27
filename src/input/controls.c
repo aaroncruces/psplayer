@@ -10,13 +10,13 @@
  * reading between calls to tell a new press from a held button. The caller
  * owns the result and decides which actions can run together. Reading the
  * controller here never starts a song, changes screens or allocates memory.
- * A loose HOLD switch may briefly report an unlocked position. Keep the
- * picture and commands locked until the release lasts a full second.
+ * Slide HOLD back to the middle and the first good unlocked reading
+ * wakes the display. A fresh button press works on the very next reading.
+ * The system power switch is handled separately from game controls.
  */
 #include "controls.h"
 #include "state/app_state.h"
 #include <pspctrl.h>
-#include <pspthreadman.h>
 
 /**
  * @brief Start a fresh ten-second countdown each time HOLD engages.
@@ -50,8 +50,8 @@ HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now) 
  * Hold Cross and then press Right. Both bits are present in the new reading,
  * but Cross was already down, so only Right requests an action. HOLD works
  * differently. One locked reading protects the controls immediately.
- * Releasing for only 80 milliseconds and locking again leaves the screen
- * dark and keeps a pocket press of Right from changing the song.
+ * The first open reading restores the picture. Right already down at
+ * that moment cannot skip a song, but a fresh press works immediately.
  *
  * @param[out] sample Main's storage for the actions and switch position.
  * @return 1 when both fields are ready, 0 if the PSP supplied no reading.
@@ -60,40 +60,14 @@ int controls_read(InputSample *sample) {
     /* Static storage starts at zero and survives a screen change. The
      * temporary pad belongs to this call and receives one PSP reading. */
     static unsigned int previous;
-    /* A candidate release needs a start time and a separate flag because
-     * zero is also a valid time when the microsecond counter wraps. */
-    static unsigned int released_at;
-    static int releasing;
     SceCtrlData pad;
-    /* Zero means no sample and a negative value means an error. Preserve
-     * previous in both cases or a held button could look newly pressed. */
-    if (sceCtrlReadBufferPositive(&pad, 1) <= 0) {
-        /* A gap cannot prove a continuous release. Start timing again
-         * on the next good unlocked sample, keeping the saved buttons. */
-        releasing = 0;
-        return 0;
-    }
+    /* No sample or an error cannot prove the latch opened. Keep the last
+     * good buttons and leave the caller's record untouched until retry. */
+    if (sceCtrlReadBufferPositive(&pad, 1) <= 0) return 0;
 
-    /* Compare the last accepted HOLD bit with the raw switch. While
-     * testing a release, retain HOLD in the reading saved below. This
-     * also keeps main's original ten-second countdown running. */
+    /* Read the old switch bit before replacing it. On the first unlocked
+     * turn, report the real open position but ignore any pocket press. */
     int was_locked = (previous & PSP_CTRL_HOLD) != 0;
-    if (was_locked && !(pad.Buttons & PSP_CTRL_HOLD)) {
-        /* Measure real time because the screen-off loop polls less often. */
-        unsigned int now = sceKernelGetSystemTimeLow();
-        /* Only the first open reading starts the one-second wait. */
-        if (!releasing) {
-            released_at = now;
-            releasing = 1;
-        }
-        /* Unsigned subtraction survives the clock wrapping through zero. */
-        if (now - released_at < 1000000u) pad.Buttons |= PSP_CTRL_HOLD;
-    } else {
-        /* A return to HOLD cancels a suspected release. During ordinary
-         * unlocked use there is no timer to run and no clock to read. */
-        releasing = 0;
-    }
-
     /* ~ flips each old bit. The & keeps a button only if it is down now
      * and was up last time. Remember releases too, even on a quiet turn. */
     unsigned int pressed = pad.Buttons & ~previous;

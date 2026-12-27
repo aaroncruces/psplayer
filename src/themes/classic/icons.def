@@ -1,7 +1,7 @@
 /* Fixed Classic layout. Authors replace the named images and colors.
  * The packer and renderer both read these source rectangles in pixels.
  * Sheet 0 is buttons.rgba4444, sheet 1 is symbols.rgba4444.
- * Sheet 2 is formats.rgba4444, 64 × 32 pixels. The last
+ * Sheet 2 is formats.rgba4444, 64 × 64 pixels. The last
  * string replaces missing art on the PSP. Empty leaves the space clear.
  * A missing _SELECTED image reuses the base drawing at build time.
  *
@@ -43,3 +43,7 @@ ICON(RATE_48000,          2,  0,  20, 20, 10, "48")
 ICON(RATE_48000_SELECTED, 2, 20,  20, 20, 10, "48")
 ICON(CPU,                 2, 40,  20, 12, 10, "!")
 ICON(CPU_SELECTED,        2, 52,  20, 12, 10, "!")
+ICON(WMA,                 2,  0,  30, 20, 10, "WMA")
+ICON(WMA_SELECTED,        2, 20,  30, 20, 10, "WMA")
+ICON(AAC,                 2,  0,  40, 20, 10, "AAC")
+ICON(AAC_SELECTED,        2, 20,  40, 20, 10, "AAC")
