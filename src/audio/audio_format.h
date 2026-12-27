@@ -12,14 +12,38 @@
 #include <stdio.h>
 
 /** Zero describes a cleared folder row. AUDIO_AAC reads an M4A table.
- * AUDIO_ADTS reads inline headers. Both call the same AAC decoder. */
-typedef enum audio_format { AUDIO_UNKNOWN, AUDIO_MP3, AUDIO_FLAC, AUDIO_WAV, AUDIO_WMA, AUDIO_AAC, AUDIO_ADTS } AudioFormat;
+ * AUDIO_ADTS reads inline headers. Both call the same AAC decoder.
+ * AUDIO_AT3 marks a candidate filename. A successful probe distinguishes
+ * ATRAC3 from AUDIO_AT3PLUS before either tab paints the row. */
+typedef enum audio_format { AUDIO_UNKNOWN, AUDIO_MP3, AUDIO_FLAC, AUDIO_WAV, AUDIO_WMA, AUDIO_AAC, AUDIO_ADTS, AUDIO_AT3, AUDIO_AT3PLUS, AUDIO_AT1 } AudioFormat;
 
 /** Numbers read from the file. A stereo frame is one left and one right sample. */
 typedef struct audio_header {
     unsigned int rate;           /**< Frames per second, zero when unavailable. */
-    unsigned long long frames;   /**< Total frames for WAV, M4A, WMA or FLAC, zero if unknown. */
+    unsigned long long frames;   /**< Total stereo pairs, zero if unknown. */
 } AudioHeader;
+
+/** All three Sony formats use constant-size packets. A row is only a
+ * candidate until the header tells us which decoder to request. */
+typedef struct atrac_layout {
+    AudioFormat format;   /**< AUDIO_AT1, AUDIO_AT3 or AUDIO_AT3PLUS after validation. */
+    unsigned int bytes;   /**< Compressed bytes to read in one call. */
+    unsigned int pairs;   /**< 512 pairs for AT1, 1,024 for AT3 or 2,048 for AT3+. */
+    unsigned int packets; /**< Complete packets left from the first byte of music. */
+} AtracLayout;
+
+/**
+ * @brief Identify 44.1 kHz ATRAC1 in AEA or stereo ATRAC3 and ATRAC3plus.
+ *
+ * Pass an open file at byte zero. Browse reads layout.format only on
+ * success. Playback can then read layout.bytes at a time from that same
+ * stream. For example a 384-byte LP2 packet gives 1,024 stereo pairs.
+ *
+ * @param file Caller-owned binary stream. Rewind before retrying a failure.
+ * @param layout Receives the packet sizes and count only on success.
+ * @return Rate and total stereo pairs, or zeroes for unsupported or damaged input.
+ */
+AudioHeader audio_atrac(FILE *file, AtracLayout *layout);
 
 /** The PSP reads up to 0x600 bytes of raw AAC from an aligned packet.
  * A length from the file must fit before any bytes are copied. */

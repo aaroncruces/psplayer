@@ -35,7 +35,8 @@
 /** Save a copy of each name before the next directory read replaces it. */
 typedef struct music_entry {
     char name[TRACK_NAME_SIZE]; /**< Name without the parent directory. */
-    unsigned short folder;      /**< One for a directory, zero for a song. */
+    unsigned char format;       /**< Verified badge, one byte from the former folder flag. */
+    unsigned char folder;       /**< One for a directory, zero for a song. */
     unsigned short rate;        /**< 44100 or 48000 for a badge, zero otherwise. */
 } MusicEntry;
 

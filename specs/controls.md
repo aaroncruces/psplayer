@@ -3,7 +3,7 @@
 ## Current player
 
 The [current button table](../README.md#try-it-in-ppsspp) describes the
-playable build. SELECT exits PSPlayer. START currently does nothing. It is reserved for the context menu. In Browse, Cross pauses or resumes the highlighted song if it is already
+development build. SELECT exits PSPlayer during development. START currently does nothing. It is reserved for the context menu. In Browse, Cross pauses or resumes the highlighted song if it is already
 open. Square pauses or resumes even if the cursor is on another row.
 In Now Playing, Square stops the song. The [input reader](functions/controls.md)
 chooses the action before the screen handles it. The buttons are fixed in
@@ -25,6 +25,11 @@ Use familiar PSP game controls by default. Let users change button assignments
 in a plain text file without rebuilding the player. Screens and prompts will
 use the current mapping for each action.
 
+For 1.0, use the PSP logo button (HOME on earlier models) to open the
+system exit prompt. Cancelling should return to the same song. Confirming
+should close the player and save its position once. Remove the SELECT
+exit prompt from both tabs. Its future action is undecided.
+
 ## Default bindings
 
 | Input | General navigation | Now Playing with a song |
@@ -34,7 +39,8 @@ use the current mapping for each action.
 | Square | Play or pause | Stop |
 | Triangle | Additional action when available | Track information |
 | START | Reserved | Reserved |
-| SELECT | Exit | Exit |
+| PSP / HOME | System exit prompt | System exit prompt |
+| SELECT | Reserved | Reserved |
 | L / R | Previous or next tab | Previous or next tab |
 | D-pad up / down | Move through lists | Reserved |
 | D-pad left / right | Navigate options | Previous or next track immediately |
@@ -85,6 +91,10 @@ across launches and updates. If a section contains conflicting bindings or
 unknown buttons, use defaults for that section and leave the file intact.
 
 ## Acceptance checks
+
+- On the release build, press SELECT in Browse and during playback. Neither
+  should exit. Cancel a PSP/Home exit, then confirm one and check the
+  saved song and time on the next launch.
 
 - Manually swap Cross and Square in the `[now_playing]` section of
   `store/controls.ini`, then restart. Verify that playback

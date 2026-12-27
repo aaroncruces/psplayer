@@ -90,7 +90,7 @@ Screen code owns the layout and controls. The theme supplies the artwork and col
 
 ### Song rows in Browse
 
-Start with the four note and MP3 images in the framebuffer margins. The pair of beamed eighth notes
+Start with the six note, MP3 and CPU images in the framebuffer margins. The pair of beamed eighth notes
 identifies a song. The badge identifies its format. Each pair may have
 different shapes and colors on the highlighted row. A missing selected
 picture reuses the matching normal picture at build time.
@@ -101,13 +101,16 @@ picture reuses the matching normal picture at build time.
 | `song_selected.png` | 16 × 20 | A | 16, 220 |
 | `mp3.png` | 20 × 10 | A | 0, 240 |
 | `mp3_selected.png` | 20 × 10 | B | 0, 240 |
+| `cpu.png` | 12 × 10 | A | 20, 240 |
+| `cpu_selected.png` | 12 × 10 | B | 20, 240 |
 
 The notes share rows 220 through 239. Each MP3 image takes the first
-20 pixels of rows 240 through 249 on its sheet. The two margin textures
+20 pixels of rows 240 through 249 on its sheet. The CPU chip fills the
+remaining 12 pixels of those rows. The two margin textures
 still end at row 255. Rows 256 through 271 stay outside each texture.
 
-The third sheet stores the other fourteen drawings. With 64 pixels per row,
-64 rows and two bytes per pixel, it costs 8 KiB in VRAM. AAC ends at row 49, so a 32-row texture would cut off the letters.
+The third sheet stores the other eighteen drawings. With 64 pixels per row,
+64 rows and two bytes per pixel, it costs 8 KiB in VRAM. AT3+ ends at row 59, so a 32-row texture would cut off the letters.
 
 | Source stem | Canvas | Normal (u, v) | Selected (u, v) |
 | --- | --- | --- | --- |
@@ -115,13 +118,15 @@ The third sheet stores the other fourteen drawings. With 64 pixels per row,
 | `wav` | 20 × 10 | 20, 0 | 20, 10 |
 | `wma` | 20 × 10 | 0, 30 | 20, 30 |
 | `aac` | 20 × 10 | 0, 40 | 20, 40 |
+| `at3` | 20 × 10 | 40, 30 | 40, 40 |
+| `at3plus` | 20 × 10 | 0, 50 | 20, 50 |
 | `rate_44100` | 20 × 10 | 40, 0 | 40, 10 |
 | `rate_48000` | 20 × 10 | 0, 20 | 20, 20 |
-| `cpu` | 12 × 10 | 40, 20 | 52, 20 |
+| `at1` | 20 × 10 | 40, 20 | 40, 50 |
 
 [The drawing routine](003-now-playing.md#song_badges) reserves LCD
 columns 412 through 467 in Browse. The chip starts at 412, the speed
-at 426 and the format at 448. In Now Playing a FLAC uses columns 208,
+at 426 and the format at 448. In Now Playing FLAC and AT1 use columns 208,
 222 and 244 on line 127. WAV and MP3 omit the chip and start their
 two labels at 208 and 230. The chip warns that decoding may use more
 battery. It stays visible while paused. Power use is unmeasured.
@@ -381,11 +386,14 @@ The right and bottom edges are exclusive.
 | Selected folder | Same symbol sheet | (0, 220) | 32 × 20 | (4, 51 + 20 × slot) |
 | Song / selected | 32 × 256 RGBA4444, buffer 0 | (0, 220) / (16, 220) | 16 × 20 | (36, 51 + 20 × slot) |
 | MP3 / selected | 32 × 256 RGBA4444, buffer 0 / 1 | (0, 240) | 20 × 10 | (448, 56 + 20 × slot) |
-| CPU / selected | 64 × 64 RGBA4444 | (40 or 52, 20) | 12 × 10 | (412, 56 + 20 × slot) |
-| 44.1k / selected | Same sheet | (40, 0 or 10) | 20 × 10 | (426, 56 + 20 × slot) |
+| CPU / selected | 32 × 256 RGBA4444, buffer 0 / 1 | (20, 240) | 12 × 10 | (412, 56 + 20 × slot) |
+| 44.1k / selected | 64 × 64 RGBA4444 | (40, 0 or 10) | 20 × 10 | (426, 56 + 20 × slot) |
 | 48k / selected | Same sheet | (0 or 20, 20) | 20 × 10 | (426, 56 + 20 × slot) |
 | FLAC, WAV / selected | Same sheet | (0 or 20, 0 or 10) | 20 × 10 | (448, 56 + 20 × slot) |
 | WMA / selected | Same sheet | (0 or 20, 30) | 20 × 10 | (448, 56 + 20 × slot) |
+| AT1 / selected | Same sheet | (40, 20 or 50) | 20 × 10 | (448, 56 + 20 × slot) |
+| AT3 / selected | Same sheet | (40, 30 or 40) | 20 × 10 | (448, 56 + 20 × slot) |
+| AT3+ / selected | Same sheet | (0 or 20, 50) | 20 × 10 | (448, 56 + 20 × slot) |
 | AAC / selected | Same sheet | (0 or 20, 40) | 20 × 10 | (448, 56 + 20 × slot) |
 | Current cover | 256 × 256 RGB565 | (0, 0) | 168 × 168 | (19, 47) |
 | SDK glyph with byte code n | 128 × 128 RGBA4444 | (8 × (n % 16), 8 × floor(n / 16)) | 8 × 8 | Line origin plus 7 pixels per preceding byte |

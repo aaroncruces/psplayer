@@ -182,7 +182,8 @@ static void scan_folder(MusicFolder *folder) {
         MusicEntry *entry = &folder->entries[folder->count++];
         entry->folder = directory;
         /* Reusing this row must never inherit the last album's speed.
-         * The two 16-bit fields together occupy the old four-byte flag. */
+         * The two flags and 16-bit rate still occupy four bytes together. */
+        entry->format = directory ? AUDIO_UNKNOWN : format;
         entry->rate = 0;
         /* Only songs need a rate. Keep the directory visible even when
          * a particular song is unreadable or its full name is too long. */
@@ -195,7 +196,14 @@ static void scan_folder(MusicFolder *folder) {
                 /* Each probe closes before we advance to another entry.
                  * Playback owns a separate stream and keeps its position. */
                 if (file) {
-                    unsigned int hz = audio_probe(file, format).rate;
+                    /* The same .oma extension may need either drawing.
+                     * Remember the answer once for all later repaints. */
+                    AtracLayout layout;
+                    int atrac = format == AUDIO_AT3 || format == AUDIO_AT1;
+                    unsigned int hz = atrac ? audio_atrac(file, &layout).rate :
+                                              audio_probe(file, format).rate;
+                    /* An invalid header leaves the speed and badge blank. */
+                    if (hz && atrac) entry->format = layout.format;
                     /* Only the two supported rates have a drawing. */
                     if (hz == 44100 || hz == 48000) entry->rate = hz;
                     fclose(file);

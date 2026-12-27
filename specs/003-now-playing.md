@@ -59,7 +59,7 @@ before the title changes. Sound and labels take different paths.
 ```mermaid
 flowchart TB
     choice["Right • choose song 3"] --> queue["Queue builds the filename"]
-    queue --> audio["Audio thread • MP3, AAC, FLAC, WMA or WAV"]
+    queue --> audio["Audio thread • MP3, AAC, ATRAC, FLAC, WMA or WAV"]
     queue --> reader["File thread • read tags and find folder art"]
     audio --> output["Stereo samples to the PSP"]
     audio -->|"state and elapsed seconds"| main["Main updates app_state"]
@@ -1025,20 +1025,27 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
      * speed and duration so a single pass through the header suffices. */
     AudioTags tags;
     int tagged = info->format == AUDIO_WMA || info->format == AUDIO_AAC;
-    AudioHeader header = info->format == AUDIO_AAC ? m4a_header(file, &tags, NULL) :
+    /* The file suffix cannot tell us which Sony format to draw. */
+    AtracLayout layout;
+    int atrac = info->format == AUDIO_AT3 || info->format == AUDIO_AT1;
+    AudioHeader header = atrac ? audio_atrac(file, &layout) :
+                         info->format == AUDIO_AAC ? m4a_header(file, &tags, NULL) :
                          info->format == AUDIO_WMA ? audio_wma(file, &tags) :
                          audio_probe(file, info->format);
+    /* Only a complete probe initializes the packet description. */
+    if (header.rate && atrac) info->format = layout.format;
     info->rate = header.rate;
     /* Preserve zero for a missing rate. A missing count also yields zero. */
     if (header.rate) {
-        /* M4A and ASF durations include fractions of a second. Show 58.8 as
+        /* M4A, ATRAC and ASF durations include fractions of a second. Show 58.8 as
          * 00:59, matching the listening test and the nearest clock tick. */
-        unsigned int rounding = tagged ? header.rate / 2 : 0;
+        unsigned int rounding = (tagged || atrac) ? header.rate / 2 : 0;
         info->duration = (header.frames + rounding) / header.rate;
     }
-    /* MP3 and standalone AAC tags start at byte zero. The other readers can look up
+    /* OMA can use lowercase ea3 in place of the ID3 signature. The other readers can look up
      * credits after audio_probe has verified their file signatures. */
-    if (info->format == AUDIO_MP3 || info->format == AUDIO_ADTS) {
+    if (info->format == AUDIO_MP3 || info->format == AUDIO_ADTS ||
+        info->format == AUDIO_AT3 || info->format == AUDIO_AT3PLUS) {
         /* Keep the filename if we cannot rewind to the ID3 header. */
         if (!fseek(file, 0, SEEK_SET)) read_tags(info, file, cancelled);
     } else if (header.rate && tagged) {
@@ -1049,7 +1056,9 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
         if (tags.artist[0]) strcpy(info->artist, tags.artist);
         /* Without an album tag the folder name still identifies this record. */
         if (tags.album[0]) strcpy(info->album, tags.album);
-    } else if (header.rate) {
+    } else if (header.rate && !atrac) {
+        /* MiniDisc keeps the filename. Some encoders put a generic
+         * test label in every AEA file, hiding the real title. */
         /* A recognized WAV or FLAC can still have no credits at all. */
         find_credits(info, file);
     }
@@ -1165,7 +1174,7 @@ static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled)
      * The two high flag bits signal altered bytes or an extended header
      * that this reader does not interpret. */
     if (fread(header, 1, sizeof(header), file) != sizeof(header) ||
-        memcmp(header, "ID3", 3) || (header[3] != 3 && header[3] != 4) ||
+        (memcmp(header, "ID3", 3) && memcmp(header, "ea3", 3)) || (header[3] != 3 && header[3] != 4) ||
         (header[5] & 0xc0)) return;
     int bits = header[3] == 4 ? 7 : 8;
     unsigned int left = read_size(header + 6, 7);
@@ -1468,9 +1477,9 @@ void now_playing_render(void) {
     snprintf(text, sizeof(text), "%.35s", track->album);
     framebuffer_text(208, 114, text, GRAY);
     /* A 10-pixel strip occupies [127,137) above the rule on line 142.
-     * Start at 208 with the CPU alert for FLAC. For direct WAV and PSP
-     * MP3 move the two labels left by the unused chip and its gap. */
-    int badges_x = track->format == AUDIO_FLAC ? 208 : 194;
+     * Start at 208 with the CPU alert for FLAC or ATRAC1. For WAV and
+     * native codecs move the two labels left by the unused chip and its gap. */
+    int badges_x = (track->format == AUDIO_FLAC || track->format == AUDIO_AT1) ? 208 : 194;
     song_badges(track->format, track->rate, 0, badges_x, 132);
     /* Pair each physical direction with its playback action. The center
      * button stays blue, with the same Cross key used to open a song. */
@@ -1553,10 +1562,11 @@ void song_badges(AudioFormat format, unsigned int rate, int selected, int x, int
      * A cleared track must not inherit the last song's format. */
     if (format == AUDIO_UNKNOWN) return;
     /* An M4A may contain Apple Lossless. Only a verified AAC stream
-     * earns the AAC badge, so leave this slot empty after a failed probe. */
-    if ((format == AUDIO_AAC || format == AUDIO_ADTS) && !rate) return;
-    /* FLAC runs the decompressor on the CPU. Plain WAV needs no such step. */
-    if (format == AUDIO_FLAC) {
+     * earns the AAC badge. Likewise an OMA needs a verified ATRAC header. */
+    if ((format == AUDIO_AAC || format == AUDIO_ADTS ||
+         format == AUDIO_AT1 || format == AUDIO_AT3 || format == AUDIO_AT3PLUS) && !rate) return;
+    /* FLAC and MiniDisc reconstruct sound on the CPU. Plain WAV needs no such step. */
+    if (format == AUDIO_FLAC || format == AUDIO_AT1) {
         framebuffer_icon(selected ? ICON_CPU_SELECTED : ICON_CPU, x + 6, y);
     }
     /* An unreadable header or a different rate leaves these pixels clear. */
@@ -1573,6 +1583,9 @@ void song_badges(AudioFormat format, unsigned int rate, int selected, int x, int
         [AUDIO_WAV] = {ICON_WAV, ICON_WAV_SELECTED},
         [AUDIO_ADTS] = {ICON_AAC, ICON_AAC_SELECTED},
         [AUDIO_AAC] = {ICON_AAC, ICON_AAC_SELECTED},
+        [AUDIO_AT1] = {ICON_AT1, ICON_AT1_SELECTED},
+        [AUDIO_AT3] = {ICON_AT3, ICON_AT3_SELECTED},
+        [AUDIO_AT3PLUS] = {ICON_AT3PLUS, ICON_AT3PLUS_SELECTED},
         [AUDIO_WMA] = {ICON_WMA, ICON_WMA_SELECTED}
     };
     framebuffer_icon(badges[format][selected != 0], x + 46, y);

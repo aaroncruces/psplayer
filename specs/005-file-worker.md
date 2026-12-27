@@ -50,7 +50,7 @@ songs. Files can let the worker replace the other list.
 
 ## Functions
 
-### [`file_worker_start`](../src/files/file_worker.c#L288)
+### [`file_worker_start`](../src/files/file_worker.c#L296)
 
 Set up a place for the WORK, DONE and QUIT signals before running the new
 thread. Then give it the directory where PSPlayer started. Otherwise a
@@ -94,7 +94,7 @@ int file_worker_start(void) {
 
 </details>
 
-### [`file_worker_scan`](../src/files/file_worker.c#L345)
+### [`file_worker_scan`](../src/files/file_worker.c#L353)
 
 Press Back twice quickly and two directories might be requested before the
 first read finishes. Only the latest directory needs to reach the screen.
@@ -122,7 +122,7 @@ int file_worker_scan(MusicFolder *target, const char *path) {
 
 </details>
 
-### [`file_worker_cancel_scan`](../src/files/file_worker.c#L326)
+### [`file_worker_cancel_scan`](../src/files/file_worker.c#L334)
 
 There are two possible places for the request. If it is waiting in
 pending_folder, removing the address is enough. If it is already running,
@@ -143,7 +143,7 @@ void file_worker_cancel_scan(void) {
 
 </details>
 
-### [`file_worker_track`](../src/files/file_worker.c#L370)
+### [`file_worker_track`](../src/files/file_worker.c#L378)
 
 Suppose a slow cover for the previous song arrives just after a skip. Cancel
 that job even if the new path is invalid. Otherwise the previous artist
@@ -180,7 +180,7 @@ int file_worker_track(const char *path) {
 
 </details>
 
-### [`file_worker_poll`](../src/files/file_worker.c#L402)
+### [`file_worker_poll`](../src/files/file_worker.c#L410)
 
 This function serves both sides of a request. On the first call it hands
 work to the reader and returns NULL. Later calls check DONE without waiting.
@@ -259,7 +259,7 @@ const FileResult *file_worker_poll(void) {
 
 </details>
 
-### [`file_thread`](../src/files/file_worker.c#L235)
+### [`file_thread`](../src/files/file_worker.c#L243)
 
 The PSP calls this function once when the thread starts. Each trip around
 the loop handles one job. The thread spends the time between jobs asleep
@@ -323,11 +323,13 @@ If opening `ms0:/MUSIC` fails, try `ms0:/PSP/MUSIC` and then the local
 path to keep. Use both together so the names we show lead to the same
 files on Cross. A missing album never starts another search for a root.
 
-Read one name at a time. A folder becomes a row you can open. MP3, WAV
-and FLAC files become songs. The worker opens each candidate briefly for
-a [header check](playback-review.md#audio_probe). When a probe fails,
-the song keeps its row and format with a blank rate. A 48 kHz result
-fits in a 16-bit field, leaving two bytes for the folder flag. Other files, such as cover.jpg, take no row. Once we
+Read one name at a time. A folder becomes a row you can open. Each
+candidate song gets a [header check](playback-review.md#audio_probe).
+For .oma, .aa3 and .at3, [read the actual codec](playback-review.md#audio_atrac)
+to choose the right symbol. If that fails, both rate and ATRAC badge
+stay blank. A 48 kHz rate fits in two bytes. The folder flag and format
+take one byte each. Together they still take four bytes after the name.
+Other files such as cover.jpg take no row. Once we
 have 128 rows we still look for one more match so Files knows whether to
 show 128 or 128+.
 
@@ -423,7 +425,8 @@ static void scan_folder(MusicFolder *folder) {
         MusicEntry *entry = &folder->entries[folder->count++];
         entry->folder = directory;
         /* Reusing this row must never inherit the last album's speed.
-         * The two 16-bit fields together occupy the old four-byte flag. */
+         * The two flags and 16-bit rate still occupy four bytes together. */
+        entry->format = directory ? AUDIO_UNKNOWN : format;
         entry->rate = 0;
         /* Only songs need a rate. Keep the directory visible even when
          * a particular song is unreadable or its full name is too long. */
@@ -436,7 +439,14 @@ static void scan_folder(MusicFolder *folder) {
                 /* Each probe closes before we advance to another entry.
                  * Playback owns a separate stream and keeps its position. */
                 if (file) {
-                    unsigned int hz = audio_probe(file, format).rate;
+                    /* The same .oma extension may need either drawing.
+                     * Remember the answer once for all later repaints. */
+                    AtracLayout layout;
+                    int atrac = format == AUDIO_AT3 || format == AUDIO_AT1;
+                    unsigned int hz = atrac ? audio_atrac(file, &layout).rate :
+                                              audio_probe(file, format).rate;
+                    /* An invalid header leaves the speed and badge blank. */
+                    if (hz && atrac) entry->format = layout.format;
                     /* Only the two supported rates have a drawing. */
                     if (hz == 44100 || hz == 48000) entry->rate = hz;
                     fclose(file);
@@ -491,7 +501,7 @@ static int compare_entries(const void *a, const void *b) {
 
 </details>
 
-### [`file_worker_shutdown`](../src/files/file_worker.c#L472)
+### [`file_worker_shutdown`](../src/files/file_worker.c#L480)
 
 A busy worker needs to see cancellation. A sleeping worker needs a signal to
 wake up. Send both, then give the PSP up to half a second to confirm the

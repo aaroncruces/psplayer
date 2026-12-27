@@ -117,7 +117,7 @@ static void decode_label(char *text, size_t capacity, const unsigned char *data,
 }
 
 /**
- * @brief Read ID3 credits and duration on MP3 and standalone AAC.
+ * @brief Read ID3 credits and duration on MP3, OMA and standalone AAC.
  *
  * Each ID3 frame has a ten-byte header giving its name and length. Read
  * those headers in order. An embedded picture can take hundreds of KiB.
@@ -137,7 +137,7 @@ static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled)
      * The two high flag bits signal altered bytes or an extended header
      * that this reader does not interpret. */
     if (fread(header, 1, sizeof(header), file) != sizeof(header) ||
-        memcmp(header, "ID3", 3) || (header[3] != 3 && header[3] != 4) ||
+        (memcmp(header, "ID3", 3) && memcmp(header, "ea3", 3)) || (header[3] != 3 && header[3] != 4) ||
         (header[5] & 0xc0)) return;
     int bits = header[3] == 4 ? 7 : 8;
     unsigned int left = read_size(header + 6, 7);
@@ -369,20 +369,27 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
      * speed and duration so a single pass through the header suffices. */
     AudioTags tags;
     int tagged = info->format == AUDIO_WMA || info->format == AUDIO_AAC;
-    AudioHeader header = info->format == AUDIO_AAC ? m4a_header(file, &tags, NULL) :
+    /* The file suffix cannot tell us which Sony format to draw. */
+    AtracLayout layout;
+    int atrac = info->format == AUDIO_AT3 || info->format == AUDIO_AT1;
+    AudioHeader header = atrac ? audio_atrac(file, &layout) :
+                         info->format == AUDIO_AAC ? m4a_header(file, &tags, NULL) :
                          info->format == AUDIO_WMA ? audio_wma(file, &tags) :
                          audio_probe(file, info->format);
+    /* Only a complete probe initializes the packet description. */
+    if (header.rate && atrac) info->format = layout.format;
     info->rate = header.rate;
     /* Preserve zero for a missing rate. A missing count also yields zero. */
     if (header.rate) {
-        /* M4A and ASF durations include fractions of a second. Show 58.8 as
+        /* M4A, ATRAC and ASF durations include fractions of a second. Show 58.8 as
          * 00:59, matching the listening test and the nearest clock tick. */
-        unsigned int rounding = tagged ? header.rate / 2 : 0;
+        unsigned int rounding = (tagged || atrac) ? header.rate / 2 : 0;
         info->duration = (header.frames + rounding) / header.rate;
     }
-    /* MP3 and standalone AAC tags start at byte zero. The other readers can look up
+    /* OMA can use lowercase ea3 in place of the ID3 signature. The other readers can look up
      * credits after audio_probe has verified their file signatures. */
-    if (info->format == AUDIO_MP3 || info->format == AUDIO_ADTS) {
+    if (info->format == AUDIO_MP3 || info->format == AUDIO_ADTS ||
+        info->format == AUDIO_AT3 || info->format == AUDIO_AT3PLUS) {
         /* Keep the filename if we cannot rewind to the ID3 header. */
         if (!fseek(file, 0, SEEK_SET)) read_tags(info, file, cancelled);
     } else if (header.rate && tagged) {
@@ -393,7 +400,9 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
         if (tags.artist[0]) strcpy(info->artist, tags.artist);
         /* Without an album tag the folder name still identifies this record. */
         if (tags.album[0]) strcpy(info->album, tags.album);
-    } else if (header.rate) {
+    } else if (header.rate && !atrac) {
+        /* MiniDisc keeps the filename. Some encoders put a generic
+         * test label in every AEA file, hiding the real title. */
         /* A recognized WAV or FLAC can still have no credits at all. */
         find_credits(info, file);
     }

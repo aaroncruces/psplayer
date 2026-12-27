@@ -1,9 +1,9 @@
-# Comparing MP3, FLAC, WAV, WMA and AAC
+# Comparing MP3, FLAC, WAV, WMA, AAC and ATRAC
 
 Open **Kaizin Formats** in Browse. Pick a folder, then choose the same
 track number in each folder. The highlighted row should show the speed
 and format before you play. Press R to check the credits, duration and
-cover. Only FLAC shows a chip with an exclamation point as a warning
+cover. FLAC and ATRAC1 show a chip with an exclamation point as a warning
 about possible extra battery use. It identifies CPU decoding even while
 paused. The player does not measure battery drain or processor load.
 
@@ -27,6 +27,20 @@ accepts its existing formats. The new path adds two 4 KiB output banks.
 Only the loaded FLAC module holds an 18 KiB frame plus libFLAC's workspace.
 These figures exclude library code, internal allocations and file buffers.
 
+## MiniDisc ATRAC1
+
+Row 5 of **Kaizin Formats → ATRAC** is an [original MiniDisc recording](minidisc.md)
+encoded from the same local WAV as rows 1 and 2. AT1 has a chip beside
+the rate in both views because its decoder runs on the CPU. Separate
+selected and normal images use the existing atlas space.
+
+## ATRAC3 and ATRAC3plus
+
+Compare **Kaizin Formats → ATRAC** rows 1 and 2 for OMA, then 3 and 4
+for RIFF .at3. The [decoder walkthrough](atrac-playback.md) explains why
+AT3 submits 1,024 pairs per call and AT3+ submits 2,048 at the same
+44,100 Hz. User testing and automated results are recorded there.
+
 ## AAC in M4A and ADTS
 
 The [standalone .aac reader](aac-playback.md#standalone-aac-with-adts-headers)
@@ -43,7 +57,8 @@ exact supported subset and the [two-rate test](003-playback-tests.md#aac-in-brow
 
 [WMA playback](wma-playback.md) now uses the ordinary folder queue,
 buttons and Now Playing screen. On firmware 6.61 the PSPLink volume
-launcher prepares two services. Choosing a WMA then loads the decoder.
+launcher prepares two services. The [standalone ARK build](wma-startup.md)
+starts them on demand. Choosing a WMA then loads the decoder.
 Check an unprotected Standard v2 file with one 16-bit stereo stream.
 Each submission carries 1,024 pairs. A system without the services can
 still list these files and play the other formats.
@@ -80,9 +95,8 @@ excludes the parser, output buffers and module code.
 
 PPSSPP lacks the installed Sony parser. Its [codec memory check](https://github.com/hrydgard/ppsspp/blob/master/Core/HLE/sceAudiocodec.cpp#L784-L789)
 also has a special case for WMA. The emulator verified cleanup on missing
-input. Actual sound samples were checked on hardware. Loading the parser
-outside PSPLink and switching back to MP3 after actual WMA output
-still need separate verification. The [album experiment](wma-probe.md#private-album-test)
+input. Actual sound samples were checked on hardware. See [standalone checks](wma-startup.md#how-we-checked-it) for the
+card installation and the separate listener report. The [album experiment](wma-probe.md#private-album-test)
 checks sustained playback from the Memory Stick with a known packet
 count per file. It has its own controls and leaves Browse unchanged.
 The [direct output test](wma-probe.md#why-alternate-two-buffers)

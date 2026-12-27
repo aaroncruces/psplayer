@@ -11,7 +11,8 @@ Follow the [roadmap](specs/roadmap.md) for playable features. Keep the
 [MVP alignment tracker](specs/004-mvp-alignment.md) for earlier evidence
 and deferred hardware checks.
 
-- [ ] **Next up for 1.0** — Expand [audio format support](specs/007-formats.md) one format at a time. Prefer a native decoder when available. Verify playback, pause, resume, switching formats and end of track on the PSP.
+- [ ] **Next session** — Rename PSPlayer to avoid confusion with an older PSP homebrew. Check candidate names against existing projects, choose one together and verify the new name in the PSP menu and the app.
+- [ ] Expand [audio format support](specs/007-formats.md) one format at a time. Prefer a native decoder when available. Verify playback, pause, resume, switching formats and end of track on the PSP.
 - [x] Define the [first Classic theme format](specs/theme-design.md#classic-theme-definition) with replaceable colors and artwork.
 - [ ] Revisit the broader code review, resource validation and optimization in a later iteration.
 
@@ -179,6 +180,8 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 ### Files and Library
 
 - [ ] Load the saved index immediately and update changed entries in the background.
+- [ ] Open local M3U and M3U8 files as custom playlists. Keep albums folder-based, play tracks in playlist order and resolve relative paths from the playlist’s folder.
+- [ ] Create and save custom playlists in M3U and M3U8. Let listeners mix songs from different albums and verify that reopening a playlist preserves their chosen order.
 
 ### International text support
 
@@ -199,6 +202,8 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 ### Controls and settings
 
+- [ ] Before 1.0, retire the development SELECT exit and its prompts. Verify [PSP/Home exit and cancel](specs/controls.md#first-release-plan), including the bookmark. Choose a new SELECT action later.
+
 - [ ] Add a remapping screen that edits the same `store/controls.ini` file.
 
 ### Media formats
@@ -217,10 +222,48 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Play [WMA from Browse](specs/wma-playback.md) on the PSP-3000 in PSPLink. The listener confirmed sound and folder covers on WMA and MP3.
 - [ ] Diagnose [Loading after long display idle](specs/wma-playback.md#long-idle-with-the-display-off). Choosing a different song recovered playback. The PSP did not suspend.
 - [ ] Verify repeated WMA → MP3 → WMA transitions, automatic advance and bookmark recovery in the regular player.
-- [ ] Supply and test standalone WMA startup outside PSPLink. Keep the diagnostic separate from the release.
+- [x] Verify [standalone WMA startup](specs/wma-startup.md) on ARK 6.61. The listener confirmed clean WMA → MP3 → WMA playback from the PSP menu.
+- [ ] Play the prepared 48 kHz WMA Standard recording of Kaizin in the standalone player. The 48 kHz tone passed in PSPLink.
+- [ ] Test WMA Standard with genuine variable bitrate (VBR) recordings at 44.1 and 48 kHz. Check playback, duration and resume position.
+- [ ] Add WMA Professional playback. Evaluate an on-demand decoder for smooth playback and measure CPU and RAM use on the PSP.
+- [ ] Add WMA Lossless playback. Compare decoded samples with the original PCM and check whether an on-demand decoder keeps up on the PSP.
+- [ ] Check standalone WMA sleep recovery. Keep the diagnostic separate from the release.
 - [x] Check [AAC-LC in M4A](specs/aac-playback.md) on the PSP-3000 at 44.1 and 48 kHz.
 - [x] Play [standalone ADTS .aac](specs/aac-playback.md#standalone-aac-with-adts-headers) through the same hardware decoder on the PSP-3000.
 - [ ] Check automatic advance and bookmark timing on the device for both AAC layouts.
+- [x] Verify [ATRAC3 and ATRAC3plus](specs/atrac-playback.md) in OMA and RIFF on the PSP-3000.
+- [ ] Check real library `.aa3` credits, automatic advance and bookmarks.
+- [x] Play [original MiniDisc ATRAC1](specs/minidisc.md) on the PSP-3000 with a separate on-demand CPU decoder and warning icon.
+
+#### Extend the existing readers
+
+- [ ] Play MPEG-2 Layer III MP3s at 16, 22.05 and 24 kHz. Check pitch, the rate badge and resume timing.
+- [ ] Play mono AAC-LC in M4A and ADTS. Listen for the same sound in both ears.
+- [ ] Read AAC-LC audio tracks in `.mp4` files. Check the codec before showing the AAC badge.
+- [ ] Investigate extended AAC profiles, starting with HE-AAC and HE-AAC v2. Check the decoded sample rate and pitch on the PSP.
+- [ ] Test ATRAC3 LP4 with a real recording and check channel balance and playback speed.
+- [ ] Test other ATRAC3plus bitrates in OMA and AT3 files. Check packet sizes and resume timing for each.
+- [ ] Investigate remaining ATRAC variants, including [ATRAC Advanced Lossless](https://helpguide.sony.net/ha/hapz1es/v1/en/print.pdf#page=94). Verify lossless output before claiming support.
+- [ ] Extend [16-bit stereo PCM in WAV](specs/007-formats.md) to mono and 24-bit input. Check output levels and channel mapping.
+- [ ] Explore raw `.pcm` files with explicit sample rate, sample format and channel count.
+- [ ] Read WAV + CUE albums. Show each song in Browse, start it at its cue point and play across track boundaries without a gap.
+
+#### Additional audio formats
+
+- [ ] Play Ogg Vorbis (`.ogg`).
+- [ ] Play Ogg Opus (`.opus` and `.ogg`). Identify the stream before choosing a decoder.
+- [ ] Play Apple Lossless (ALAC) in `.m4a` files and distinguish it from AAC in Browse.
+- [ ] Evaluate Dolby Digital (AC-3) playback, including stereo output from multichannel recordings.
+- [ ] Play AMR-NB and AMR-WB voice recordings in `.3gp` files.
+
+#### Other candidates to consider
+
+- [ ] [AIFF](https://international.loc.gov/preservation/digital/formats/fdd/fdd000116.shtml) with linear PCM. Explore reusing the WAV sample conversion code.
+- [ ] [Ogg FLAC](https://xiph.org/flac/faq.html). Check whether the existing FLAC module can read streams carried in Ogg.
+- [ ] [WavPack](https://www.wavpack.com/wavpack_doc.html) lossless (`.wv`). Measure CPU and memory use with an on-demand decoder.
+
+#### Video
+
 - [ ] Plan video support once music playback is stable.
 
 ## Investigations

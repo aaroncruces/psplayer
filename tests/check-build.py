@@ -36,9 +36,12 @@ with tempfile.TemporaryDirectory() as folder:
     make()
     tmp, release = root / "tmp", root / "release"
     assert (release / "EBOOT.PBP").is_file() and (tmp / "psplayer.elf").is_file()
-    # PSPLink and the Memory Stick need the same four optional modules. A
+    # The card uses a shorter name for the same temporary WMA helper.
+    helper = (tmp / "wma/helper.prx").read_bytes()
+    assert helper and (release / "codecs/wmb.prx").read_bytes() == helper
+    # PSPLink and the Memory Stick need the same optional modules. A
     # missing module must never go unnoticed in a clean release build.
-    for codec in (Path("codecs/flac.prx"), Path("codecs/aac.prx"), Path("codecs/wma.prx"), Path("codecs/artwork.prx")):
+    for codec in (Path("codecs/flac.prx"), Path("codecs/aac.prx"), Path("codecs/at3.prx"), Path("codecs/at1.prx"), Path("codecs/wma.prx"), Path("codecs/wml.prx"), Path("codecs/artwork.prx")):
         assert (release / codec).stat().st_size > 0
         assert (release / codec).read_bytes() == (tmp / codec).read_bytes()
     assets = files(release / "themes")
@@ -86,7 +89,7 @@ with tempfile.TemporaryDirectory() as folder:
             opacity = pixels[4 * i + 3]
             assert word >> 12 == min(15, max(0, (3 * opacity - 128) // 32))
         assert any(0 < byte >> 4 < 15 for byte in assets[sheet][1::2])
-    # Check the two margin sheets and five rows of independent badges
+    # Check the two margin sheets and six rows of independent badges
     # against their own image to catch a misplaced crop or a swapped page.
     for sheet, name, x, y, width, height in (
             (buttons, "song", 0, 220, 16, 20),
@@ -96,14 +99,20 @@ with tempfile.TemporaryDirectory() as folder:
             *((formats, name + suffix, i * 20, y, 20, 10)
               for y, suffix in ((0, ""), (10, "_selected"))
               for i, name in enumerate(("flac", "wav", "rate_44100"))),
+            (formats, "at1", 40, 20, 20, 10),
+            (formats, "at1_selected", 40, 50, 20, 10),
+            (formats, "at3", 40, 30, 20, 10),
+            (formats, "at3_selected", 40, 40, 20, 10),
+            (formats, "at3plus", 0, 50, 20, 10),
+            (formats, "at3plus_selected", 20, 50, 20, 10),
             (formats, "aac", 0, 40, 20, 10),
             (formats, "aac_selected", 20, 40, 20, 10),
             (formats, "wma", 0, 30, 20, 10),
             (formats, "wma_selected", 20, 30, 20, 10),
             (formats, "rate_48000", 0, 20, 20, 10),
             (formats, "rate_48000_selected", 20, 20, 20, 10),
-            (formats, "cpu", 40, 20, 12, 10),
-            (formats, "cpu_selected", 52, 20, 12, 10)):
+            (buttons, "cpu", 20, 240, 12, 10),
+            (symbols, "cpu_selected", 20, 240, 12, 10)):
         png = root / f"src/themes/classic/icons/{name}.png"
         rgba = subprocess.check_output(["magick", png, "-depth", "8", "rgba:-"])
         assert len(rgba) == width * height * 4
@@ -126,9 +135,9 @@ with tempfile.TemporaryDirectory() as folder:
         assert rejected.returncode and reason in rejected.stderr, rejected.stderr
         assert files(tmp / "themes") == assets
     layout.write_text(definition)
-    # Remove both selected variants. The packer must repeat the normal
+    # Remove all three selected variants. The packer must repeat the normal
     # pixels within one sheet for notes and across sheets for the badges.
-    variants = [root / f"src/themes/classic/icons/{name}_selected.png" for name in ("song", "mp3")]
+    variants = [root / f"src/themes/classic/icons/{name}_selected.png" for name in ("song", "mp3", "cpu")]
     saved = [path.read_bytes() for path in variants]
     for path in variants:
         path.unlink()
@@ -143,7 +152,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert copies[buttons] != assets[buttons] and copies[symbols] != assets[symbols]
     for path, data in zip(variants, saved):
         path.write_bytes(data)
-    print("PASS independent notes and MP3 badges, fallback, overlap and bounds", flush=True)
+    print("PASS independent notes, MP3 badges and CPU warnings, fallback, overlap and bounds", flush=True)
     # Switching styles must refresh both installations. The same art
     # should recover its original partial opacity and unchanged RGB.
     settings = root / "src/themes/classic/theme.ini"

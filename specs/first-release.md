@@ -128,6 +128,12 @@ See [theme design](theme-design.md) for requirements and implementation ideas.
 - Run a progress bar across the bottom, with elapsed time on the left and
   total duration on the right.
 
+### Leaving the player
+
+Use the [system exit prompt](controls.md#first-release-plan) on the PSP
+logo or HOME button. Keep the quick SELECT exit only during development.
+Decide its next action later.
+
 ## Ideas to explore
 
 - **Screen off during playback.** Explore turning off the display when the

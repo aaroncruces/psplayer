@@ -413,9 +413,9 @@ void now_playing_render(void) {
     snprintf(text, sizeof(text), "%.35s", track->album);
     framebuffer_text(208, 114, text, GRAY);
     /* A 10-pixel strip occupies [127,137) above the rule on line 142.
-     * Start at 208 with the CPU alert for FLAC. For direct WAV and PSP
-     * MP3 move the two labels left by the unused chip and its gap. */
-    int badges_x = track->format == AUDIO_FLAC ? 208 : 194;
+     * Start at 208 with the CPU alert for FLAC or ATRAC1. For WAV and
+     * native codecs move the two labels left by the unused chip and its gap. */
+    int badges_x = (track->format == AUDIO_FLAC || track->format == AUDIO_AT1) ? 208 : 194;
     song_badges(track->format, track->rate, 0, badges_x, 132);
     /* Pair each physical direction with its playback action. The center
      * button stays blue, with the same Cross key used to open a song. */

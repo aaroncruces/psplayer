@@ -10,7 +10,8 @@
  * FLAC fills the player's next bank on request. WMA instead lends the
  * address of a block already decoded by the Media Engine. Its startup
  * message opens one song and the stop operation closes it.
- * A module owns its file and scratch memory. It never keeps a pointer to
+ * For ATRAC and AAC the worker owns the file and fills a module-owned
+ * packet. No module keeps a pointer to
  * the player's output block after returning or calls the screen code.
  */
 #pragma once
@@ -110,3 +111,34 @@ typedef struct aac_link {
     unsigned int rate;    /**< Verified stereo pairs per second. */
     AacDecoder *decoder;  /**< Player-owned result, borrowed during startup. */
 } AacLink;
+
+/**
+ * @brief Turn the current ATRAC packet into one speaker block.
+ *
+ * The worker fills packet first. Each success alternates two rows inside
+ * the module so the previous row can finish playing in the meantime.
+ *
+ * @param[out] samples Receives a borrowed stereo row on success only.
+ * @return 512, 1,024 or 2,048 pairs, zero for the first silent plus packet only,
+ *         or -1 for a failed or incomplete decode.
+ */
+typedef int (*AtracDecode)(int16_t **samples);
+
+/** Both addresses expire at module stop. The worker drains sound first. */
+typedef struct atrac_decoder {
+    unsigned char *packet; /**< Writable row for one packet, at most 2,048 bytes. */
+    AtracDecode decode;    /**< Call once after each successful file read. */
+} AtracDecoder;
+
+/** Starting at1.prx or at3.prx passes numbers by value and one address for the reply.
+ * @verbatim
+ * player -> [version, bytes, pairs, address] -> module
+ * player <- [input row, decode function]     <- reply at address
+ * @endverbatim
+ */
+typedef struct atrac_link {
+    unsigned int version;  /**< Must match CODEC_VERSION in the player. */
+    unsigned int bytes;    /**< Fixed compressed size from the song header. */
+    unsigned int pairs;    /**< 512 selects AT1, 1,024 AT3 and 2,048 AT3+. */
+    AtracDecoder *decoder; /**< Borrowed output slot for startup only. */
+} AtracLink;

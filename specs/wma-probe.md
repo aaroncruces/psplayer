@@ -291,7 +291,7 @@ Start at [main](#main) in the ordinary program. Follow the small call to
 [psplayer_wma_boot_result](#psplayer_wma_boot_result) into the helper. All the file
 reading and sample counting happens back in the ordinary program.
 
-### [`module_start`](../tests/psplink/wma_helper.c#L37)
+### [`module_start`](../tests/psplink/wma_helper.c#L38)
 
 Loading the helper requests mode 3 once on the startup thread. On a different firmware the check rejects the module before the driver call.
 
@@ -312,7 +312,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`psplayer_wma_boot_result`](../tests/psplink/wma_helper.c#L55)
+### [`psplayer_wma_boot_result`](../tests/psplink/wma_helper.c#L56)
 
 The number 3 selects a Media Engine mode. The separate number 0x1005 tells the audio library which type of compressed sound it will receive. The caller cannot choose another driver operation.
 
@@ -328,7 +328,7 @@ int psplayer_wma_boot_result(void) {
 
 </details>
 
-### [`module_stop`](../tests/psplink/wma_helper.c#L70)
+### [`module_stop`](../tests/psplink/wma_helper.c#L71)
 
 The reader owns every file and sample. By the time PSPLink removes this helper, there is no reader thread inside it to stop.
 

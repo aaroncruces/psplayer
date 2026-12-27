@@ -435,7 +435,7 @@ void mp3_shutdown(void) {
     }
     /* Sleep and exit have no next poll. After a timeout the worker
      * still owns the module and may be executing its instructions. */
-    if (worker < 0) pcm_release();
+    if (worker < 0) pcm_shutdown();
 }
 
 /**

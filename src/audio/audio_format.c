@@ -41,6 +41,12 @@ AudioFormat audio_format(const char *path) {
     if (!strcasecmp(dot, ".m4a")) return AUDIO_AAC;
     /* Standalone AAC stores packet lengths inside each ADTS header. */
     if (!strcasecmp(dot, ".aac")) return AUDIO_ADTS;
+    /* MiniDisc sound units use an AEA header and a CPU decoder. */
+    if (!strcasecmp(dot, ".aea")) return AUDIO_AT1;
+    /* Both containers can carry either generation. The suffix gets a
+     * row in Browse. Only the header can add the plus sign. */
+    if (!strcasecmp(dot, ".oma") || !strcasecmp(dot, ".aa3") ||
+        !strcasecmp(dot, ".at3")) return AUDIO_AT3;
     /* Leave pictures and other files out of the queue. */
     return AUDIO_UNKNOWN;
 }
@@ -56,6 +62,136 @@ AudioFormat audio_format(const char *path) {
  */
 unsigned int audio_little_word(const unsigned char *p) {
     return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+/**
+ * @brief Locate the sound packets in an unprotected Sony song.
+ *
+ * MiniDisc uses a 2,048-byte header. In OMA
+ * a lowercase ea3 label holds optional credits. Uppercase EA3 describes
+ * the sound. In a RIFF file the same two questions are answered by the
+ * fmt and data sections. All paths leave the file ready to read.
+ *
+ * @verbatim
+ * AEA    [header, 2048 bytes][left, 212][right, 212 if stereo]...
+ * OMA    [credits?][EA3, 96 bytes][packet 0][packet 1]...
+ * RIFF   [WAVE][fmt ][other sections?][data][packet 0]...
+ * AT3+   28 FF -> stereo at 44100 Hz, (255 + 1) × 8 = 2048 bytes
+ * @endverbatim
+ *
+ * @param file Borrowed stream. Only the owning worker moves its cursor.
+ * @param layout Caller storage left untouched when validation fails.
+ * @return Rate and pair count, both zero on a failed seek, read or size check.
+ */
+AudioHeader audio_atrac(FILE *file, AtracLayout *layout) {
+    AudioHeader empty = {0}; /* A missing rate keeps the decoder unloaded. */
+    unsigned char h[96]; /* Reuse the EA3 header space for RIFF and AEA. */
+    unsigned int bytes = 0, size = 0; /* Bytes per packet and total sound bytes. */
+    int plus = 0; /* The two generations have different output lengths. */
+    /* Bound all later jumps by the physical file, including a final packet
+     * missing because the Memory Stick copy was interrupted. */
+    if (fseek(file, 0, SEEK_END)) return empty;
+    long end = ftell(file);
+    /* A negative length also catches an offset outside the PSP seek range. */
+    if (end < 12 || end > INT32_MAX || fseek(file, 0, SEEK_SET) ||
+        fread(h, 1, 12, file) != 12) return empty;
+    /* An AEA header begins with its own size in little-endian order.
+     * Byte 264 gives the number of ears. Some writers put an estimated
+     * unit count beside it, so use the complete packets on disk instead. */
+    if (audio_little_word(h) == 2048) {
+        /* A missing channel byte or a header without sound cannot play. */
+        if (end <= 2048 || fseek(file, 264, SEEK_SET)) return empty;
+        int channels = fgetc(file);
+        /* Stereo contains two successive sound units. For mono the
+         * decoder will duplicate each sample into the other speaker. */
+        if (channels != 1 && channels != 2) return empty;
+        bytes = 212 * channels;
+        size = end - 2048;
+        /* Refuse a half-written unit before publishing a playable rate. */
+        if (size % bytes || fseek(file, 2048, SEEK_SET)) return empty;
+        *layout = (AtracLayout){AUDIO_AT1, bytes, 512, size / bytes};
+        /* Count time in pairs, even when the input has only one channel. */
+        return (AudioHeader){44100, (uint64_t)layout->packets * 512};
+    }
+    /* A .at3 normally wraps its packets in a WAVE file. */
+    if (!memcmp(h, "RIFF", 4) && !memcmp(h + 8, "WAVE", 4)) {
+        unsigned int left = audio_little_word(h + 4); /* Includes WAVE. */
+        /* The four letters were just consumed. Reject a borrowed length
+         * from another file before subtracting them from the unsigned size. */
+        if (left < 4 || left > (unsigned long)end - 8) return empty;
+        left -= 4;
+        /* Consume a section header and its padded payload on each pass.
+         * Stop at music or when even a header no longer fits. */
+        while (left >= 8) {
+            /* No partial label can give us a trustworthy next offset. */
+            if (fread(h, 1, 8, file) != 8) return empty;
+            unsigned int n = audio_little_word(h + 4);
+            left -= 8;
+            /* Check the section before rounding odd lengths to even. */
+            if (n > left) return empty;
+            /* Keep the cursor at packet zero. A missing fmt fails below. */
+            if (!memcmp(h, "data", 4)) {
+                size = n;
+                break;
+            }
+            unsigned int padded = n + (n & 1); /* An odd label has a spare byte. */
+            unsigned int read = 0; /* Unknown labels are skipped in full. */
+            /* The extended WAVE tag also appears on ordinary PCM. Its
+             * 16-byte identifier must specifically name ATRAC3plus. */
+            if (!memcmp(h, "fmt ", 4)) {
+                static const unsigned char guid[16] = {
+                    0xbf,0xaa,0x23,0xe9,0x58,0xcb,0x71,0x44,
+                    0xa1,0x19,0xff,0xfa,0x01,0xe4,0xce,0x62
+                };
+                read = n < 40 ? n : 40;
+                /* Reject duplicate formats, mono and any other clock rate. */
+                if (bytes || read < 16 || fread(h, 1, read, file) != read ||
+                    h[2] != 2 || h[3] || audio_little_word(h + 4) != 44100) return empty;
+                plus = read == 40 && h[0] == 0xfe && h[1] == 0xff && !memcmp(h + 24, guid, 16);
+                /* Little-endian 70 02 is the older ATRAC3 tag. */
+                if (!plus && (h[0] != 0x70 || h[1] != 2)) return empty;
+                bytes = h[12] | h[13] << 8;
+                /* A zero size would allow division by zero at the end. */
+                if (!bytes) return empty;
+            }
+            /* Skip only the bytes still unread, including any pad byte. */
+            if (padded > left || fseek(file, padded - read, SEEK_CUR)) return empty;
+            left -= padded;
+        }
+    } else {
+        /* OMA credits store four groups of seven bits, largest group first.
+         * An absent tag means the audio header starts at byte zero. */
+        unsigned int offset = 0;
+        /* Some writers use the ordinary ID3 spelling for the same layout. */
+        if (!memcmp(h, "ea3", 3) || !memcmp(h, "ID3", 3)) {
+            /* An eighth bit is illegal in the length and could move us
+             * past the beginning of a perfectly good audio header. */
+            if ((h[6] | h[7] | h[8] | h[9]) & 128) return empty;
+            offset = 10 + (h[6] << 21 | h[7] << 14 | h[8] << 7 | h[9]);
+            /* Version four may put another ten bytes after the credits. */
+            if (h[3] == 4 && (h[5] & 16)) offset += 10;
+        }
+        /* FF FF marks unprotected audio. Refuse encrypted data and
+         * unfamiliar versions before interpreting the codec fields. */
+        if (offset + sizeof(h) > (unsigned long)end || fseek(file, offset, SEEK_SET) ||
+            fread(h, 1, sizeof(h), file) != sizeof(h) || memcmp(h, "EA3", 3) ||
+            h[4] || h[5] != 96 || h[6] != 255 || h[7] != 255 ||
+            h[32] > 1 || h[34] >> 5 != 1) return empty;
+        plus = h[32];
+        /* Bits 2 through 4 describe the channel layout on plus recordings. */
+        if (plus && ((h[34] >> 2) & 7) != 2) return empty;
+        bytes = (((h[34] & 3) << 8 | h[35]) + plus) * 8;
+        size = end - offset - sizeof(h);
+    }
+    /* Limit the PSP input row to 2 KiB. ATRAC3 has three standard
+     * packet lengths. A short tail or empty track is never playable. */
+    if ((plus ? bytes < 8 || bytes > 2048 || bytes % 8 :
+                bytes != 192 && bytes != 304 && bytes != 384) ||
+        !size || size % bytes) return empty;
+    unsigned int pairs = plus ? 2048 : 1024; /* Stereo instants per packet. */
+    *layout = (AtracLayout){plus ? AUDIO_AT3PLUS : AUDIO_AT3, bytes, pairs, size / bytes};
+    /* Count in 64 bits so a long recording cannot wrap to a short time. */
+    return (AudioHeader){44100, (uint64_t)layout->packets * pairs};
 }
 
 /**
@@ -382,6 +518,11 @@ int adts_packet(FILE *file, unsigned int rate, unsigned char *packet) {
  * @return Header numbers, or zeroes if no suitable header was found.
  */
 AudioHeader audio_probe(FILE *file, AudioFormat format) {
+    /* A caller interested in duration alone can discard the layout. */
+    if (format == AUDIO_AT1 || format == AUDIO_AT3 || format == AUDIO_AT3PLUS) {
+        AtracLayout layout;
+        return audio_atrac(file, &layout);
+    }
     /* Browse skips ASF credits and never loads the WMA module. */
     if (format == AUDIO_WMA) return audio_wma(file, NULL);
     /* Browse needs a rate without opening the decoder or reading tags. */

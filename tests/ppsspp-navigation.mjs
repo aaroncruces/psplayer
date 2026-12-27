@@ -238,6 +238,42 @@ try {
     await delay(350);
     if (process.argv[3] === 'demo') {
         await checkAlbum();
+    } else if (process.argv[3] === 'atrac') {
+        await capture('atracRows', null);
+        assert.doesNotMatch(log(), /sceKernelLoadModule\(.*codecs\/at[13]\.prx/);
+        // Each container has one of each generation, with identical packets.
+        for (const [index, pairs] of [1024, 2048, 1024, 2048, 512, 512].entries()) {
+            const start = log().length;
+            await press('cross');
+            await press('rtrigger');
+            await capture('atrac' + index, null, 'progress');
+            const part = log().slice(start);
+            const calls = [...part.matchAll(/([0-9a-f]+)=sceAudioSRCOutputBlocking\(00008000, ([0-9a-f]+)\)/gi)];
+            assert.ok(calls.length > 10, 'Expected speaker blocks on row ' + (index + 1));
+            assert.ok(part.includes('00000000=sceAudioSRCChReserve(' + pairs + ', 44100, 2)'));
+            assert.equal(new Set(calls.map(call => call[2])).size, 2);
+            const address = parseInt(calls.at(-1)[2], 16);
+            const data = await request('memory.read', {address, size: pairs * 4});
+            const pcm = Buffer.from(data.base64, 'base64');
+            const left = Array.from({length: pairs}, (_, i) => pcm.readInt16LE(i * 4));
+            const cycles = left.filter((v, i) => v > 0 && left[i - 1] <= 0).length;
+            // The mono MiniDisc must feed exactly the same samples to both ears.
+            if (index === 5) assert.ok(left.every((v, i) => v === pcm.readInt16LE(i * 4 + 2)));
+            console.log('ATRAC row', index + 1, 'blocks', calls.length, 'peak', Math.max(...left), 'cycles', cycles);
+            assert.ok(Math.abs(cycles - 440 * pairs / 44100) < 1.3 && Math.max(...left) > 1000);
+            await press('square');
+            await press('ltrigger');
+            await press('down');
+        }
+        // A partial final packet is an error. Only a new press starts MP3.
+        const before = log().length;
+        await press('cross');
+        assert.doesNotMatch(log().slice(before), /sceAudioSRCOutputBlocking|PSPlayerAT3/);
+        await press('down');
+        await press('cross');
+        assert.match(log().slice(before), /sceAudioSRCChReserve\(1152, 44100, 2\)/);
+        await press('square');
+        console.log('PASS MiniDisc mono and stereo, ATRAC3 and ATRAC3plus in OMA and RIFF, bad tail and MP3 recovery');
     } else if (['aac', 'adts'].includes(process.argv[3])) {
         const standalone = process.argv[3] === 'adts';
         await capture('aacRows', 'cb018f0e3cbe9f362a90339d4c4d68b5b263f1fdfacc5552138f9e1d0566377b');

@@ -35,6 +35,8 @@ EXTRA_CLEAN += $(DEPS) $(USB_OBJS) $(BUILD_DIR)/psplayer-usb.elf $(BUILD_DIR)/ps
 CODEC_DIR := $(BUILD_DIR)/codecs
 ART_PRX := $(CODEC_DIR)/artwork.prx
 WMA_PRX := $(CODEC_DIR)/wma.prx
+AT1_PRX := $(CODEC_DIR)/at1.prx
+AT3_PRX := $(CODEC_DIR)/at3.prx
 AAC_PRX := $(CODEC_DIR)/aac.prx
 FLAC_PRX := $(CODEC_DIR)/flac.prx
 EXTRA_CLEAN += $(CODEC_DIR)/artwork.o $(CODEC_DIR)/artwork.d $(CODEC_DIR)/artwork.elf \
@@ -47,6 +49,22 @@ EXTRA_CLEAN += $(CODEC_DIR)/flac.o $(CODEC_DIR)/flac.d $(CODEC_DIR)/flac.elf $(C
 # independent of the WMA firmware and its temporary PSPLink helper.
 EXTRA_CLEAN += $(CODEC_DIR)/wma.o $(CODEC_DIR)/wma.d $(CODEC_DIR)/wma_asf.o $(CODEC_DIR)/wma_asf.d $(CODEC_DIR)/wma.elf $(WMA_PRX) $(RELEASE_DIR)/codecs/wma.prx
 -include $(CODEC_DIR)/wma.d $(CODEC_DIR)/wma_asf.d
+# MiniDisc synthesis runs on the CPU. Optimize just the decoder loops.
+EXTRA_CLEAN += $(CODEC_DIR)/at1.o $(CODEC_DIR)/at1.d $(CODEC_DIR)/at1.elf $(AT1_PRX) $(RELEASE_DIR)/codecs/at1.prx
+-include $(CODEC_DIR)/at1.d
+$(CODEC_DIR)/at1.o: CFLAGS += -G0 -O2
+$(CODEC_DIR)/at1.elf: $(CODEC_DIR)/at1.o $(CODEC_DIR)/exports.o
+	$(LINK.c) -nostartfiles $^ -lm -lpspmodinfo -o $@
+	$(FIXUP) $@
+# Keep Sony's packet imports inside the on-demand ATRAC module.
+EXTRA_CLEAN += $(CODEC_DIR)/at3.o $(CODEC_DIR)/at3.d $(CODEC_DIR)/at3_import.o $(CODEC_DIR)/at3_import.d $(CODEC_DIR)/at3.elf $(AT3_PRX) $(RELEASE_DIR)/codecs/at3.prx
+-include $(CODEC_DIR)/at3.d $(CODEC_DIR)/at3_import.d
+$(CODEC_DIR)/at3.o: CFLAGS += -G0
+$(CODEC_DIR)/at3_import.o: $(SRC_DIR)/codecs/at3_import.S | $(CODEC_DIR)
+	$(CC) $(ASFLAGS) -MMD -MP -c $< -o $@
+$(CODEC_DIR)/at3.elf: $(CODEC_DIR)/at3.o $(CODEC_DIR)/at3_import.o $(CODEC_DIR)/exports.o
+	$(LINK.c) -nostartfiles $^ -lpspmodinfo -o $@
+	$(FIXUP) $@
 # Only selecting AAC loads this user module and the PSP audio codec library.
 EXTRA_CLEAN += $(CODEC_DIR)/aac.o $(CODEC_DIR)/aac.d $(CODEC_DIR)/aac.elf $(AAC_PRX) $(RELEASE_DIR)/codecs/aac.prx
 -include $(CODEC_DIR)/aac.d
@@ -79,8 +97,8 @@ $(CODEC_DIR)/artwork.elf: $(CODEC_DIR)/artwork.o $(CODEC_DIR)/exports.o
 $(RELEASE_DIR)/codecs/%.prx: $(CODEC_DIR)/%.prx
 	mkdir -p $(@D)
 	cp $< $@
-$(PSP_EBOOT): | $(RELEASE_DIR)/codecs/aac.prx $(RELEASE_DIR)/codecs/wma.prx $(RELEASE_DIR)/codecs/flac.prx $(RELEASE_DIR)/codecs/artwork.prx
-$(BUILD_DIR)/psplayer.prx usb-input volume-test volume-preview guard-test: | $(FLAC_PRX) $(ART_PRX) $(WMA_PRX) $(AAC_PRX)
+$(PSP_EBOOT): | $(RELEASE_DIR)/codecs/wml.prx $(RELEASE_DIR)/codecs/wmb.prx $(RELEASE_DIR)/codecs/at1.prx $(RELEASE_DIR)/codecs/at3.prx $(RELEASE_DIR)/codecs/aac.prx $(RELEASE_DIR)/codecs/wma.prx $(RELEASE_DIR)/codecs/flac.prx $(RELEASE_DIR)/codecs/artwork.prx
+$(BUILD_DIR)/psplayer.prx usb-input volume-test volume-preview guard-test: | $(FLAC_PRX) $(ART_PRX) $(WMA_PRX) $(AAC_PRX) $(AT3_PRX) $(AT1_PRX)
 
 $(BUILD_DIR) $(RELEASE_DIR):
 	mkdir -p $@
@@ -215,4 +233,21 @@ $(WMA)/helper.elf: $(WMA)/wma_helper.o $(WMA)/wma_driver.o $(WMA)/exports.o
 	$(CC) -nostartfiles -nostdlib -Wl,-q,-T$(PSPSDK)/lib/linkfile.prx,-zmax-page-size=128 \
 		$^ -L$(PSPSDK)/lib -lpspmodinfo -lpspkernel -o $@
 	$(FIXUP) $@
+# Only this user module needs the optional custom firmware loader.
+EXTRA_CLEAN += $(CODEC_DIR)/wml.o $(CODEC_DIR)/wml.d $(CODEC_DIR)/wml.elf \
+    $(CODEC_DIR)/wml.prx $(RELEASE_DIR)/codecs/wml.prx
+-include $(CODEC_DIR)/wml.d
+$(RELEASE_DIR)/codecs/wml.prx: $(CODEC_DIR)/wml.prx
+$(CODEC_DIR)/wml.o: CFLAGS += -G0
+$(CODEC_DIR)/wml.elf: $(CODEC_DIR)/wml.o $(CODEC_DIR)/exports.o
+	$(LINK.c) -nostartfiles $^ -lpspkubridge -lpspmodinfo -o $@
+	$(FIXUP) $@
+# The standalone player starts the same fixed mode request as PSPLink.
+# Keep the filename short enough for the shared codecs/flac.prx path.
+EXTRA_CLEAN += $(WMA)/helper.prx $(WMA)/helper.elf $(WMA)/wma_helper.o $(WMA)/wma_helper.d \
+    $(WMA)/wma_driver.o $(WMA)/wma_driver.d $(WMA)/exports.o $(WMA)/exports.c \
+    $(RELEASE_DIR)/codecs/wmb.prx
+$(RELEASE_DIR)/codecs/wmb.prx: $(WMA)/helper.prx
+	mkdir -p $(@D)
+	cp $< $@
 volume-test: $(WMA)/helper.prx

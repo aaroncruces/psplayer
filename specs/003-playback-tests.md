@@ -141,7 +141,7 @@ stages the [piano recording and cover](../tests/fixtures/README.md).
 | Visual check | The saved frames showed the cover and title, playback in progress and completion at 01:34. The demo captures do not enforce reference hashes. |
 | Still open | The test prints the peak, channel differences and block count without asserting their values. See the [hardware listening check](#psp-3000-listening-check) for the separate audio result. |
 
-### [`checkDecoder`](../tests/ppsspp-navigation.mjs#L319)
+### [`checkDecoder`](../tests/ppsspp-navigation.mjs#L355)
 
 The launcher retains decoder, output and worker events. Each playable
 track initializes the MP3 pool, reserves one output channel and releases
@@ -183,7 +183,7 @@ function checkDecoder(tracks) {
 
 </details>
 
-### [`checkFileWorker`](../tests/ppsspp-navigation.mjs#L350)
+### [`checkFileWorker`](../tests/ppsspp-navigation.mjs#L386)
 
 The file event and thread IDs differ from the audio worker IDs. One
 startup probe runs in the demo. The folder scenario includes the probe,
@@ -221,7 +221,7 @@ function checkFileWorker(text) {
 
 </details>
 
-### [`checkWorker`](../tests/ppsspp-navigation.mjs#L377)
+### [`checkWorker`](../tests/ppsspp-navigation.mjs#L413)
 
 The launcher retains kernel transitions. Each audio event flag identifies
 one worker lifetime. Only an explicit cancellation may leave the final
@@ -265,7 +265,7 @@ function checkWorker(job) {
 
 </details>
 
-### [`checkExit`](../tests/ppsspp-navigation.mjs#L411)
+### [`checkExit`](../tests/ppsspp-navigation.mjs#L447)
 
 Run `bash scripts/ppsspp-test.sh --exit` to press START during active
 output. Check that audio continues, then press SELECT. The test follows
@@ -302,7 +302,7 @@ async function checkExit() {
 
 </details>
 
-### [`checkAlbum`](../tests/ppsspp-navigation.mjs#L439)
+### [`checkAlbum`](../tests/ppsspp-navigation.mjs#L475)
 
 The client verifies silence at startup by counting logged calls, presses Cross and samples one output buffer. A channel release alone cannot establish audible sound or an exact duration.
 The clock test counts full 1,152-frame stereo blocks at 44.1 kHz. The
@@ -773,7 +773,7 @@ Both layouts passed the direct launch and playback checks. PPSSPP's
 debugger timed out reading a frame on the first PSP/MUSIC run. A repeat
 with unchanged checks passed.
 
-### [`checkTabs`](../tests/ppsspp-navigation.mjs#L486)
+### [`checkTabs`](../tests/ppsspp-navigation.mjs#L522)
 
 Run `bash scripts/ppsspp-test.sh --tabs`. In the emulator the first
 row has 64 unused bytes. Mark four of them just after column 479.
@@ -868,7 +868,7 @@ async function checkTabs() {
 
 </details>
 
-### [`checkResume`](../tests/ppsspp-navigation.mjs#L569)
+### [`checkResume`](../tests/ppsspp-navigation.mjs#L605)
 
 The first part of the recording plays at 220 Hz. The part after 04:50 plays at 440 Hz. A timer that reads 05:00 while the audio starts over will fail the sample check. Inspect the file before and after SELECT to see which tab and clock survive.
 
@@ -905,7 +905,7 @@ async function checkResume() {
 
 </details>
 
-### [`checkFormats`](../tests/ppsspp-navigation.mjs#L602)
+### [`checkFormats`](../tests/ppsspp-navigation.mjs#L638)
 
 Run `bash scripts/ppsspp-test.sh --formats` for one FLAC module start
 across both sample rates and an unload before WAV. Repeat with
@@ -992,7 +992,7 @@ async function checkFormats() {
 
 </details>
 
-### [`checkFolders`](../tests/ppsspp-navigation.mjs#L679)
+### [`checkFolders`](../tests/ppsspp-navigation.mjs#L715)
 
 Count the displayed frames as well as checking their contents. Browse
 should be the first frame and the album the second. An extra menu at

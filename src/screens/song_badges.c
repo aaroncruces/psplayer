@@ -15,10 +15,10 @@
  * @brief Choose independent theme pictures for the song and its selection.
  *
  * Leave each icon in its own place so mixed albums line up even when a
- * speed is unknown. All five formats share a
+ * speed is unknown. All formats share a
  * 20-pixel slot and a center point. Textures keep their colors.
  *
- * @param format Type chosen from the song name.
+ * @param format Song type, refined by the header for ATRAC.
  * @param rate Pairs per second read from the header.
  * @param selected Nonzero for the highlighted row.
  * @param x First column of the reserved group.
@@ -31,10 +31,11 @@ void song_badges(AudioFormat format, unsigned int rate, int selected, int x, int
      * A cleared track must not inherit the last song's format. */
     if (format == AUDIO_UNKNOWN) return;
     /* An M4A may contain Apple Lossless. Only a verified AAC stream
-     * earns the AAC badge, so leave this slot empty after a failed probe. */
-    if ((format == AUDIO_AAC || format == AUDIO_ADTS) && !rate) return;
-    /* FLAC runs the decompressor on the CPU. Plain WAV needs no such step. */
-    if (format == AUDIO_FLAC) {
+     * earns the AAC badge. Likewise an OMA needs a verified ATRAC header. */
+    if ((format == AUDIO_AAC || format == AUDIO_ADTS ||
+         format == AUDIO_AT1 || format == AUDIO_AT3 || format == AUDIO_AT3PLUS) && !rate) return;
+    /* FLAC and MiniDisc reconstruct sound on the CPU. Plain WAV needs no such step. */
+    if (format == AUDIO_FLAC || format == AUDIO_AT1) {
         framebuffer_icon(selected ? ICON_CPU_SELECTED : ICON_CPU, x + 6, y);
     }
     /* An unreadable header or a different rate leaves these pixels clear. */
@@ -51,6 +52,9 @@ void song_badges(AudioFormat format, unsigned int rate, int selected, int x, int
         [AUDIO_WAV] = {ICON_WAV, ICON_WAV_SELECTED},
         [AUDIO_ADTS] = {ICON_AAC, ICON_AAC_SELECTED},
         [AUDIO_AAC] = {ICON_AAC, ICON_AAC_SELECTED},
+        [AUDIO_AT1] = {ICON_AT1, ICON_AT1_SELECTED},
+        [AUDIO_AT3] = {ICON_AT3, ICON_AT3_SELECTED},
+        [AUDIO_AT3PLUS] = {ICON_AT3PLUS, ICON_AT3PLUS_SELECTED},
         [AUDIO_WMA] = {ICON_WMA, ICON_WMA_SELECTED}
     };
     framebuffer_icon(badges[format][selected != 0], x + 46, y);

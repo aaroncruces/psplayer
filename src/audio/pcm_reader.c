@@ -1,13 +1,18 @@
 /**
  * @file pcm_reader.c
- * @brief Read WAV directly and load a decoder for AAC, FLAC and WMA.
+ * @brief Read WAV directly and load a decoder for ATRAC, AAC, FLAC and WMA.
  *
  * Open an album and nothing loads here. Press Play on a FLAC and the audio
  * worker loads codecs/flac.prx beside the player. A PRX is a PSP module,
  * code the system can add to a running program and later remove from RAM.
  * AAC feeds a native decoder one packet at a time. It writes directly
  * into the same two output banks used for WAV and FLAC.
- * WMA loads codecs/wma.prx for one song and lends its own output rows.
+ * WMA and ATRAC lend their own output rows for one song. ATRAC3plus
+ * fills 2,048 pairs at once, twice the capacity of an AAC bank.
+ * MiniDisc ATRAC1 lends 512 pairs from a separate software module.
+ * The first WMA selected on a Memory Stick starts Sony's file reader
+ * and the player's audio mode helper. Those services last until sleep
+ * or exit. Each song still returns its own decoder and two output rows.
  * WAV needs only a file. MP3 uses a separate firmware path in decoder.c.
  *
  * Closing the song and unloading the module are different operations.
@@ -40,9 +45,29 @@ static uint64_t remaining; /* WAV pairs before the end of its data section. */
  * selected music folder. Only a successful module start publishes entry. */
 static char module_path[1024];
 static char *module_name; /* Last component in module_path, room for flac.prx and zero. */
+/* Three services outlive a single WMA decoder. Negative IDs mean this
+ * player owns nothing, including when PSPLink supplies both services.
+ *
+ *    first WMA -> loader -> ASF reader -> mode helper -> decoder -> sound
+ *    next WMA     reuse     reuse         reuse          new decoder and rows
+ *    shutdown     last      third         second         drain and unload first
+ */
+typedef struct wma_service {
+    SceUID id;    /* Handle assigned by the PSP loader. */
+    int running;  /* A running module must stop before it can unload. */
+} WmaService;
+/* The two loaders have the same signature. Only wml.prx imports ARK's
+ * entry point, so MP3 and other formats work without custom imports. */
+typedef SceUID (*WmaLoad)(const char *, int, SceKernelLMOption *);
+static WmaLoad card_load; /* Borrowed from the adapter until its stop. */
+static WmaService loader_service = {-1, 0};
+static WmaService asf_service = {-1, 0}, boot_service = {-1, 0};
 static WmaRead wma_read;  /* Borrowed from wma.prx until the audio channel drains. */
-static int av_loaded;     /* WMA or AAC keeps the firmware library until unload. */
-static FILE *lengths, *music; /* AAC music cursor and additional M4A table cursor. */
+static int av_loaded;     /* We must return the base audio library after playback. */
+static int atrac_loaded;  /* Release Sony's ATRAC service before the base library. */
+static AtracLayout track; /* Packet size and remaining count for this recording. */
+static AtracDecoder atrac; /* Owned by at1.prx or at3.prx, valid until a successful stop. */
+static FILE *lengths, *music; /* Shared music cursor and additional M4A table cursor. */
 static unsigned int adts_hz; /* Zero for M4A. Standalone AAC fixes this on open. */
 static M4aStream stream;  /* Packet counts for the one song the worker owns. */
 static AacDecoder aac;    /* Two borrowed addresses valid until module stop. */
@@ -94,9 +119,17 @@ void pcm_release(void) {
         entry = NULL;
         wma_read = NULL;
         aac = (AacDecoder){0};
+        atrac = (AtracDecoder){0}; /* Neither code nor data survives unload. */
     }
     /* Only forget the ID after the PSP accepted the unload. */
     if (module_id >= 0 && sceKernelUnloadModule(module_id) >= 0) module_id = -1;
+    /* Return Sony's ATRAC service once our last import has gone. On
+     * failure retain both libraries so the next cleanup can retry. */
+    if (module_id < 0 && atrac_loaded) {
+        /* Unloading the base library now would strand a live decoder. */
+        if (sceUtilityUnloadModule(PSP_MODULE_AV_ATRAC3PLUS) < 0) return;
+        atrac_loaded = 0;
+    }
     /* A failed native load can own the library even with no PRX. Never
      * unload the library first while the module can still call it. */
     if (module_id < 0 && av_loaded && sceUtilityUnloadModule(PSP_MODULE_AV_AVCODEC) >= 0)
@@ -139,6 +172,122 @@ static int load_flac(void) {
 }
 
 /**
+ * @brief Return one WMA service that this copy of the player started.
+ *
+ * Stopping lets the service finish. Unloading frees the memory holding
+ * its code. If only the first step succeeds, remember that distinction
+ * so cleanup can try again without calling a stopped service.
+ *
+ * @param service Player-owned record. A negative ID means nothing is loaded.
+ */
+static void release_service(WmaService *service) {
+    /* A failed startup or a previous successful stop needs only unload. */
+    if (service->running) {
+        /* Sony's reader returns a successful stop without writing status.
+         * Start at zero so a missing optional result means success. */
+        int status = 0;
+        /* A refusal means its code may still be in use. Keep both flags. */
+        if (sceKernelStopModule(service->id, 0, NULL, &status, NULL) < 0 || status) return;
+        service->running = 0;
+        /* No future song may call a stopped module's import address. */
+        if (service == &loader_service) card_load = NULL;
+    }
+    /* Forget our ID only when the PSP has taken back that allocation. */
+    if (service->id >= 0 && sceKernelUnloadModule(service->id) >= 0) service->id = -1;
+}
+
+/**
+ * @brief Start a WMA service once and keep its ID for shutdown.
+ *
+ * A second WMA on the same album needs the same service. Reuse a running
+ * copy. If the last attempt left a stopped module behind, dispose of it
+ * before asking for another ID. We never adopt a module loaded by someone
+ * else. Each ID here comes from our own successful load.
+ *
+ * @param service Persistent record owned by the audio worker.
+ * @param path Fixed firmware path or helper beside the installed player.
+ * @param load The ordinary PSP loader for the adapter, then ARK for its two clients.
+ * @return One when startup succeeded, zero with no callable service otherwise.
+ */
+static int start_service(WmaService *service, const char *path, WmaLoad load) {
+    /* Changing songs must not issue another request for audio mode 3. */
+    if (service->running) return 1;
+    release_service(service);
+    /* Keep a failed unload visible instead of losing its ID. */
+    if (service->id >= 0) return 0;
+    /* A missing import must never become a call through address zero. */
+    if (!load) return 0;
+    service->id = load(path, 0, NULL);
+    /* A missing file or denied permission leaves all other codecs usable. */
+    if (service->id < 0) return 0;
+    /* Only the adapter needs a reply slot. The kernel copies its address
+     * during startup. Sony's reader and the mode helper take no arguments. */
+    WmaLoad *slot = service == &loader_service ? &card_load : NULL;
+    int status = 0; /* Modules without a startup function can leave this alone. */
+    int result = sceKernelStartModule(service->id, slot ? sizeof(slot) : 0,
+                                      slot ? &slot : NULL, &status, NULL);
+    /* A zero return means the PSP already removed a nonresident module.
+     * A failed start can leave a loaded image for the caller to release. */
+    if (!result) service->id = -1;
+    service->running = result > 0 && status == 0;
+    /* The WMA decoder still checks the helper's audio mode result. */
+    return service->running;
+}
+
+/**
+ * @brief Prepare the two imports that a standalone WMA song needs.
+ *
+ * Launching from the PSP menu gives us an installation on ms0: or ef0:.
+ * Use the directory remembered at startup, never the path of a selected
+ * album. In a host0: debug run PSPLink owns both services already. Only
+ * that launcher may stop them.
+ *
+ * @return One to try the decoder, zero if standalone setup failed.
+ */
+static int prepare_wma(void) {
+    /* The existing debugger launch supplies both imports before main. */
+    if (!strncmp(module_path, "host0:", 6)) return 1;
+    /* Restrict privileged loading to local installations. A music folder
+     * cannot supply a helper through a track name or tag. */
+    if (strncmp(module_path, "ms0:/", 5) && strncmp(module_path, "ef0:/", 5)) return 0;
+    /* The regular loader can open the user adapter. On the PSP-3000
+     * it refused the firmware file itself with 0x80020148. Ask ARK
+     * for that file only after the adapter has published its address. */
+    strcpy(module_name, "wml.prx");
+    /* A failed start can leave a loaded image behind. Release it before
+     * returning the error so even a failed first song has a clean retry. */
+    if (!start_service(&loader_service, module_path, sceKernelLoadModule)) {
+        release_service(&loader_service);
+        return 0;
+    }
+    strcpy(module_name, "wmb.prx"); /* Fixed name beside the player. */
+    /* If the reader is absent, skip the kernel request entirely. */
+    if (start_service(&asf_service, "flash0:/kd/libasfparser.prx", card_load) &&
+        start_service(&boot_service, module_path, card_load)) return 1;
+    /* A partial launch cannot supply the two imports. Undo only our work. */
+    release_service(&boot_service);
+    release_service(&asf_service);
+    release_service(&loader_service);
+    return 0;
+}
+
+/**
+ * @brief End the standalone WMA session before sleep or exit.
+ *
+ * Main calls this after collecting the audio thread. An ordinary song
+ * change uses pcm_release instead, keeping the parser and mode request
+ * available for another WMA. A wake can then start a fresh session.
+ */
+void pcm_shutdown(void) {
+    pcm_release();
+    /* A stuck decoder can still call both services. Leave them intact. */
+    if (module_id >= 0) return;
+    release_service(&boot_service);
+    release_service(&asf_service);
+    release_service(&loader_service);
+}
+
+/**
  * @brief Load the WMA decoder for the actual song selected in Browse.
  *
  * Open a separate file here to recheck the format and duration even if
@@ -163,6 +312,9 @@ static int open_wma(const char *path, unsigned int second) {
     /* Reject an unsupported stream or a position beyond its last sample. */
     if (!header.rate || second > INT32_MAX / 1000 ||
         (uint64_t)second * header.rate >= header.frames) return -1;
+    /* Browsing, unsupported files and invalid bookmarks stop before
+     * this point. Only an actual WMA open can start the two services. */
+    if (!prepare_wma()) return -1;
     /* The user module imports Sony's audio functions. Keep the library
      * alive until after the decoder has returned its private memory. */
     if (sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC) < 0) return -1;
@@ -182,6 +334,61 @@ static int open_wma(const char *path, unsigned int second) {
     wma_read = NULL;
     pcm_release();
     /* The player displays Cannot play and leaves the selection in place. */
+    return -1;
+}
+
+/**
+ * @brief Start an ATRAC song at the packet containing its saved second.
+ *
+ * The reader leaves the file at packet zero. For LP2, one second is
+ * 44,100 pairs. Divide by 1,024 and round down to packet 43. Skip
+ * 43 × 384 bytes and let the firmware hear that whole packet. This
+ * places resume within one packet of the requested second.
+ *
+ * @param path Borrowed filename, opened independently of the file worker.
+ * @param second Whole seconds from the start, zero for a fresh selection.
+ * @return 44,100 pairs per second or -1 after unwinding partial startup.
+ */
+static int open_atrac(const char *path, unsigned int second) {
+    /* Never replace a live callback or load code from the music folder. */
+    if (!module_path[0] || module_id >= 0 || av_loaded) return -1;
+    music = fopen(path, "rb");
+    /* Nothing has been reserved if the song disappeared from the card. */
+    if (!music) return -1;
+    AudioHeader header = audio_atrac(music, &track);
+    uint64_t position = (uint64_t)second * header.rate; /* Stereo pairs. */
+    /* Reject bad input and stale positions before dividing by packet size. */
+    if (!header.rate || position >= header.frames) goto failed;
+    unsigned int skip = position / track.pairs;
+    /* The reader bounded the entire payload to the range of a signed seek. */
+    if (skip && fseek(music, skip * track.bytes, SEEK_CUR)) goto failed;
+    track.packets -= skip;
+    /* Original MiniDisc is a CPU codec and needs neither Sony service.
+     * The packet layout determines which module owns the input row. */
+    if (track.format == AUDIO_AT1) {
+        strcpy(module_name, "at1.prx");
+    } else {
+        /* Each flag records one reservation for cleanup in reverse order. */
+        if (sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC) < 0) goto failed;
+        av_loaded = 1;
+        /* A failed second reservation still owes the first one back. */
+        if (sceUtilityLoadModule(PSP_MODULE_AV_ATRAC3PLUS) < 0) goto failed;
+        atrac_loaded = 1;
+        strcpy(module_name, "at3.prx");
+    }
+    module_id = sceKernelLoadModule(module_path, 0, NULL);
+    /* A missing module still requires closing the file and any services. */
+    if (module_id < 0) goto failed;
+    AtracLink link = {CODEC_VERSION, track.bytes, track.pairs, &atrac};
+    int status = -1; /* A successful kernel call alone cannot promise sound. */
+    int result = sceKernelStartModule(module_id, sizeof(link), &link, &status, NULL);
+    started = result >= 0 && status == 0;
+    /* Only a complete reply lets pcm_read fill and decode the next row. */
+    if (started && atrac.packet && atrac.decode) return header.rate;
+failed:
+    /* Close the stream and return each successful reservation in reverse
+     * order. A failed open keeps the current song selected for retry. */
+    pcm_close();
     return -1;
 }
 
@@ -295,9 +502,10 @@ void pcm_close(void) {
     wave = NULL;
     /* A module can close even a partially initialized decoder. */
     if (entry) entry(CODEC_CLOSE, NULL, 0, NULL);
-    /* AAC and WMA each own one reservation. Release it only after the
-     * player has closed its channel, before starting the next decoder. */
-    if (av_loaded) pcm_release();
+    /* Drain first, then unload all one-song modules, including AT1.
+     * Even a failed startup with no callback can leave a module ID.
+     * Only FLAC keeps its entry for reuse on the next track. */
+    if (av_loaded || (module_id >= 0 && !entry)) pcm_release();
 }
 
 /**
@@ -315,6 +523,9 @@ void pcm_close(void) {
 int pcm_open(const char *path, AudioFormat format, unsigned int second) {
     /* A new song has no samples still queued from the previous song. */
     bank = 0;
+    /* One Sony reader handles all three generations. The file contents
+     * determine which one gets requested from the firmware. */
+    if (format == AUDIO_AT1 || format == AUDIO_AT3 || format == AUDIO_AT3PLUS) return open_atrac(path, second);
     /* AAC and WMA own the hardware for one recording at a time. */
     if (format == AUDIO_AAC || format == AUDIO_ADTS) return open_aac(path, format, second);
     /* WMA delivers its own blocks, so it never uses the WAV/FLAC banks. */
@@ -363,6 +574,25 @@ int pcm_read(int16_t **samples) {
     /* Borrow a direct Media Engine block. Copying into the smaller banks
      * would undo the two-buffer handoff verified in the WMA test. */
     if (wma_read) return wma_read(samples);
+    /* Both ATRAC modules lend their own rows. A plus block would overrun the
+     * smaller AAC banks, so hand the address straight to the channel. */
+    if (atrac.decode) {
+        /* Only reaching the declared end between blocks advances the queue. */
+        if (!track.packets) return 0;
+        /* Consume one packet per pass. Only the very first plus packet
+         * can produce no row. Then try the next packet in this same call
+         * so the queue never sees a false end of song. */
+        while (track.packets) {
+            /* A missing packet after a card removal is a read error. */
+            if (fread(atrac.packet, 1, track.bytes, music) != track.bytes) return -1;
+            --track.packets;
+            int pairs = atrac.decode(samples);
+            /* A complete row or a decoder error ends this request. */
+            if (pairs) return pairs;
+        }
+        /* A file containing only a warm-up packet never played. */
+        return -1;
+    }
     int16_t *out = output[bank];
     unsigned int count;
     /* WAV stores the same left/right layout that the PSP expects. */

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the MP3 player in a private Linux network namespace. PPSSPP's
 # debugger listens on every interface, so expose only a private loopback.
-# Usage: bash scripts/ppsspp-test.sh [--adts|--aac|--wma|--formats|--missing-flac|--folders|--psp-music|--tabs|--resume|--exit] [path/to/EBOOT.PBP]
+# Usage: bash scripts/ppsspp-test.sh [--atrac|--adts|--aac|--wma|--formats|--missing-flac|--folders|--psp-music|--tabs|--resume|--exit] [path/to/EBOOT.PBP]
 # The default uses the one-song demo. The optional folder test creates
 # several files to exercise queue behavior. See specs/003-playback-tests.md.
 set -euo pipefail
@@ -10,6 +10,7 @@ mode=demo
 music_path=MUSIC
 # Exit uses the same album but requests shutdown during active output.
 case ${1:-} in
+    --atrac) mode=atrac; shift ;;
     --adts) mode=adts; shift ;;
     --aac) mode=aac; shift ;;
     --wma) mode=wma; shift ;;
@@ -32,7 +33,51 @@ done
 mkdir -p tmp/ppsspp-tests
 out=$(mktemp -d "$PWD/tmp/ppsspp-tests/run.XXXXXXXX")
 mkdir -p "$out/.ppsspp/$music_path"
-if [[ "$mode" == aac || "$mode" == adts ]]; then
+if [[ "$mode" == atrac ]]; then
+    # Supply a local atracdenc binary. The player itself has no encoder.
+    mkdir -p "$out/codecs"
+    cp "$(dirname "$eboot")/codecs/at1.prx" "$(dirname "$eboot")/codecs/at3.prx" "$out/codecs/"
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    music="$out/.ppsspp/$music_path"
+    cp tests/fixtures/demo/cover.jpg "$music/"
+    ffmpeg -v error -nostdin -f lavfi -i 'sine=frequency=440:duration=6:sample_rate=44100' -ac 2 "$out/tone.wav"
+    "${ATRACDENC:-atracdenc}" -e atrac1 -i "$out/tone.wav" -o "$out/tone.aea" >>"$out/encode.log" 2>&1
+    for type in atrac3 atrac3plus; do
+        for ext in oma at3; do
+            "${ATRACDENC:-atracdenc}" -e "$type" -i "$out/tone.wav" -o "$out/$type.$ext" >>"$out/encode.log" 2>&1
+        done
+    done
+    # Repeat the middle of the tone so accelerated emulation has time
+    # to inspect the live speaker banks. Update both RIFF byte counts.
+    python3 - "$out" "$music" <<'PY'
+import sys
+from pathlib import Path
+source, music = map(Path, sys.argv[1:])
+for index, codec, width in [(1, 'atrac3', 384), (2, 'atrac3plus', 2048)]:
+    oma = (source / (codec + '.oma')).read_bytes()
+    riff = bytearray((source / (codec + '.at3')).read_bytes())
+    start = riff.index(b'data') + 8
+    assert oma[96:] == riff[start:]
+    packets = oma[96 + 4 * width:-4 * width] * 35
+    (music / f'{index} Test.oma').write_bytes(oma[:96] + packets)
+    riff[start:] = packets
+    riff[4:8] = (len(riff) - 8).to_bytes(4, 'little')
+    riff[start-4:start] = len(packets).to_bytes(4, 'little')
+    (music / f'{index+2} Test.AT3').write_bytes(riff)
+# Mono stores one sound unit per packet. Keep just the left unit.
+aea = (source / 'tone.aea').read_bytes()
+header = bytearray(aea[:2048])
+units = aea[2048 + 4 * 424:-4 * 424] * 35
+for channels in (2, 1):
+    header[264] = channels
+    header[260:264] = (len(units) // 424 * channels).to_bytes(4, 'little')
+    payload = units if channels == 2 else b''.join(units[i:i+212] for i in range(0, len(units), 424))
+    (music / f'{7-channels} MiniDisc.AEA').write_bytes(header + payload)
+(music / '7 Broken.aa3').write_bytes(oma[:-1])
+PY
+    cp tests/fixtures/demo/track.mp3 "$music/8 Recovery.mp3"
+elif [[ "$mode" == aac || "$mode" == adts ]]; then
     # The installed decoder is a sibling of the player. Test title and
     # cover loading alongside it, with metadata before and after the music.
     mkdir -p "$out/codecs"

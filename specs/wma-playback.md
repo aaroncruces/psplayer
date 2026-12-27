@@ -17,15 +17,14 @@ a temporary kernel helper that starts the Media Engine in mode 3. These
 services last until reset. Only a WMA selection loads `codecs/wma.prx`
 and its two sound buffers. No firmware files are installed.
 
-**Standalone limitation.** Copying the EBOOT and decoder to the card alone
-does not supply the privileged startup step. Keep WMA playback testing
-in PSPLink until that step is available and tested outside the debugger.
-The release can still list WMA files. A failed open should leave the
-selected song on screen with Cannot play.
+**Standalone on ARK 6.61.** Launch the [card installation](wma-startup.md)
+from the PSP menu. It prepares the same services at the first valid
+WMA selection. Only the WMA modules need the custom firmware loader.
+A failed open leaves the selected song on screen with Cannot play.
 
 Use unprotected WMA Standard v2, one stereo stream numbered 1, 16-bit
 output at 44,100 or 48,000 Hz. Pro, Voice, Lossless and protected files
-are outside this implementation. The chip warning belongs to FLAC.
+are outside this implementation. FLAC and ATRAC1 use the chip warning.
 WMA uses Sony's decoder and needs no FFmpeg library on the PSP.
 
 ## Follow one selection
@@ -59,6 +58,9 @@ The second block starts 4,096 bytes into the same row. Decoding the next
 packet into the other row lets the last block finish undisturbed.
 
 ## Verification
+
+- **Standalone PSP-3000** — The listener confirmed clean playback from
+  the PSP menu, including WMA → MP3 → WMA. See [startup checks](wma-startup.md#how-we-checked-it).
 
 - The PC read the headers of all 14 private Kaizin tracks and both test
   rates. No list of those tracks ships with the player.

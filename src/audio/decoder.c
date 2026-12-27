@@ -289,7 +289,8 @@ void decoder_close(void) {
  * keeps track of exactly what needs undoing.
  *
  * MP3 restarts need a few silent packets before the first audible one.
- * WAV and FLAC seek to a sample pair. WMA seeks in milliseconds and AAC by packet.
+ * WAV and FLAC seek to a sample pair. WMA seeks in milliseconds.
+ * AAC and ATRAC resume at the packet containing the saved second.
  *
  * @param[in,out] second Whole seconds below 86,400, reset to zero on fallback.
  * @param running Audio worker permission check, false when stopped.
@@ -302,13 +303,13 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
      * nothing, so neither early return should invoke cleanup. */
     if (!path || stage != CLOSED) return -1;
     AudioFormat format = audio_format(path);
-    /* Reuse the resident module between two FLACs. WAV, AAC, WMA and
+    /* Reuse the resident module between two FLACs. WAV, AAC, ATRAC, WMA and
      * MP3 can give it back before reserving any playback resources. */
     if (format != AUDIO_FLAC) pcm_release();
-    /* WAV already contains samples. FLAC uses the CPU to reconstruct them.
-     * WMA and AAC have native modules. All four bypass MP3 setup. */
+    /* WAV already contains samples. FLAC and ATRAC1 use the CPU.
+     * WMA, ATRAC3, ATRAC3plus and AAC use native modules. All bypass MP3 setup. */
     if (format == AUDIO_WAV || format == AUDIO_FLAC || format == AUDIO_WMA ||
-        format == AUDIO_AAC || format == AUDIO_ADTS) {
+        format == AUDIO_AAC || format == AUDIO_ADTS || format == AUDIO_AT3 || format == AUDIO_AT1) {
         int speed = pcm_open(path, format, *second);
         /* A failed reader has already cleaned up. Keep CLOSED for retry. */
         if (speed > 0) stage = PCM_OPEN;

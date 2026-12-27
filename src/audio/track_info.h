@@ -21,7 +21,7 @@ typedef struct track_info {
     char title[96];              /**< TIT2, falling back to the filename. */
     char artist[96];             /**< Track artist, then TPE2, otherwise empty. */
     char album[96];              /**< TALB, falling back to the folder name. */
-    AudioFormat format;          /**< Chooses the format badge and FLAC CPU warning. */
+    AudioFormat format;          /**< Chooses the format badge and FLAC or ATRAC1 CPU warning. */
     unsigned int rate;           /**< Pairs per second from the header, zero if unreadable. */
     unsigned int duration;       /**< Seconds from ID3 TLEN or a sample count, zero if unknown. */
     const TextureRegion *cover;  /**< Borrowed folder picture. NULL while waiting or if no image loaded. */
@@ -44,7 +44,7 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path);
 /**
  * @brief Read the song's details and try to find a picture beside it.
  *
- * Read ID3v2.3 and v2.4 on MP3 and standalone AAC, WAV LIST/INFO,
+ * Read ID3v2.3 and v2.4 on MP3, OMA and standalone AAC, WAV LIST/INFO,
  * M4A credits, WMA ASF or FLAC Vorbis comments. The current
  * font shows a question mark for letters outside printable ASCII.
  * Run on the file thread. Keep the folder, path and cancellation flag alive

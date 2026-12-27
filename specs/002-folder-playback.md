@@ -446,7 +446,7 @@ void file_browser_screen_render(void) {
                 /* Subtracting these two pointers counts bytes in the stem. */
                 limit = (int)(dot - entry->name);
             }
-            song_badges(audio_format(entry->name), entry->rate, active, 412, y + 10);
+            song_badges(entry->format, entry->rate, active, 412, y + 10);
             /* The star in %.*s takes the byte limit from the next argument. */
             snprintf(line, sizeof(line), "%.*s", limit, entry->name);
             framebuffer_text(60, y + 6, line, active ? SELECTED_TEXT : INK);

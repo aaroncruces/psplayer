@@ -1,15 +1,16 @@
 /**
  * @file wma_helper.c
- * @brief Ask Sony's Media Engine to prepare for the WMA tone check.
+ * @brief Ask Sony's Media Engine to prepare for WMA playback.
  *
- * PSPLink starts this temporary kernel module once before launching the
- * ordinary test program. Its startup thread requests a fixed audio mode
+ * The installed player starts this temporary kernel module on its first
+ * valid WMA selection. In the debugger PSPLink starts it before the
+ * player launches. Its startup thread requests a fixed audio mode
  * and saves the answer. The only function the program can call reads
  * that number. Pressing Cross later cannot restart the Media Engine.
  *
  * The driver import in wma_driver.S matches the test PSP's 6.61 firmware.
  * No song data enters this module. It opens no files, registers no
- * callback and installs no plugin. Reset PSPLink between trials.
+ * callback and installs no plugin. The launcher owns its lifetime.
  */
 #include "wma_helper.h"
 #include <pspkernel.h>
@@ -58,7 +59,7 @@ int psplayer_wma_boot_result(void) {
 }
 
 /**
- * @brief Let PSPLink remove the helper after the test program exits.
+ * @brief Let the owner remove the helper after playback ends.
  *
  * The ordinary test program releases all decoder resources. This module
  * owns no files or callbacks and makes no further changes at shutdown.

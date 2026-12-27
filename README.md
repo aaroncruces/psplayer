@@ -5,11 +5,20 @@ and [AAC-LC in .m4a and .aac files](specs/aac-playback.md) in order. Include
 `codecs/aac.prx` for hardware AAC playback at 44.1 and 48 kHz. An M4A
 file containing Apple Lossless cannot use this decoder.
 
-[WMA Standard v2](specs/wma-playback.md) uses the same player on firmware
-6.61 with PSPLink. Build with `./pspdev.sh make volume-test` and start
+[Original MiniDisc ATRAC1](specs/minidisc.md) uses `codecs/at1.prx` on
+the CPU for 44.1 kHz mono or stereo .aea. Copy the current Classic theme
+with the player. AT1 and the CPU warning use newly assigned icon positions.
+
+[ATRAC3 and ATRAC3plus](specs/atrac-playback.md) use Sony's decoder
+through `codecs/at3.prx`. Browse accepts unprotected stereo 44.1 kHz
+recordings in .oma, .aa3 and RIFF .at3 files. Look for AT3 or AT3+.
+
+[WMA Standard v2](specs/wma-playback.md) has a [standalone startup
+path](specs/wma-startup.md) for firmware 6.61 with ARK. Keep
+`codecs/wml.prx`, `codecs/wmb.prx` and `codecs/wma.prx` with the player.
+The first WMA starts a temporary kernel helper. Use trusted builds.
+For the PSPLink volume test, use `./pspdev.sh make volume-test` and
 `PSP_APP_NAME=psplayer-volume ./scripts/psplink-run.sh` in a fresh session.
-This loads a temporary kernel helper and Sony's file reader. The standalone
-EBOOT still needs a way to start those services.
 
 The [format comparison](specs/007-formats.md) covers 16-bit stereo WAV and
 FLAC at 44.1 and 48 kHz. A chip with an exclamation point identifies

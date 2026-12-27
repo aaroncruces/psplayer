@@ -2,10 +2,9 @@
  * @file wma_helper.h
  * @brief Find out whether the PSP accepted the WMA test's audio mode.
  *
- * Start the helper once from PSPLink on firmware 6.61, then launch the
- * ordinary test program. Its only connection to the helper is this
- * read-only result. All files and samples stay in the ordinary program.
- * Resetting PSPLink removes the helper and its answer.
+ * The standalone player or PSPLink starts this helper on firmware 6.61.
+ * A WMA decoder reads the saved result before trying a packet. All files
+ * and samples stay in the user program. The result expires on unload.
  */
 #pragma once
 
