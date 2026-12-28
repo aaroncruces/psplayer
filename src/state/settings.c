@@ -1,17 +1,19 @@
 /**
  * @file settings.c
- * @brief Choose which theme folder the player should try at startup.
+ * @brief Remember how long Browse should stay open between visits.
  *
- * Main calls initSettingsState() once before loading any pictures.
- * A typical settings file contains the line active=default under [theme].
- * The file reader gives us the word default. We check that the word is safe
- * to use as one directory name and keep a copy for the theme loader.
+ * Choose 15 seconds in Display. The screen changes the live value in
+ * app_state. At exit main compares it with the number read at launch.
+ * Only a changed choice needs a write. The next launch accepts the same
+ * six choices that the screen offers and defaults to five seconds if
+ * the file is missing or incomplete.
  *
- * This file chooses a name. state/theme.c checks whether it actually
- * contains the pictures we need. Keeping those steps separate lets the
- * player start even if a setting is missing or an image cannot be read.
- * We close each file here. Only the chosen name needs to survive startup.
+ * The delay has its own small file so saving it leaves existing themes,
+ * comments and hand-edited preferences in settings.ini alone. The older
+ * theme reader keeps a safe name in memory. Classic still supplies the
+ * artwork. Main owns both preferences and closes each file here.
  */
+#include "app_state.h"
 #include "settings.h"
 
 #include <pspiofilemgr.h>
@@ -20,7 +22,76 @@
 
 #include "lib/store.h"
 
-/* The installed file is also the only place we create new settings.
+/* Keep the numeric value on disk, so changing row order cannot change
+ * a saved delay. Zero disables the timer, even on an empty player. */
+#define DISPLAY_PATH "store/display.ini"
+const unsigned int settings_delays[SETTINGS_DELAY_COUNT] = {
+    0, DEFAULT_RETURN_SECONDS, 10, 15, 30, 60
+};
+/* Main remembers the launch value separately to avoid redundant writes. */
+static unsigned int saved_seconds = DEFAULT_RETURN_SECONDS;
+
+/**
+ * @brief Read one of the six delays from the display category.
+ *
+ * Compare the whole value with each offered number. For example, 10
+ * matches the third row. A stray suffix such as 10s fails, and an
+ * empty or negative value cannot accidentally turn off the timer.
+ *
+ * @return The saved number of seconds, or five for an unusable file.
+ */
+static unsigned int read_delay(void) {
+    FILE *file = fopen(DISPLAY_PATH, "r");
+    /* First launch is normal. Wait for a change before creating a file. */
+    if (!file) return DEFAULT_RETURN_SECONDS;
+    /* Two digits and the terminating zero fit even for 60. The reader
+     * rejects a longer value before copying it into this local array. */
+    char text[3];
+    int found = storeReadString(file, "display", "return_seconds", text, sizeof(text));
+    fclose(file);
+    /* A missing key gives us no text to compare. */
+    if (!found) return DEFAULT_RETURN_SECONDS;
+    /* Convert each choice to decimal in turn. Stop at the first exact
+     * match or fall back after checking all six rows. */
+    for (int i = 0; i < SETTINGS_DELAY_COUNT; ++i) {
+        char choice[12]; /* Even a full 32-bit number needs at most ten digits. */
+        snprintf(choice, sizeof(choice), "%u", settings_delays[i]);
+        /* strcmp returns zero when every character matches. */
+        if (!strcmp(choice, text)) return settings_delays[i];
+    }
+    /* An unsupported delay should leave automatic return available. */
+    return DEFAULT_RETURN_SECONDS;
+}
+
+/**
+ * @brief Write a changed timer once, after the listener exits.
+ *
+ * The selection lives in app_state. Compare it with the launch value
+ * so opening Display or cancelling a preview never touches the card.
+ * Check close too because the last buffered bytes can fail there.
+ *
+ * @return 1 for no change or a complete write, 0 on a storage error.
+ */
+int settings_save_display(void) {
+    unsigned int seconds = app_state.return_seconds;
+    /* Avoid even opening the file if the chosen value is unchanged. */
+    if (seconds == saved_seconds) return 1;
+    /* The directory can already exist. fopen tells us whether this
+     * particular file is writable. It contains only this preference. */
+    sceIoMkdir("store", 0777);
+    FILE *file = fopen(DISPLAY_PATH, "w");
+    /* A read-only card still allows the player to exit normally. */
+    if (!file) return 0;
+    int written = fprintf(file, "[display]\nreturn_seconds=%u\n", seconds);
+    /* Close first, even if fprintf failed. A failed save is never
+     * counted as a successful change to the stored value. */
+    if (fclose(file) != 0 || written < 0) return 0;
+    saved_seconds = seconds;
+    /* Another call with the same value can now skip the write. */
+    return 1;
+}
+
+/* Create theme settings only beside the installed player.
  * The other two paths below let a development build find existing files. */
 #define DEFAULT_SETTINGS_PATH "store/settings.ini"
 
@@ -79,7 +150,7 @@ static int isSafeThemeName(const char *themeName) {
 }
 
 /**
- * @brief Choose a theme in one pass through the settings files.
+ * @brief Restore the display delay before searching for a usable theme name.
  *
  * Suppose the installed file says active=../blue. We could read the file,
  * so we must leave it alone. The name contains a slash, so we keep looking
@@ -87,6 +158,10 @@ static int isSafeThemeName(const char *themeName) {
  * Only a search that could not open any file calls for a new template.
  */
 void initSettingsState(void) {
+	/* Load before the theme search. Finding a theme can return early
+	 * and must never prevent a saved Off or longer delay from applying. */
+	saved_seconds = read_delay();
+	app_state.return_seconds = saved_seconds;
 	/* Try the installed file first. Dividing the size of the whole array
 	 * by the size of one path pointer gives three places to look. */
 	static const char *const paths[] = {

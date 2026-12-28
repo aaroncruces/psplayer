@@ -7,7 +7,7 @@
 #   ./scripts/psp-gdb-mi.sh [psp-gdb args...]
 #
 # Used by:
-#   .vscode/launch.json -> "PSPLink: Debug psplayer" as miDebuggerPath.
+#   .vscode/launch.json -> "PSPLink: Debug YAPMP" as miDebuggerPath.
 #
 # Environment:
 #   Docker must be available and able to run the image in sdk-image.sh.

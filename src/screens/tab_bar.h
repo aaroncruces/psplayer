@@ -1,23 +1,23 @@
 /**
  * @file tab_bar.h
- * @brief Keep Browse and Now Playing in the same place on both screens.
+ * @brief Start each screen with the same four destinations.
  *
- * Press R before choosing a song. The underline moves to Now Playing
- * and the L and R hints stay where they were. Both screen renderers
- * call tab_bar_render() first, inside the main thread's open frame.
- * The function reads the current screen and uses the theme already
- * in memory. The screen owns the space below the tabs. No caller
- * needs to keep a separate tab index or request a file.
+ * Main uses one screen number for input and drawing. For example,
+ * L from Now Playing selects Settings. Call tab_bar_render() inside the
+ * open frame before drawing the body, even when that body is empty.
+ * The bar uses the images already loaded by the renderer. No screen
+ * needs another tab index or a private copy of the images.
  */
 #pragma once
 
 /**
- * @brief Draw the active tab's background, both labels and both shoulder keys.
+ * @brief Draw the current tab, all four labels and the L/R hints.
  *
- * Draw this before the rest of the screen. A missing tab file first
- * clears the visible screen and then draws the same tabs with rectangles.
- * In that case, supply the remaining background fills below the bar.
- * The result describes artwork availability, independent of song choice.
+ * Browse and Settings start their lists at y = 27. The others leave
+ * four more rows of space before drawing at y = 31. On failure the
+ * bar clears the screen and supplies a plain header. Fill the body
+ * with solid colors in that case. L and R sit at opposite ends.
+ * Main draws notifications after the body so they stay in the footer.
  *
  * @return 1 for available theme imagery, 0 for built-in backgrounds.
  */

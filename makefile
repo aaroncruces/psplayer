@@ -9,11 +9,13 @@ PSP_FW_VERSION := 500
 PSP_LARGE_MEMORY := 0
 PSP_EBOOT := $(RELEASE_DIR)/EBOOT.PBP
 PSP_EBOOT_SFO := $(BUILD_DIR)/PARAM.SFO
-PSP_EBOOT_TITLE := $(APP_NAME)
+# The PSP menu reads this title from PARAM.SFO. Keep APP_NAME stable
+# because PSPLink and the debugger look for psplayer.prx and psplayer.elf.
+PSP_EBOOT_TITLE := Yet Another PSP Media Player
 EXTRA_TARGETS := $(PSP_EBOOT)
 
-C_SRCS := $(filter-out $(SRC_DIR)/codecs/%,$(shell find $(SRC_DIR) -type f -name '*.c' | sort))
-CPP_SRCS := $(shell find $(SRC_DIR) -type f -name '*.cpp' | sort)
+C_SRCS := $(filter-out $(SRC_DIR)/codecs/%,$(shell find $(SRC_DIR) -path $(SRC_DIR)/third_party -prune -o -type f -name '*.c' -print | sort))
+CPP_SRCS := $(shell find $(SRC_DIR) -path $(SRC_DIR)/third_party -prune -o -type f -name '*.cpp' -print | sort)
 OBJS := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(C_SRCS))
 OBJS += $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(CPP_SRCS))
 USB_OBJS := $(BUILD_DIR)/tests/usb_input.o $(BUILD_DIR)/tests/usb_host.o
@@ -21,23 +23,51 @@ DEPS := $(OBJS:.o=.d) $(USB_OBJS:.o=.d)
 
 CFLAGS := -g -O0 -Wall -I$(SRC_DIR)
 CXXFLAGS := -std=c++14 -fno-rtti
-LIBS := -lpspgu -lpspaudio -lpspmp3 -lpsphprm -lpsppower -lm
+LIBS := -lpspgu -lpspaudio -lpspmp3 -lpsphprm -lpsppower -lpsputility -lm
 
 # Keep dependency flags on the compile commands only. The SDK also uses
 # CFLAGS while linking, where generating a dependency file would be wrong.
 PSPSDK := $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
+EXTRA_CLEAN += $(BUILD_DIR)/state/english.inc $(BUILD_DIR)/state/spanish.inc
 EXTRA_CLEAN += $(DEPS) $(USB_OBJS) $(BUILD_DIR)/psplayer-usb.elf $(BUILD_DIR)/psplayer-usb.prx
 -include $(DEPS)
 
 # The loader resolves codecs relative to the executable. Keep identical
 # copies beside the PSPLink player and the Memory Stick release.
 CODEC_DIR := $(BUILD_DIR)/codecs
+include src/codecs/ffmpeg.mk
 ART_PRX := $(CODEC_DIR)/artwork.prx
 WMA_PRX := $(CODEC_DIR)/wma.prx
 AT1_PRX := $(CODEC_DIR)/at1.prx
 AT3_PRX := $(CODEC_DIR)/at3.prx
 AAC_PRX := $(CODEC_DIR)/aac.prx
+# Only the selected decoder owns an audio heap. Both Opus containers
+# share this one module and its copy of the Matroska packet reader.
+OPUS_PRX := $(CODEC_DIR)/opus.prx
+EXTRA_CLEAN += $(CODEC_DIR)/opus.o $(CODEC_DIR)/opus.d $(CODEC_DIR)/opus.elf $(OPUS_PRX) \
+    $(RELEASE_DIR)/codecs/opus.prx $(RELEASE_DIR)/licenses/libopus.txt $(RELEASE_DIR)/licenses/libopusfile.txt
+-include $(CODEC_DIR)/opus.d
+$(CODEC_DIR)/opus.o: CFLAGS += -G0 -I$(PSPSDK)/../include/opus
+$(CODEC_DIR)/opus.elf: $(CODEC_DIR)/opus.o $(BUILD_DIR)/audio/matroska.o $(CODEC_DIR)/exports.o
+	$(LINK.c) -nostartfiles -Wl,-u,sceKernelExitGame,--defsym=_exit=sceKernelExitGame $^ -lopusfile -lopus -logg -lm -lpspmodinfo -o $@
+	$(FIXUP) $@
+$(PSP_EBOOT): | $(RELEASE_DIR)/codecs/opus.prx $(RELEASE_DIR)/licenses/libopus.txt $(RELEASE_DIR)/licenses/libopusfile.txt
+# libvorbisfile and its private heap live only in the on-demand Vorbis module.
+OGG_PRX := $(CODEC_DIR)/ogg.prx
+EXTRA_CLEAN += $(CODEC_DIR)/ogg.o $(CODEC_DIR)/ogg.d $(CODEC_DIR)/ogg.elf $(OGG_PRX) \
+    $(RELEASE_DIR)/codecs/ogg.prx $(RELEASE_DIR)/licenses/libvorbis.txt $(RELEASE_DIR)/licenses/libogg.txt
+-include $(CODEC_DIR)/ogg.d
+# Both workers need the same container checks. The PRX has a separate
+# global pointer, so avoid small-data references in the shared object.
+$(CODEC_DIR)/ogg.o $(BUILD_DIR)/audio/matroska.o: CFLAGS += -G0
+$(CODEC_DIR)/ogg.elf: $(CODEC_DIR)/ogg.o $(BUILD_DIR)/audio/matroska.o $(CODEC_DIR)/exports.o
+	$(LINK.c) -nostartfiles -Wl,-u,sceKernelExitGame,--defsym=_exit=sceKernelExitGame $^ -lvorbisfile -lvorbis -logg -lm -lpspmodinfo -o $@
+	$(FIXUP) $@
+$(RELEASE_DIR)/licenses/%.txt: $(SRC_DIR)/codecs/licenses/%.txt
+	mkdir -p $(@D)
+	cp $< $@
+$(PSP_EBOOT): | $(RELEASE_DIR)/codecs/ogg.prx $(RELEASE_DIR)/licenses/libvorbis.txt $(RELEASE_DIR)/licenses/libogg.txt
 FLAC_PRX := $(CODEC_DIR)/flac.prx
 EXTRA_CLEAN += $(CODEC_DIR)/artwork.o $(CODEC_DIR)/artwork.d $(CODEC_DIR)/artwork.elf \
     $(ART_PRX) $(RELEASE_DIR)/codecs/artwork.prx
@@ -78,7 +108,7 @@ $(CODEC_DIR)/wma_asf.o: tests/psplink/wma_asf.S | $(CODEC_DIR)
 $(CODEC_DIR)/wma.elf: $(CODEC_DIR)/wma.o $(CODEC_DIR)/wma_asf.o $(CODEC_DIR)/exports.o $(BUILD_DIR)/wma/import.o
 	$(LINK.c) -nostartfiles $^ -lpspaudiocodec -lpspmodinfo -o $@
 	$(FIXUP) $@
-$(CODEC_DIR)/artwork.o $(CODEC_DIR)/flac.o: CFLAGS += -G0
+$(CODEC_DIR)/artwork.o $(CODEC_DIR)/flac.o $(BUILD_DIR)/audio/flac_format.o: CFLAGS += -G0
 $(CODEC_DIR)/exports.c: $(SRC_DIR)/codecs/exports.exp
 	mkdir -p $(@D)
 	psp-build-exports -b $< > $@
@@ -88,7 +118,7 @@ $(CODEC_DIR)/exports.o: $(CODEC_DIR)/exports.c makefile
 # create a second application instead of a callable user module.
 # The omitted stub normally provides _exit for libc's fatal abort path.
 # Use the SDK's exit target there. Ordinary decoder errors return to Browse.
-$(CODEC_DIR)/flac.elf: $(CODEC_DIR)/flac.o $(CODEC_DIR)/exports.o
+$(CODEC_DIR)/flac.elf: $(CODEC_DIR)/flac.o $(BUILD_DIR)/audio/flac_format.o $(CODEC_DIR)/exports.o
 	$(LINK.c) -nostartfiles -Wl,-u,sceKernelExitGame,--defsym=_exit=sceKernelExitGame $^ -lFLAC -logg -lm -lpspmodinfo -o $@
 	$(FIXUP) $@
 $(CODEC_DIR)/artwork.elf: $(CODEC_DIR)/artwork.o $(CODEC_DIR)/exports.o
@@ -98,13 +128,24 @@ $(RELEASE_DIR)/codecs/%.prx: $(CODEC_DIR)/%.prx
 	mkdir -p $(@D)
 	cp $< $@
 $(PSP_EBOOT): | $(RELEASE_DIR)/codecs/wml.prx $(RELEASE_DIR)/codecs/wmb.prx $(RELEASE_DIR)/codecs/at1.prx $(RELEASE_DIR)/codecs/at3.prx $(RELEASE_DIR)/codecs/aac.prx $(RELEASE_DIR)/codecs/wma.prx $(RELEASE_DIR)/codecs/flac.prx $(RELEASE_DIR)/codecs/artwork.prx
-$(BUILD_DIR)/psplayer.prx usb-input volume-test volume-preview guard-test: | $(FLAC_PRX) $(ART_PRX) $(WMA_PRX) $(AAC_PRX) $(AT3_PRX) $(AT1_PRX)
+$(BUILD_DIR)/psplayer.prx usb-input volume-test volume-preview guard-test: | $(OPUS_PRX) $(OGG_PRX) $(FLAC_PRX) $(ART_PRX) $(WMA_PRX) $(AAC_PRX) $(AT3_PRX) $(AT1_PRX)
 
 $(BUILD_DIR) $(RELEASE_DIR):
 	mkdir -p $@
 $(PSP_EBOOT_SFO): makefile | $(BUILD_DIR)
 $(PSP_EBOOT): | $(RELEASE_DIR)
 $(OBJS) $(USB_OBJS): makefile
+
+# Keep both original dictionaries available when the user installs only
+# EBOOT.PBP. The external INIs remain editable without another build.
+$(BUILD_DIR)/state/language.o: CFLAGS += -I$(BUILD_DIR)/state
+$(BUILD_DIR)/state/language.o: $(BUILD_DIR)/state/english.inc $(BUILD_DIR)/state/spanish.inc
+$(BUILD_DIR)/state/english.inc: src/languages/en.ini
+	mkdir -p $(@D)
+	bin2c $< $@ english_ini
+$(BUILD_DIR)/state/spanish.inc: src/languages/es.ini
+	mkdir -p $(@D)
+	bin2c $< $@ spanish_ini
 
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.c
 	mkdir -p $(@D)
@@ -134,16 +175,31 @@ $(BUILD_DIR)/psplayer-usb.elf: $(OBJS) $(USB_OBJS) $(EXPORT_OBJ)
 	$(LINK.c) -Wl,--wrap=sceCtrlReadBufferPositive,--wrap=sceKernelExitGame $^ $(LIBS) -o $@
 	$(FIXUP) $@
 
-# Optional volume builds never replace the regular PRX or EBOOT. The preview
-# substitutes known readings in PPSSPP. Only the hardware test imports the
-# getter, and only the small reader links the PSP kernel library.
+# The EBOOT and PSPLink share one reader. The card starts it at runtime,
+# then loads the user import from volume.prx. PSPLink starts the reader
+# first so the listening PRX can link the same import directly.
 VOLUME_DIR := $(BUILD_DIR)/volume
 VOLUME_OBJS := $(VOLUME_DIR)/psp_status.o $(VOLUME_DIR)/volume_reader.o $(VOLUME_DIR)/status_preview.o
 VOLUME_BINS := $(addprefix $(BUILD_DIR)/,psplayer-volume volume-reader psplayer-preview)
 EXTRA_CLEAN += $(addsuffix .elf,$(VOLUME_BINS)) $(addsuffix .prx,$(VOLUME_BINS)) \
 	$(VOLUME_OBJS) $(VOLUME_OBJS:.o=.d) $(VOLUME_DIR)/PSPlayerVolume.S \
 	$(VOLUME_DIR)/import.o $(VOLUME_DIR)/exports.c $(VOLUME_DIR)/exports.o
--include $(VOLUME_OBJS:.o=.d)
+EXTRA_CLEAN += $(VOLUME_DIR)/exports.d $(VOLUME_DIR)/import.d
+-include $(VOLUME_OBJS:.o=.d) $(VOLUME_DIR)/exports.d $(VOLUME_DIR)/import.d
+
+# Ship the reader and its user call with every installable package.
+$(PSP_EBOOT): | $(RELEASE_DIR)/codecs/volume-reader.prx $(RELEASE_DIR)/codecs/volume.prx
+$(RELEASE_DIR)/codecs/volume.prx: $(CODEC_DIR)/volume.prx
+$(RELEASE_DIR)/codecs/volume-reader.prx: $(BUILD_DIR)/volume-reader.prx
+	mkdir -p $(@D)
+	cp $< $@
+$(CODEC_DIR)/volume.o: CFLAGS += -G0 -Itests/psplink
+$(CODEC_DIR)/volume.elf: $(CODEC_DIR)/volume.o $(CODEC_DIR)/exports.o $(VOLUME_DIR)/import.o
+	$(LINK.c) -nostartfiles $^ -lpspmodinfo -o $@
+	$(FIXUP) $@
+EXTRA_CLEAN += $(CODEC_DIR)/volume.o $(CODEC_DIR)/volume.d $(CODEC_DIR)/volume.elf \
+	$(CODEC_DIR)/volume.prx $(RELEASE_DIR)/codecs/volume.prx $(RELEASE_DIR)/codecs/volume-reader.prx
+-include $(CODEC_DIR)/volume.d
 
 .PHONY: volume-test volume-preview
 volume-test: runtime_theme_assets $(BUILD_DIR)/volume-reader.prx $(BUILD_DIR)/psplayer-volume.prx
@@ -162,12 +218,12 @@ $(VOLUME_DIR)/psp_status.o: src/lib/psp_status.c makefile | $(VOLUME_DIR)
 # Generate both sides from the same export list so their function IDs agree.
 $(VOLUME_DIR)/exports.c: tests/psplink/volume.exp | $(VOLUME_DIR)
 	psp-build-exports -b $< > $@
-$(VOLUME_DIR)/exports.o: $(VOLUME_DIR)/exports.c
-	$(CC) $(CFLAGS) -c $< -o $@
+$(VOLUME_DIR)/exports.o: $(VOLUME_DIR)/exports.c makefile
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 $(VOLUME_DIR)/PSPlayerVolume.S: tests/psplink/volume.exp | $(VOLUME_DIR)
 	cd $(VOLUME_DIR) && psp-build-exports -k $(abspath $<)
-$(VOLUME_DIR)/import.o: $(VOLUME_DIR)/PSPlayerVolume.S
-	$(CC) $(ASFLAGS) -DF_PSPlayerVolume_0000 -DF_PSPlayerVolume_0001 -c $< -o $@
+$(VOLUME_DIR)/import.o: $(VOLUME_DIR)/PSPlayerVolume.S makefile
+	$(CC) $(ASFLAGS) -MMD -MP -DF_PSPlayerVolume_0000 -DF_PSPlayerVolume_0001 -c $< -o $@
 $(BUILD_DIR)/volume-reader.elf: $(VOLUME_DIR)/volume_reader.o $(VOLUME_DIR)/exports.o
 	$(CC) -nostartfiles -nostdlib -Wl,-q,-T$(PSPSDK)/lib/linkfile.prx,-zmax-page-size=128 \
 		$^ -L$(PSPSDK)/lib -lpspmodinfo -lpspkernel -o $@

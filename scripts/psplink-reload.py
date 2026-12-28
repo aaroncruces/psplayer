@@ -1,4 +1,4 @@
-"""Rebuild and restart PSPlayer through a running PSPLink session."""
+"""Rebuild and restart YAPMP through a running PSPLink session."""
 
 import fcntl
 import math
@@ -43,7 +43,7 @@ def restart(pipe, log, app, timeout):
         if "Resetting psplink" not in reply:
             raise RuntimeError("PSPLink reset was not confirmed")
     elif "ERROR: Invalid module @psplayer" not in status:
-        raise RuntimeError("Could not determine whether PSPlayer is running")
+        raise RuntimeError("Could not determine whether YAPMP is running")
 
     reply = exchange(pipe, log, f"./{app}.prx", deadline)
     if not re.search(rf"Load/Start host0:/{re.escape(app)}\.prx UID: 0x[0-9A-Fa-f]+\b", reply):
@@ -100,5 +100,5 @@ if __name__ == "__main__":
     except subprocess.CalledProcessError as error:
         sys.exit(f"Build failed ({error.returncode}). No reload commands sent.")
     except (OSError, ValueError, RuntimeError) as error:
-        action = "Run with USB input" if app == "psplayer-usb" else "Run psplayer"
+        action = "Run with USB input" if app == "psplayer-usb" else "Run YAPMP"
         sys.exit(f"PSPLink reload failed. {error}\nCheck USB and restart 'PSPLink: {action}' in VS Code.")

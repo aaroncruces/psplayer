@@ -59,7 +59,8 @@ for the launcher without needing a real PSP shell.
 ### [`check_failure`](../../tests/test_psplink_reload.py#L50)
 
 Bound the wait and verify both a failing status and a recovery hint. A missing
-reader must never leave the test hanging.
+reader must never leave the test hanging. The message should point to
+the exact **PSPLink: Run YAPMP** entry the developer can choose in VS Code.
 
 <details>
 <summary>Read the full function</summary>
@@ -68,7 +69,7 @@ reader must never leave the test hanging.
     def check_failure(self):
         result = subprocess.run([self.script], env=self.env, capture_output=True, timeout=3)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b"PSPLink: Run psplayer", result.stderr)
+        self.assertIn(b"PSPLink: Run YAPMP", result.stderr)
 ```
 
 </details>

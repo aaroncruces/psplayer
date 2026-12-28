@@ -10,17 +10,17 @@
  *
  * Each screen row ends with 32 columns the LCD never sees. Once the
  * initial black fill finishes, load_theme() puts keys and notes in the
- * first margin, playback and folder symbols in the second, and one
- * MP3 badge at the bottom of each. The remaining formats, speeds
- * and CPU warning live beyond the shared backgrounds. Swapping the
+ * first margin and playback and folder symbols in the second. Each
+ * margin ends with an MP3 badge and a CPU warning. The other formats
+ * and speeds live beyond the shared backgrounds. Swapping the
  * displayed picture never moves any of these images. Normal draws stop
  * at column 479, leaving both strips available through shutdown.
  *
- * Press R in Browse. The LCD keeps showing the finished list while
- * the GE replaces the shared textures with Now Playing artwork from
+ * Press R in Browse for Settings. The LCD keeps showing the finished list while
+ * the GE replaces the shared textures with the player header and body from
  * main RAM. The first background draw requests that copy. Later
  * draws on the same tab reuse the result, even across screen swaps.
- * Both tabs keep their original pixels in RAM until shutdown, so
+ * Both sets keep their original pixels in RAM until shutdown, so
  * returning to Browse needs no file access. If any part of a tab
  * failed to load, its screen uses the built-in fills and text colors.
  *
@@ -41,7 +41,7 @@
  *     Tab artwork in RAM ──┘       │ B  480 × 272      │ symbols │
  *                                  ├───────────────────┴─────────┤
  *                                  │ Backgrounds for active tab  │
- *                                  │ Format and speed icons 8 KiB│
+ *                                  │ Format and rate icons 16 KiB│
  *                                  └─────────────────────────────┘
  *   The GE writes one visible area. The LCD reads the other.
  * @endverbatim
@@ -57,6 +57,7 @@
  * while the GE is still working. finish_list() is where we wait before using
  * the same memory for something else.
  */
+#include "state/language.h"
 #include "framebuffer.h"
 
 #include <pspdisplay.h>
@@ -84,9 +85,9 @@
  *     0x0c8000 ├──────────────────────────────────┤
  *              │ Page B   512 ×  64 × 2 =  64 KiB │
  *     0x0d8000 ├──────────────────────────────────┤
- *              │ Badges    64 ×  64 × 2 =   8 KiB │
- *     0x0da000 ├──────────────────────────────────┤
- *              │ 1,176 KiB outside these areas    │
+ *              │ Badges    64 × 128 × 2 =  16 KiB │
+ *     0x0dc000 ├──────────────────────────────────┤
+ *              │ 1,168 KiB outside these areas    │
  *     0x200000 └──────────────────────────────────┘
  *
  * This is a 2 MiB planning budget. The last address is the first byte
@@ -106,8 +107,8 @@ static const int formats[] = {
 enum { LARGE_ROWS = 256, SMALL_ROWS = 64, PAGE_COUNT = 2 };
 #define ROW_BYTES (PSP_FRAMEBUFFER_WIDTH * PIXEL_BYTES)
 /* After the last shared background, one permanent badge sheet lives
- * at [0x0d8000, 0x0da000). Each of its 64 rows takes 64 × 2 bytes. */
-enum { BADGE_WIDTH = 64, BADGE_ROWS = 64 };
+ * at [0x0d8000, 0x0dc000). Each of its 128 rows takes 64 × 2 bytes. */
+enum { BADGE_WIDTH = 64, BADGE_ROWS = 128 };
 _Static_assert(2 * FRAME_BYTES + (LARGE_ROWS + SMALL_ROWS) * ROW_BYTES +
                BADGE_WIDTH * BADGE_ROWS * PIXEL_BYTES <= 2 * 1024 * 1024,
                "Classic must fit in 2 MiB of video memory");
@@ -240,12 +241,20 @@ static TexturePage icon_pages[] = {
  * u measures columns from the left of each sheet, v measures rows
  * from its top. The LCD cannot see any of the sheets directly.
  *
- *    Page 2    0          20         40     52    64 (excluded)
- *      0..9    | FLAC     | WAV      | 44.1k   |  |
- *     10..19   | highlighted versions          |  |
- *     20..29   | 48k      | selected | CPU  | sel |
- *     30..39   | WMA      | selected | unused         |
- *     40..63   | unused                           |
+ *    Page 2    0          20         40         60 64 (excluded)
+ *      0..9    | FLAC     | WAV      | 44.1k    |  |
+ *     10..19   | highlighted versions           |  |
+ *     20..29   | 48k      | 48k sel  | AT1      |  |
+ *     30..39   | WMA      | WMA sel  | AT3      |  |
+ *     40..49   | AC3      | AC3 sel  | AT3 sel  |  |
+ *     50..59   | AT3+     | AT3+ sel | AT1 sel  |  |
+ *     60..69   | VORBIS [0,26) | sel [26,52) | free |
+ *     70..79   | OPUS     | OPUS sel | FF  | FF sel |
+ *     80..89   | HE-AAC1 [0,30) | sel [30,60) |free |
+ *     90..99   | HE-AAC2 [0,30) | sel [30,60) |free |
+ *    100..109  | MONO [0,20)   | sel [20,40) | free |
+ *    110..119  | AAC-LC [0,26) | sel [26,52) | free |
+ *    120..127  | free                               |
  *
  *      v           A, page 0                 B, page 1
  *             0        16        32     0                   32
@@ -253,7 +262,7 @@ static TexturePage icon_pages[] = {
  *    0..199   │ Cross through R  │      │ Play through Mute │
  *  200..219   │ Select           │      │ Folder            │
  *  220..239   │ Song    │Selected│      │ Folder selected   │
- *  240..249   │ MP3, first 20 px │      │ MP3 sel, 20 px    │
+ *  240..249   │ MP3, 20 px │CPU │      │ MP3 sel    │CPU sel│
  *  250..255   │ spare            │      │ spare             │
  *             └──────────────────┘      └───────────────────┘
  *  256..271   outside the two 32 × 256 textures, left black
@@ -263,7 +272,7 @@ static TexturePage icon_pages[] = {
  * Store the page address once per region so drawing needs no search. */
 static const struct {
 	TextureRegion region; /* Borrows one icon page until shutdown. */
-	const char *label;    /* Static fallback text, possibly empty. */
+	const char *label;    /* Fixed field address. Language changes its contents. */
 } icons[ICON_COUNT] = {
 /* For SONG_SELECTED, ## joins ICON_ to the name. The initializer then
  * points at sheet A and selects the rectangle (16, 220) to (32, 240). */
@@ -432,7 +441,7 @@ static void upload_page(const char *path, TexturePage *page, unsigned char *dest
  *   browse_a.rgb565            152 KiB until exit     0x088000
  *   now_playing_a.rgb565       256 KiB until exit     0x088000
  *   now_playing_b.rgb565        61 KiB until exit     0x0c8000
- *   formats.rgba4444            8 KiB during upload   0x0d8000
+ *   formats.rgba4444           16 KiB during upload   0x0d8000
  *   colors.rgba8888            40 bytes until exit    CPU reads directly
  * @endverbatim
  */
@@ -1017,6 +1026,8 @@ void framebuffer_icon(ThemeIcon icon, int x, int y) {
 	 * that sheet's pixel address empty while the others still work. */
 	const TextureRegion *cell = &icons[icon].region;
 	/* With no atlas, center the short key name in the same space.
+	 * The icon map holds an address in ui. After a language change
+	 * the same address supplies new letters, even without an atlas.
 	 * A decorative icon has an empty label and draws nothing. */
 	if (!cell->page->pixels) {
 		const char *label = icons[icon].label;
@@ -1096,4 +1107,51 @@ void framebuffer_text(int x, int y, const char *text, unsigned int color) {
 	/* GU_TRANSFORM_2D takes screen pixels directly, without a 3D matrix. */
 	sceGuColor(color);
 	sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2 * length, NULL, vertices);
+}
+
+/**
+ * @brief Move the underline by choosing smaller rectangles from the same PNG.
+ *
+ * The player image puts its active example on the right. Browse has
+ * it on the left. Paint the inactive half twice, then place just the
+ * requested width of the active half over it. Only the coordinates
+ * change. The GPU reads the same texture and no extra VRAM is needed.
+ *
+ * @verbatim
+ *   Player PNG   0 [ inactive    ) 240 [ active      ) 480
+ *   Browse PNG   0 [ active      ) 240 [ inactive    ) 480
+ *   LCD base     0 [ inactive    ) 240 [ inactive    ) 480
+ *   Playlist           140 [ active ) 240    (100 pixels)
+ * @endverbatim
+ *
+ * @param header One of the two full-width header regions.
+ * @param left First screen column of the selected tab.
+ * @param width Number of highlighted columns, at most one source half.
+ * @return 1 for a complete header, 0 to use the built-in colors instead.
+ */
+int framebuffer_tab_header(ThemeBackground header, int left, int width) {
+	/* Other regions can be narrower than the 480 pixels used below.
+	 * Reject them before looking up their page or changing the palette. */
+	if (header != BACKGROUND_BROWSE_TABS && header != BACKGROUND_NOW_PLAYING_HEADER) return 0;
+	/* Check width first so subtracting it cannot overflow. Reject a
+	 * crop outside either the source half or the visible display. */
+	if (width < 1 || width > 240 || left < 0 || left > 480 - width) return 0;
+	/* A missing page must never show the previous tab's image. */
+	if (!select_backgrounds(backgrounds[header].owner)) return 0;
+
+	/* Copy only the region description on the stack. Keep its vertical
+	 * offset and height so Browse still starts at texture row 40 and
+	 * the player keeps its four padding rows below the underline. */
+	TextureRegion strip = backgrounds[header].region;
+	strip.u = header == BACKGROUND_BROWSE_TABS ? 240 : 0;
+	strip.width = 240;
+	framebuffer_draw_region(0, 0, &strip);
+	framebuffer_draw_region(240, 0, &strip);
+	/* Switch to the opposite half. The draw calls have already copied
+	 * the previous coordinates into the GPU command list. */
+	strip.u = 240 - strip.u;
+	strip.width = width;
+	framebuffer_draw_region(left, 0, &strip);
+	/* The caller can draw labels and the rest of this page now. */
+	return 1;
 }

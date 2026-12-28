@@ -1,4 +1,4 @@
-# PSPlayer library index v1
+# YAPMP library index v1
 
 The desktop inspector implements this format. The PSP scanner and reader
 are planned. Use the same format for the Memory Stick and PSPLink builds.

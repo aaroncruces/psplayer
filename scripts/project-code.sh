@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepare a workspace-only Nix C/C++ extension for the current PSPlayer folder.
+# Prepare a workspace-only Nix C/C++ extension for the current YAPMP folder.
 # Run with --prepare in VS Code, --check for diagnostics, or no flag to open it.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."

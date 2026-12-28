@@ -19,5 +19,6 @@
     "**/.cache/vscode/**": true
   },
   "makefile.makefilePath": "${workspaceFolder}/makefile",
-  "search.useIgnoreFiles": false
+  "search.useIgnoreFiles": false,
+  "cmake.sourceDirectory": "/home/aaron/devel/aaron/psplayer/tmp/atrac.IxyIV3Y5/atracdenc"
 }

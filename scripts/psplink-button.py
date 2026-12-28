@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send one button tap to the PSPlayer USB test build or to RemoteJoy."""
+"""Send one button tap to the YAPMP USB test build or to RemoteJoy."""
 
 import argparse
 import os
@@ -16,7 +16,7 @@ BUTTONS = {
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("button", choices=BUTTONS)
-parser.add_argument("--usb", action="store_true", help="Use PSPlayer's test PRX on channel 5")
+parser.add_argument("--usb", action="store_true", help="Use YAPMP's test PRX on channel 5")
 args = parser.parse_args()
 
 mask = BUTTONS[args.button]
@@ -29,10 +29,10 @@ if args.usb:
         with socket.create_connection(("127.0.0.1", base_port + 5), timeout=2) as client:
             client.sendall(bytes([0xA0 | index]))
             if client.recv(1) != bytes([0xB0 | index]):
-                parser.exit(1, "Missing or unexpected PSPlayer button receipt.\n")
+                parser.exit(1, "Missing or unexpected YAPMP button receipt.\n")
     except OSError as error:
         parser.exit(1, f"USB tap unconfirmed ({error}). Start 'PSPLink: Run with USB input'.\n")
-    print(f"PSPlayer acknowledged {args.button} in a controller sample.")
+    print(f"YAPMP acknowledged {args.button} in a controller sample.")
     parser.exit()
 
 # PSPLinkUSB tools/remotejoy/remotejoy.h defines a little-endian JoyEvent

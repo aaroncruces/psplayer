@@ -21,8 +21,9 @@ typedef struct track_info {
     char title[96];              /**< TIT2, falling back to the filename. */
     char artist[96];             /**< Track artist, then TPE2, otherwise empty. */
     char album[96];              /**< TALB, falling back to the folder name. */
-    AudioFormat format;          /**< Chooses the format badge and FLAC or ATRAC1 CPU warning. */
-    unsigned int rate;           /**< Pairs per second from the header, zero if unreadable. */
+    AudioFormat format;          /**< Chooses the format badge and software decoder warning. */
+    unsigned int rate;           /**< Source Hz for the badge, zero if unspecified. */
+    unsigned int mono;           /**< One requests MONO even after leaving the song's folder. */
     unsigned int duration;       /**< Seconds from ID3 TLEN or a sample count, zero if unknown. */
     const TextureRegion *cover;  /**< Borrowed folder picture. NULL while waiting or if no image loaded. */
 } TrackInfo;
@@ -45,12 +46,13 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path);
  * @brief Read the song's details and try to find a picture beside it.
  *
  * Read ID3v2.3 and v2.4 on MP3, OMA and standalone AAC, WAV LIST/INFO,
- * M4A credits, WMA ASF or FLAC Vorbis comments. The current
+ * M4A credits, WMA ASF or the comment lists in Ogg and FLAC. The current
  * font shows a question mark for letters outside printable ASCII.
  * Run on the file thread. Keep the folder, path and cancellation flag alive
  * until the call returns. Check the return value to see whether the song
  * opened and info->cover to see whether a picture loaded. Discard cancelled
- * answers even if the file opened.
+ * answers even if the file opened. A missing cached picture can arrive
+ * separately from startup while the song is already playing.
  *
  * @param[out] info Record the file thread fills before telling main it is
  *        ready.

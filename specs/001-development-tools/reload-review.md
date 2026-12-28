@@ -48,8 +48,9 @@ def exchange(pipe, log, command, deadline):
 
 ## 3. [`restart`](../../scripts/psplink-reload.py#L36)
 
-Both test and regular PRXs identify themselves as `psplayer`. An explicit
-missing-module reply is expected after Start. If the player is present,
+Both test and regular PRXs identify themselves as `psplayer`. This is the
+module name PSPLink looks up even though the VS Code command says YAPMP.
+An explicit missing-module reply is expected after SELECT. If the player is present,
 PSPLink resets the PSP-side session. The USB bridge and host shell stay
 open. After the launch we check the requested filename and a module UID.
 A repeated UID is possible after reset. The new log data identifies the
@@ -66,7 +67,7 @@ def restart(pipe, log, app, timeout):
         if "Resetting psplink" not in reply:
             raise RuntimeError("PSPLink reset was not confirmed")
     elif "ERROR: Invalid module @psplayer" not in status:
-        raise RuntimeError("Could not determine whether PSPlayer is running")
+        raise RuntimeError("Could not determine whether YAPMP is running")
 
     reply = exchange(pipe, log, f"./{app}.prx", deadline)
     if not re.search(rf"Load/Start host0:/{re.escape(app)}\.prx UID: 0x[0-9A-Fa-f]+\b", reply):

@@ -15,13 +15,13 @@ shuts down and does not write to flash or install a system plugin.
 
 | File | Job | Lifetime |
 | --- | --- | --- |
-| `codecs/wml.prx` | Import the custom firmware loader as an ordinary user module | First valid WMA to shutdown |
+| `codecs/wml.prx` | Import the custom firmware loader as an ordinary user module | Briefly at meter startup, then again from the first valid WMA to shutdown |
 | `flash0:/kd/libasfparser.prx` | Read Sony's ASF file layout from the console's built-in library | Same session |
 | `codecs/wmb.prx` | Request mode 3 once in kernel mode and expose the result | Same session |
 | `codecs/wma.prx` | Decode the selected track, including its two sound rows | One song |
 
 The [ARK loader](https://github.com/PSP-Archive/ARK-4/blob/main/core/systemctrl/src/kubridge.c)
-is an optional dependency. Only the small adapter below imports it. On
+is an optional dependency. Only the small adapter below imports it. The [volume meter](volume-startup.md) borrows a separate copy at startup. On
 a system without that facility a WMA can fail while MP3 remains usable.
 The existing PSPLink volume launcher supplies the reader and helper
 itself. A host0: run borrows them without taking ownership.
@@ -44,10 +44,10 @@ sequenceDiagram
 ```
 
 Follow [prepare_wma](playback-review.md#prepare_wma) to see where a
-missing service stops the request. [start_service](playback-review.md#start_service)
+missing service stops the request. [psp_service_start](volume-startup.md#psp_service_start)
 keeps each module ID separate from its running state. On the second
 song the same IDs remain valid. [pcm_shutdown](playback-review.md#pcm_shutdown)
-calls [release_service](playback-review.md#release_service) in reverse
+calls [psp_service_release](volume-startup.md#psp_service_release) in reverse
 order. If the worker hasn't stopped, main leaves cleanup to a later
 attempt or application exit. No song filename becomes a module path.
 
@@ -77,7 +77,7 @@ too abrupt for a release. It remains a development shortcut until the
 
 ## Functions in wml.c
 
-### [`module_start`](../src/codecs/wml.c#L36)
+### [`module_start`](../src/codecs/wml.c#L37)
 
 Read the two stars from the inside out. The first follows the copied address to the player’s empty slot. The second lets the module put its loader address there. Only that slot survives the return.
 
@@ -94,14 +94,14 @@ int module_start(SceSize args, void *argp) {
     /* A bad startup message must not direct a write through a null pointer. */
     if (args != sizeof(*message) || !message || !*message) return 1;
     **message = kuKernelLoadModule;
-    /* The worker can now call the import from its own thread. */
+    /* The owner can now call the import from its own thread. */
     return 0;
 }
 ```
 
 </details>
 
-### [`module_stop`](../src/codecs/wml.c#L59)
+### [`module_stop`](../src/codecs/wml.c#L60)
 
 The adapter owns no music or speaker rows. Once the player stops it, the player must discard the borrowed loader address.
 
@@ -112,7 +112,7 @@ The adapter owns no music or speaker rows. Once the player stops it, the player 
 int module_stop(SceSize args, void *argp) {
     (void)args;
     (void)argp;
-    /* The audio worker has finished using the loader. */
+    /* The owner has finished using the loader. */
     return 0;
 }
 ```

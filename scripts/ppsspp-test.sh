@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run the MP3 player in a private Linux network namespace. PPSSPP's
 # debugger listens on every interface, so expose only a private loopback.
-# Usage: bash scripts/ppsspp-test.sh [--atrac|--adts|--aac|--wma|--formats|--missing-flac|--folders|--psp-music|--tabs|--resume|--exit] [path/to/EBOOT.PBP]
+# Usage: bash scripts/ppsspp-test.sh [--ffmpeg|--artwork|--mono|--wav|--flac|--opus|--vorbis|--ogg|--matroska|--webm|--atrac|--he-aac|--mp4|--mp4-mono|--adts-mono|--aac-mono|--adts|--aac|--wma|--formats|--missing-flac|--folders|--psp-music|--tabs|--settings|--resume|--exit] [path/to/EBOOT.PBP]
+# For one short, trusted fallback clip use --ffmpeg-file path/to/clip [EBOOT.PBP].
 # The default uses the one-song demo. The optional folder test creates
 # several files to exercise queue behavior. See specs/003-playback-tests.md.
 set -euo pipefail
@@ -10,30 +11,219 @@ mode=demo
 music_path=MUSIC
 # Exit uses the same album but requests shutdown during active output.
 case ${1:-} in
+    --ffmpeg|--ac3) mode=ffmpeg; shift ;;
+    --ffmpeg-file)
+        # Copy just this song so a failed ending cannot hide behind the next track.
+        mode=ffmpeg-file
+        clip=$(realpath -- "${2:?Supply a short local audio clip}")
+        test -f "$clip" || { echo "Expected a regular file." >&2; exit 1; }
+        shift 2 ;;
+    --artwork) mode=artwork; shift ;;
+    --mono|--flac|--wav) mode=${1#--}; shift ;;
+    --opus) mode=opus; shift ;;
+    --vorbis) mode=vorbis; shift ;;
+    --ogg) mode=ogg; shift ;;
+    --matroska) mode=matroska; shift ;;
+    --webm) mode=webm; shift ;;
     --atrac) mode=atrac; shift ;;
-    --adts) mode=adts; shift ;;
-    --aac) mode=aac; shift ;;
+    --he-aac|--aac|--adts|--mp4|--aac-mono|--adts-mono|--mp4-mono) mode=${1#--}; shift ;;
     --wma) mode=wma; shift ;;
     --formats) mode=formats; shift ;;
     --missing-flac) mode=missing-flac; shift ;;
     --resume) mode=resume; shift ;;
-    --tabs) mode=tabs; shift ;;
+    --tabs|--settings) mode=${1#--}; shift ;;
     --folders) mode=folders; shift ;;
     # Run the same playback and Back checks with only PSP/MUSIC present.
     --psp-music) mode=folders; music_path=PSP/MUSIC; shift ;;
     --exit) mode=exit; shift ;;
 esac
 eboot=$(realpath "${1:-release/EBOOT.PBP}")
+languages="$(dirname "$eboot")/languages"
 theme="$(dirname "$eboot")/themes/classic"
+services="$(dirname "$eboot")/codecs"
 artwork="$(dirname "$eboot")/codecs/artwork.prx"
-test -f "$eboot" || { echo "Build PSPlayer before testing." >&2; exit 1; }
+test -f "$eboot" || { echo "Build YAPMP before testing." >&2; exit 1; }
 for tool in ffmpeg unshare ip ppsspp-headless node magick timeout; do
     command -v "$tool" >/dev/null || { echo "Missing test dependency: $tool" >&2; exit 1; }
 done
 mkdir -p tmp/ppsspp-tests
 out=$(mktemp -d "$PWD/tmp/ppsspp-tests/run.XXXXXXXX")
 mkdir -p "$out/.ppsspp/$music_path"
-if [[ "$mode" == atrac ]]; then
+if [[ "$mode" == ffmpeg-file ]]; then
+    # The desktop decoder gives us a reference length even when a container
+    # reports no duration. Two signed 16-bit channels use four bytes per pair.
+    mkdir -p "$out/codecs"
+    cp "$services/ffmpeg.prx" "$out/codecs/"
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    cp "$clip" "$out/.ppsspp/$music_path/"
+    ffprobe -v error -select_streams a:0 -show_entries stream=sample_rate \
+        -of csv=p=0 "$clip" >"$out/rate.txt"
+    ffmpeg -nostdin -v error -xerror -i "$clip" -map 0:a:0 -ac 2 -f s16le - \
+        | wc -c >"$out/bytes.txt"
+elif [[ "$mode" == ffmpeg ]]; then
+    # Exercise the packaged module with three different packet sizes.
+    # Switching to the native MP3 must give its memory back.
+    mkdir -p "$out/codecs"
+    cp "$services/ffmpeg.prx" "$out/codecs/"
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    music="$out/.ppsspp/$music_path"
+    # Two different pitches expose swapped or missing channels.
+    ffmpeg -v error -nostdin -f lavfi -i 'aevalsrc=0.1*sin(2*PI*440*t)|0.1*sin(2*PI*880*t):s=48000:d=300' \
+        -c:a ac3 -b:a 192k "$music/01 Stereo.ac3"
+    ffmpeg -v error -nostdin -f lavfi -i 'aevalsrc=0.1*sin(2*PI*660*t)|0.1*sin(2*PI*330*t):s=44100:d=90' \
+        -sample_fmt s16p -c:a alac "$music/02 Lossless.m4a"
+    ffmpeg -v error -nostdin -f lavfi -i 'aevalsrc=0.1*sin(2*PI*220*t)|0.1*sin(2*PI*550*t):s=48000:d=90' \
+        -c:a mp2 -b:a 256k "$music/03 Layer II.mp2"
+    head -c 767 "$music/01 Stereo.ac3" >"$music/04 Partial.ac3"
+    # 125 complete MPEG Layer II frames at 768 bytes each last 3 seconds.
+    # This clip must end naturally so the next song opens without a skip.
+    head -c 96000 "$music/03 Layer II.mp2" >"$music/05 Short.mp2"
+    cp tests/fixtures/demo/track.mp3 "$music/06 Piano.mp3"
+elif [[ "$mode" == artwork ]]; then
+    # Multiple nested albums give the test time to start audio during
+    # conversion. One extra folder has a picture but no song.
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    music="$out/.ppsspp/$music_path"
+    mkdir -p "$music/Artist/Photos"
+    magick -size 1200x1200 xc:red -interlace Plane "$music/Artist/Photos/cover.jpg"
+    for number in {01..24}; do
+        mkdir "$music/Artist/$number"
+        cp "$music/Artist/Photos/cover.jpg" "$music/Artist/$number/"
+        cp tests/fixtures/demo/track.mp3 "$music/Artist/$number/Piano.mp3"
+    done
+elif [[ "$mode" == flac || "$mode" == wav ]]; then
+    # Only the emulator gets these constant sample values. The debugger
+    # checks the exact left and right words without depending on timing.
+    mkdir -p "$out/codecs"
+    if [[ "$mode" == flac ]]; then cp "$services/flac.prx" "$out/codecs/"; fi
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    music="$out/.ppsspp/$music_path"
+    # A 1/65536 offset puts 128 in the low byte of each 24-bit sample.
+    # Keeping the low 16 bits by mistake would make both channels +128.
+    for row in '1 Stereo24' '2 Mono24' '3 Mono16' '4 Surround' '5 Oversize' '6 Rate96' '7 Stereo16'; do
+        source='0.25|-0.5'
+        hz=44100
+        size=4608
+        precision=s16
+        case "$row" in
+            '1 Stereo24') source='0.25+1/65536|-0.5+1/65536'; precision=s32 ;;
+            '2 Mono24') source='-0.5+1/65536'; precision=s32; hz=48000 ;;
+            '3 Mono16') source='0.25' ;;
+            '4 Surround') source='0.25|-0.5|0.25|-0.5|0.25|-0.5' ;;
+            '5 Oversize') size=8192 ;;
+            '6 Rate96') hz=96000 ;;
+            '7 Stereo16') hz=48000 ;;
+        esac
+        # Match the playable layouts across both readers. WAV row five
+        # uses floating point to exercise rejection of a non-PCM subtype.
+        options=(-sample_fmt "$precision" -frame_size "$size")
+        if [[ "$mode" == wav ]]; then
+            options=(-c:a pcm_s16le)
+            if [[ "$precision" == s32 ]]; then options=(-c:a pcm_s24le); fi
+            if [[ "$row" == '5 Oversize' ]]; then row='5 Float'; options=(-c:a pcm_f32le); fi
+        fi
+        ffmpeg -v error -nostdin -f lavfi -i "aevalsrc=$source:s=$hz:d=120" \
+            "${options[@]}" "$music/$row.$mode"
+    done
+elif [[ "$mode" == mono ]]; then
+    # Use the same tone for all rows. A stereo file with identical ears
+    # still has two channels, so only the source header should decide.
+    mkdir -p "$out/codecs"
+    cp "$services/opus.prx" "$out/codecs/"
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    music="$out/.ppsspp/$music_path"
+    for channels in 1 2; do
+        ffmpeg -v error -nostdin -f lavfi -i 'sine=duration=180:sample_rate=44100' \
+            -ac "$channels" -c:a libmp3lame -b:a 128k "$music/$channels Signal.mp3"
+    done
+    # An unusually long name tests clearance before the chip and MONO.
+    ffmpeg -v error -nostdin -f lavfi -i 'sine=duration=180:sample_rate=48000' \
+        -ac 1 -c:a libopus -metadata title="One channel" \
+        "$music/3 This long title should leave room for both warnings.opus"
+    ffmpeg -v error -nostdin -i "$music/3 This long title should leave room for both warnings.opus" \
+        -c:a copy "$music/4 Same signal.mka"
+elif [[ "$mode" == opus ]]; then
+    # The same 440 Hz tone must survive a change of container, a
+    # switch to Vorbis under the same suffix, and a return to Opus.
+    mkdir -p "$out/codecs"
+    cp "$services"/{ogg,opus}.prx "$out/codecs/"
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    music="$out/.ppsspp/$music_path"
+    cp tests/fixtures/demo/cover.jpg "$music/"
+    ffmpeg -v error -nostdin -f lavfi -i 'sine=duration=180:sample_rate=48000' \
+        -ac 2 -c:a libopus -metadata title="Opus tone" -metadata artist=YAPMP \
+        -metadata album="Opus test" -f opus "$music/1 First.OPUS"
+    # Feed opusenc a real 44.1 kHz input so OpusHead retains the source
+    # rate. The second and fourth songs should say 44.1k but play at 48k.
+    command -v opusenc >/dev/null || { echo "The Opus test needs opusenc from opus-tools." >&2; exit 1; }
+    ffmpeg -v error -nostdin -f lavfi -i 'sine=duration=180:sample_rate=44100' \
+        -ac 2 "$out/source.wav"
+    opusenc --quiet --title "Opus tone" --artist YAPMP --album "Opus test" \
+        "$out/source.wav" "$music/2 Opus.ogg"
+    ffmpeg -v error -nostdin -f lavfi -i 'sine=duration=180:sample_rate=44100' \
+        -ac 2 -c:a libvorbis "$music/3 Vorbis.ogg"
+    ffmpeg -v error -nostdin -i "$music/2 Opus.ogg" -c:a copy "$music/4 Audio.mka"
+    for file in '5 Movie.mkv' '6 Video.webm'; do
+        ffmpeg -v error -nostdin -f lavfi -i 'color=s=64x48:r=2:d=180' \
+            -i "$music/1 First.OPUS" -map 0:v -map 1:a -c:v libvpx -deadline realtime \
+            -c:a copy "$music/$file"
+    done
+    # A truncated header cannot identify a stream or submit any samples.
+    head -c 34 "$music/1 First.OPUS" > "$music/7 Broken.opus"
+    cp tests/fixtures/demo/track.mp3 "$music/8 Recovery.mp3"
+elif [[ "$mode" == vorbis || "$mode" == ogg || "$mode" == matroska || "$mode" == webm ]]; then
+    # Exercise the installable player with its actual software modules.
+    mkdir -p "$out/codecs"
+    cp "$services"/{ogg,flac}.prx "$out/codecs/"
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    music="$out/.ppsspp/$music_path"
+    cp tests/fixtures/demo/cover.jpg "$music/"
+    for hz in 44100 48000; do
+        ffmpeg -v error -nostdin -f lavfi -i "sine=frequency=440:duration=180:sample_rate=$hz" \
+            -ac 2 -c:a libvorbis -q:a 5 -metadata title="Tone $hz" \
+            -metadata artist="YAPMP" -metadata album="Vorbis test" "$music/1 Test $hz.OGG"
+    done
+    # Ogg FLAC is a different, unsupported mapping despite the same suffix.
+    ffmpeg -v error -nostdin -f lavfi -i 'sine=duration=1' -ac 2 -c:a flac -f ogg "$music/2 Other.ogg"
+    if [[ "$mode" == ogg ]]; then
+        # Keep the same titles, rates and expected pixels. A real Theora
+        # video track forces the reader to find Vorbis on a later page.
+        mv "$music/1 Test 44100.OGG" "$music/1 Test 44100.OGA"
+        mv "$music/1 Test 48000.OGG" "$out/tone.ogg"
+        ffmpeg -v error -nostdin -f lavfi -i 'color=s=64x48:r=2:d=180' \
+            -i "$out/tone.ogg" -map 0:v -map 1:a -c:v libtheora -c:a copy \
+            "$music/1 Test 48000.ogv"
+        mv "$music/2 Other.ogg" "$music/2 Other.ogx"
+        mode=vorbis
+    elif [[ "$mode" == matroska || "$mode" == webm ]]; then
+        # Matroska exercises both audio-only and video-first files.
+        # WebM keeps the first plain Ogg to check switching readers.
+        video=webm
+        if [[ "$mode" == matroska ]]; then
+            mv "$music/1 Test 44100.OGG" "$out/first.ogg"
+            ffmpeg -v error -nostdin -i "$out/first.ogg" -c:a copy "$music/1 Test 44100.MKA"
+            video=mkv
+        fi
+        mv "$music/1 Test 48000.OGG" "$out/tone.ogg"
+        ffmpeg -v error -nostdin -f lavfi -i 'color=s=64x48:r=2:d=180' \
+            -i "$out/tone.ogg" -map 0:v -map 1:a -c:v libvpx -deadline realtime \
+            -c:a copy "$music/1 Test 48000.$video"
+        mv "$music/2 Other.ogg" "$out/other.ogg"
+        # A valid WebM with no audio track must also stay silent.
+        ffmpeg -v error -nostdin -f lavfi -i 'color=s=64x48:r=2:d=1' \
+            -c:v libvpx -deadline realtime "$music/2 Other.webm"
+        mode=vorbis
+    fi
+    cp tests/fixtures/demo/track.mp3 "$music/3 Recovery.mp3"
+    ffmpeg -v error -nostdin -f lavfi -i 'sine=duration=180' -ac 2 -c:a flac "$music/4 Switch.flac"
+elif [[ "$mode" == atrac ]]; then
     # Supply a local atracdenc binary. The player itself has no encoder.
     mkdir -p "$out/codecs"
     cp "$(dirname "$eboot")/codecs/at1.prx" "$(dirname "$eboot")/codecs/at3.prx" "$out/codecs/"
@@ -77,7 +267,37 @@ for channels in (2, 1):
 (music / '7 Broken.aa3').write_bytes(oma[:-1])
 PY
     cp tests/fixtures/demo/track.mp3 "$music/8 Recovery.mp3"
-elif [[ "$mode" == aac || "$mode" == adts ]]; then
+elif [[ $mode == he-aac ]]; then
+    # These tones identify the two ears. The emulator can reconstruct
+    # stereo from v2. The PSP-3000 sends its mono core to both ears.
+    mkdir -p "$out/codecs"
+    cp "$services/aac.prx" "$out/codecs/"
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    music="$out/.ppsspp/$music_path"
+    cp tests/fixtures/demo/cover.jpg "$music/"
+    # Test both ways of declaring the profile. A fifth file omits
+    # the extension, so the player should reject its half-rate core.
+    for row in 1 2 3 4 5; do
+        hz=44100; sign=2; suffix=m4a; profile=aac_he; bitrate=64k
+        if ((row > 2)); then hz=48000; sign=1; suffix=mp4; fi
+        if ((row % 2 == 0)); then profile=aac_he_v2; bitrate=40k; fi
+        if ((row == 5)); then sign=0; fi
+        ffmpeg -v error -nostdin -f lavfi \
+            -i "aevalsrc=0.16*sin(440*2*PI*t)|0.16*sin(880*2*PI*t):s=$hz:d=120" \
+            -c:a libfdk_aac -profile:a "$profile" -signaling "$sign" -b:a "$bitrate" \
+            -metadata title="Test $row" -metadata artist="YAPMP" -metadata album="HE test" \
+            "$music/$row Test.$suffix"
+    done
+    cp tests/fixtures/demo/track.mp3 "$music/6 Recovery.mp3"
+elif [[ ${mode%-mono} == aac || ${mode%-mono} == adts || ${mode%-mono} == mp4 ]]; then
+    # Let FFmpeg choose its MP4 writer from the extension. Only a
+    # generated sound track goes into either type of file.
+    suffix=M4A
+    if [[ ${mode%-mono} == mp4 ]]; then suffix=MP4; fi
+    # Keep title and rate fixed so only mono rows gain the extra badge.
+    channels=2
+    if [[ $mode == *-mono ]]; then channels=1; fi
     # The installed decoder is a sibling of the player. Test title and
     # cover loading alongside it, with metadata before and after the music.
     mkdir -p "$out/codecs"
@@ -90,21 +310,22 @@ elif [[ "$mode" == aac || "$mode" == adts ]]; then
         flags=0
         if [[ $hz == 44100 ]]; then flags=+faststart; fi
         ffmpeg -v error -nostdin -f lavfi -i "sine=frequency=440:duration=180:sample_rate=$hz" \
-            -ac 2 -c:a aac -profile:a aac_low -b:a 192k -movflags "$flags" \
+            -ac "$channels" -c:a aac -profile:a aac_low -b:a "$((96 * channels))k" -movflags "$flags" \
             -metadata title="Tone $hz" -metadata artist="PSPlayer" -metadata album="AAC test" \
-            "$music/1 Test $hz.M4A"
+            "$music/1 Test $hz.$suffix"
         # Remux the same packets. One .aac has ID3 and one begins directly
         # with the seven-byte ADTS header. Keep only the selected layout.
-        if [[ $mode == adts ]]; then
+        if [[ ${mode%-mono} == adts ]]; then
             tags=0
             if [[ $hz == 44100 ]]; then tags=1; fi
-            ffmpeg -v error -nostdin -i "$music/1 Test $hz.M4A" -c:a copy \
+            ffmpeg -v error -nostdin -i "$music/1 Test $hz.$suffix" -c:a copy \
                 -write_id3v2 "$tags" -metadata TLEN=180000 "$music/1 Test $hz.AAC"
-            mv "$music/1 Test $hz.M4A" "$out/"
+            mv "$music/1 Test $hz.$suffix" "$out/"
         fi
     done
-    # The same extension can contain lossless audio. Never send it to AAC.
-    ffmpeg -v error -nostdin -f lavfi -i 'sine=frequency=440:duration=1' -ac 2 -c:a alac "$music/2 Lossless.m4a"
+    # Leave out ffmpeg.prx to check a missing fallback. ALAC still has
+    # its own badge and must never be sent to the AAC hardware.
+    ffmpeg -v error -nostdin -f lavfi -i 'sine=frequency=440:duration=1' -ac 2 -c:a alac "$music/2 Lossless.${suffix,,}"
     cp tests/fixtures/demo/track.mp3 "$music/3 Recovery.mp3"
 elif [[ "$mode" == wma ]]; then
     # The emulator lacks the firmware ASF reader. Leave out the module
@@ -131,7 +352,7 @@ elif [[ "$mode" == formats || "$mode" == missing-flac ]]; then
         cp "$(dirname "$eboot")/codecs/flac.prx" "$out/codecs/"
     fi
     eboot="$out/EBOOT.PBP"
-    # The first FLAC needs artwork while its audio module is resident.
+    # Startup can prepare the first FLAC cover before the audio module loads.
     # The five later rows share the very same folder and finished page.
     cp tests/fixtures/demo/cover.jpg "$out/.ppsspp/$music_path/"
     index=0
@@ -152,7 +373,7 @@ elif [[ "$mode" == formats || "$mode" == missing-flac ]]; then
             fi
         done
     done
-elif [[ "$mode" != folders && "$mode" != tabs && "$mode" != resume ]]; then
+elif [[ "$mode" != folders && "$mode" != tabs && "$mode" != settings && "$mode" != resume ]]; then
     if [[ ! -f "$(dirname "$eboot")/demo/track.mp3" ]]; then
         cp "$eboot" "$out/EBOOT.PBP"
         cp -R tests/fixtures/demo "$out/demo"
@@ -175,7 +396,8 @@ else
     # An earlier filename also moves the saved song from row two to three.
     if [[ "$mode" == resume ]]; then
         mkdir -p "$out/store"
-        printf 'PS1P\054\001\000\000ms0:/MUSIC/Album/Test tone.mp3\000' > "$out/store/session.bin"
+        # Older versions saved B when the listener quit from Browse.
+        printf 'PS1B\054\001\000\000ms0:/MUSIC/Album/Test tone.mp3\000' > "$out/store/session.bin"
         cp "$music/Album/First song.mp3" "$music/Album/Added.mp3"
         ffmpeg -nostdin -y -v error -f lavfi -i 'sine=frequency=220:duration=290:sample_rate=44100' \
             -f lavfi -i 'sine=frequency=440:duration=310:sample_rate=44100' \
@@ -191,6 +413,15 @@ if [[ "$eboot" == "$out/EBOOT.PBP" && -f "$artwork" ]]; then
     mkdir -p "$out/codecs"
     cp "$artwork" "$out/codecs/"
 fi
+# Exercise the complete package on the ordinary tab test. Keep the
+# resume test without the reader to check graceful fallback as well.
+if [[ "$mode" == tabs || "$mode" == settings ]]; then
+    mkdir -p "$out/codecs"
+    cp "$services"/{wml,volume-reader,volume}.prx "$out/codecs/"
+    # The resume check also covers built-in labels without these files.
+    mkdir -p "$out/languages"
+    cp "$languages"/{en,es}.ini "$out/languages/"
+fi
 # Copy the same per-tab files as the PSP, including incomplete test themes.
 # The debugger also uses these copies to verify their VRAM locations.
 for atlas in "$theme/buttons.rgba4444" "$theme/symbols.rgba4444" "$theme/formats.rgba4444" "$theme/"*.rgb565 "$theme/colors.rgba8888"; do
@@ -200,12 +431,26 @@ for atlas in "$theme/buttons.rgba4444" "$theme/symbols.rgba4444" "$theme/formats
     fi
 done
 echo "Test screenshots and log in $out"
-exec unshare --user --map-root-user --net bash -eu -s -- "$out" "$eboot" "$mode" <<'TEST'
+# Relaunch the same private installation to read the file actually saved
+# by SELECT. A silent second launch also checks that a saved INI can
+# be opened and closed without rewriting the bookmark.
+runs=("$mode")
+if [[ "$mode" == settings ]]; then runs=(settings settings-off settings-15 settings-language settings-spanish); fi
+if [[ "$mode" == resume ]]; then runs=(resume-import resume-silent resume); fi
+for run in "${runs[@]}"; do
+unshare --user --map-root-user --net bash -eu -s -- "$out" "$eboot" "$run" <<'TEST'
 ip link set lo up
 export HOME="$1" XDG_CONFIG_HOME="$1/config" XDG_CACHE_HOME="$1/cache"
 # Retain command transitions and sleeping waits. Logging both successful
 # permission checks per block would more than double the folder test log.
-ppsspp-headless --graphics=software --debugger=28701 --log --timeout=1800 \
+# Turbo advances the emulated clock rapidly during four idle pauses.
+# Keep the wall-clock limit below independent of this virtual budget.
+virtual_limit=1800
+# Settings can idle for many virtual minutes while the debugger reads
+# each screen. Give the five launches the same extra headroom as HE-AAC.
+# The real time limit on the test client remains unchanged.
+if [[ "$3" == he-aac || "$3" == settings* ]]; then virtual_limit=7200; fi
+ppsspp-headless --graphics=software --debugger=28701 --log --timeout="$virtual_limit" \
     "$2" > >(grep --line-buffered -E '^E |sceKernel(LoadModule|StartModule|StopModule|UnloadModule|CreateEventFlag|CreateThread|DeleteThread|DeleteEventFlag|ClearEventFlag|SetEventFlag|WaitThreadEnd|ExitGame)|sceKernelWaitEventFlag.*: wait|sceKernelDelayThread\(00004e20|sceAudiocodec|sceAudioSRC|sceMp3(Init|Decode|ReleaseMp3Handle|TermResource)|Setting latched framebuffer|=sceGeListEnQueue' >"$1/ppsspp.log") 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
@@ -214,5 +459,10 @@ for attempt in {1..100}; do
     if (echo >/dev/tcp/127.0.0.1/28701) 2>/dev/null; then break; fi
     sleep 0.05
 done
-timeout 45 node tests/ppsspp-navigation.mjs "$1" "$3"
+# Folder checks also change the directory order and revisit the album.
+# Allow time for those extra captures on a busy host.
+limit=45
+if [[ "$3" == folders || "$3" == opus || "$3" == vorbis ]]; then limit=90; fi
+timeout "$limit" node tests/ppsspp-navigation.mjs "$1" "$3"
 TEST
+done

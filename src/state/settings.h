@@ -1,13 +1,25 @@
 /**
  * @file settings.h
- * @brief Get the theme name the player decided to use.
+ * @brief Load preferences at launch and save a changed display delay on exit.
  *
- * At startup call initSettingsState(), then ask getActiveThemeName() for the
+ * Call initSettingsState() once on main. It restores the seconds used by
+ * Browse and Playlist. Choosing Off sets app_state.return_seconds to zero.
+ * Call settings_save_display() on normal exit, even if the listener never
+ * opened Settings. An unchanged choice costs no write to the card.
+ *
+ * The older theme preference stays separate. Ask getActiveThemeName() for the
  * current name. If the settings file was missing or contained a name we
  * cannot use, the getter still supplies a built-in choice. The returned name
  * lives in settings.c and should be left unchanged.
  */
 #pragma once
+
+/** No valid display file means a five-second wait. Zero is a real choice. */
+#define DEFAULT_RETURN_SECONDS 5u
+/** Six rows include Off. The screen and file reader use the same order. */
+#define SETTINGS_DELAY_COUNT 6
+/** Seconds in ascending order. This read-only list lasts the whole session. */
+extern const unsigned int settings_delays[SETTINGS_DELAY_COUNT];
 
 /** Theme directory name used before reading settings and after a reset. */
 #define DEFAULT_ACTIVE_THEME "default"
@@ -15,9 +27,10 @@
 #define SETTINGS_ACTIVE_THEME_MAX 32
 
 /**
- * @brief Choose the first usable theme setting or keep the built-in name.
+ * @brief Restore the idle delay and choose a safe theme name.
  *
- * Call once before loading pictures. If no file opens, the player tries
+ * Read store/display.ini before the first controller sample. Missing or
+ * invalid seconds keep the default. If no theme file opens, the player tries
  * to create store/settings.ini beside the application. A readable file
  * with a bad name stays untouched. In both cases getActiveThemeName()
  * still gives the loader a usable name, even if writing failed.
@@ -35,3 +48,15 @@ void initSettingsState(void);
  * @return Static string whose contents can change on settings initialization.
  */
 const char *getActiveThemeName(void);
+
+/**
+ * @brief Save the chosen delay beside the application on normal exit.
+ *
+ * Going from 5 to 10 and back to 5 needs no write. When the value
+ * changes, only store/display.ini is affected. Call on main before
+ * the system closes the app. On an unreadable file next time, startup
+ * uses five seconds. Other preferences and the bookmark stay separate.
+ *
+ * @return 1 for unchanged or saved, 0 if the card refused the update.
+ */
+int settings_save_display(void);

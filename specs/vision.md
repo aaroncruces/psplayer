@@ -1,6 +1,10 @@
-# PSPlayer vision
+# Yet Another PSP Media Player (YAPMP)
 
-PSPlayer is a music player for the Sony PSP. It should look polished, respond
+Use the full name in the PSP Game menu and **YAPMP** in compact spaces.
+The [cover panel](003-now-playing.md#draw_cover) is one example. The name
+leaves room for video while the first release focuses on music.
+
+YAPMP is a music player for the Sony PSP. It should look polished, respond
 quickly to the PSP controls, and use little battery power during playback.
 Video playback is a longer-term goal.
 

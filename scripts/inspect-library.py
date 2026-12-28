@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate a PSPlayer v1 library index and print its contents as JSON."""
+"""Validate a YAPMP v1 library index and print its contents as JSON."""
 
 import argparse
 import json

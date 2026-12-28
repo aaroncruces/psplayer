@@ -198,7 +198,7 @@ def prepare():
     # Page numbers in icons.def refer to independent files in VRAM.
     # A new Play icon should leave the physical button file untouched.
     names = ("buttons.rgba4444", "symbols.rgba4444", "formats.rgba4444")
-    shapes = ((32, 256), (32, 256), (64, 64))
+    shapes = ((32, 256), (32, 256), (64, 128))
     keys = [key.copy() for name in names]
     # Each list holds rectangles for one sheet. Reject collisions
     # before looking in the cache, even for entirely transparent images.
@@ -301,6 +301,10 @@ def build(directories):
             raise ValueError("Build directories must be inside the checkout")
         if assets is not None:
             install(assets, root / "themes")
+        # Ship the same editable phrases on PSPLink and Memory Stick.
+        # The installer preserves any dictionary the listener customized.
+        install({Path(lang + ".ini"): Path("src/languages") / (lang + ".ini")
+                 for lang in ("en", "es")}, root / "languages")
         for template in Path("src/store").glob("*.ini"):
             target = root / "store" / template.name
             if not target.exists():

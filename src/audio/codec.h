@@ -7,12 +7,12 @@
  * (a PSP program module) from the application folder and asks it for one
  * function. It can call that function until the module is stopped.
  *
- * FLAC fills the player's next bank on request. WMA instead lends the
+ * Opus, Vorbis and FLAC fill the player's next bank on request. WMA instead lends the
  * address of a block already decoded by the Media Engine. Its startup
  * message opens one song and the stop operation closes it.
  * For ATRAC and AAC the worker owns the file and fills a module-owned
- * packet. No module keeps a pointer to
- * the player's output block after returning or calls the screen code.
+ * packet. Both lend their output rows to the player until the speaker
+ * drains. Only the loaded AAC module needs room for double-length HE audio.
  */
 #pragma once
 
@@ -79,37 +79,43 @@ typedef struct wma_link {
     uint64_t frames;        /**< Approximate total stereo pairs from the ASF duration. */
 } WmaLink;
 
+/* An HE packet produces twice as many stereo pairs as LC. A new
+ * AAC-only version prevents an old module from publishing shorter rows. */
+enum { AAC_LINK_VERSION = 2, AAC_HE_PAIRS = 2 * CODEC_PAIRS };
+
 /**
  * @brief Decode one AAC packet already placed in the borrowed input row.
  *
  * The audio worker fills the row before every call. During initial
  * warm-up a successful call can consume input without producing sound.
  *
- * @param output One aligned bank with space for 1,024 stereo pairs.
+ * @param output One free module bank with room for 2,048 stereo pairs.
  * @param bytes Valid bytes in the module's input row.
  * @return Stereo pairs, zero during warm-up or -1 on failure.
  */
 typedef int (*AacDecode)(int16_t *output, unsigned int bytes);
 
-/** Both fields are owned by the loaded AAC module. Drain the last
- * speaker submission before stopping it and discard both on unload. */
+/** The module owns all three addresses. Drain the last speaker
+ * submission before stopping it and discard every pointer on unload. */
 typedef struct aac_decoder {
     unsigned char *packet; /**< One writable AAC_PACKET_BYTES row. */
     AacDecode decode;      /**< Synchronous call on the audio worker. */
+    int16_t (*banks)[AAC_HE_PAIRS * 2]; /**< Two rows. Each pair contains left and right. */
 } AacDecoder;
 
 /** The kernel copies this message. The address inside it still points
- * to the player's result slot. The module writes both fields on success.
+ * to the player's result slot. The module publishes the slot on success.
  *
  * @verbatim
- * player -> startup copy [version, rate, address] -> module_start
- * player <- decoder slot [packet, decode]        <- ready module
+ * player -> startup copy [version, rate, address, profile] -> module_start
+ * player <- decoder slot [packet, decode, banks] <- ready module
  * @endverbatim
  */
 typedef struct aac_link {
     unsigned int version; /**< Both modules agree about the layout. */
     unsigned int rate;    /**< Verified stereo pairs per second. */
     AacDecoder *decoder;  /**< Player-owned result, borrowed during startup. */
+    unsigned int profile; /**< AUDIO_AAC for LC, AUDIO_HE1 or AUDIO_HE2 for full-rate HE. */
 } AacLink;
 
 /**

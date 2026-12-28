@@ -60,6 +60,8 @@ static void expect_input(unsigned int down, unsigned int actions, int hold) {
     assert(controls_read(&sample) == 1);
     assert(sample.actions == actions);
     assert(sample.hold == hold);
+    /* Even the second reading of a held key must keep the list open. */
+    if (down) assert(sample.active);
 }
 
 /**
@@ -72,42 +74,68 @@ static void expect_input(unsigned int down, unsigned int actions, int hold) {
  * @return Zero after every check passes. A failed assertion stops the test.
  */
 int main(void) {
+    /* Start where the user starts. A shoulder takes precedence over Cross,
+     * and a held shoulder cannot pass through two tabs in one press. */
+    assert(app_state.active_screen == AUDIO_PLAYER);
+    expect_input(PSP_CTRL_RTRIGGER | PSP_CTRL_CROSS, ACTION_TAB_RIGHT, 0);
+    app_state.active_screen = PLAYLIST;
+    expect_input(PSP_CTRL_RTRIGGER, 0, 0);
+    expect_input(PSP_CTRL_CROSS | PSP_CTRL_DOWN, 0, 0);
+    expect_input(PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER, 0, 0);
+    /* Settings uses the same directions to move a separate menu.
+     * Right wins over unused keys, and Back wins over Confirm. */
+    app_state.active_screen = SETTINGS;
+    expect_input(PSP_CTRL_TRIANGLE | PSP_CTRL_SQUARE | PSP_CTRL_RIGHT, ACTION_CONFIRM, 0);
+    expect_input(PSP_CTRL_LEFT | PSP_CTRL_CROSS, ACTION_BACK, 0);
+    expect_input(PSP_CTRL_CIRCLE, ACTION_BACK, 0);
+    expect_input(PSP_CTRL_UP, ACTION_UP, 0);
+    expect_input(PSP_CTRL_DOWN, ACTION_DOWN, 0);
+    expect_input(PSP_CTRL_CROSS, ACTION_CONFIRM, 0);
+    expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
+    expect_input(PSP_CTRL_LTRIGGER, ACTION_TAB_LEFT, 0);
+    app_state.active_screen = FILE_BROWSER;
     /* An old habit of pressing START for a menu must never close Browse.
      * Release SELECT here so the next test can press it independently. */
     expect_input(PSP_CTRL_START, 0, 0);
     expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
     expect_input(0, 0, 0);
 
-    /* Even before choosing a song, the shoulder opens Now Playing.
+    /* Even before choosing a song, L moves to Playlist.
      * Cross pressed with it must never start the highlighted song. */
-    expect_input(PSP_CTRL_LTRIGGER | PSP_CTRL_CROSS, ACTION_SHOW_PLAYER, 0);
+    expect_input(PSP_CTRL_LTRIGGER | PSP_CTRL_CROSS, ACTION_TAB_LEFT, 0);
     expect_input(PSP_CTRL_CROSS, 0, 0);
 
     /* Neither kind of failed read can release Cross. Use a recognizable
      * result so clearing the caller's record on failure is visible too. */
-    InputSample untouched = {ACTION_BACK, 1};
+    InputSample untouched = {ACTION_BACK, 1, 1};
     buttons = 0;
     result = 0;
     assert(!controls_read(&untouched));
     result = -1;
     assert(!controls_read(&untouched));
-    assert(untouched.actions == ACTION_BACK && untouched.hold == 1);
+    assert(untouched.actions == ACTION_BACK && untouched.hold == 1 && untouched.active);
     result = 1;
     expect_input(PSP_CTRL_CROSS | PSP_CTRL_DOWN, ACTION_DOWN, 0);
     expect_input(0, 0, 0);
 
-    /* Files can move and confirm together. Stop overrides Next but keeps
-     * the independent pause request. Opposite skips favor Previous. */
+    /* The file list accepts movement and confirmation together. A simultaneous
+     * Stop blocks Right, and Left wins over Right just like Circle. */
     expect_input(PSP_CTRL_DOWN | PSP_CTRL_CROSS, ACTION_DOWN | ACTION_CONFIRM, 0);
     expect_input(PSP_CTRL_SQUARE | PSP_CTRL_TRIANGLE | PSP_CTRL_RIGHT,
                  ACTION_PLAY_PAUSE | ACTION_STOP, 0);
     expect_input(PSP_CTRL_UP | PSP_CTRL_CIRCLE, ACTION_UP | ACTION_BACK, 0);
-    expect_input(PSP_CTRL_LEFT | PSP_CTRL_RIGHT, ACTION_PREVIOUS, 0);
+    expect_input(PSP_CTRL_LEFT | PSP_CTRL_RIGHT, ACTION_BACK, 0);
+    /* A held Right must not descend into another directory when rows arrive. */
+    expect_input(PSP_CTRL_RIGHT, 0, 0);
+    expect_input(0, 0, 0);
+    expect_input(PSP_CTRL_RIGHT, ACTION_OPEN_FOLDER, 0);
+    expect_input(PSP_CTRL_LEFT, ACTION_BACK, 0);
+    expect_input(0, 0, 0);
 
     /* Repeat with a song selected. The shoulder still wins.
      * Keeping it down through the transition must not bounce back. */
     app_state.queue.count = 1;
-    expect_input(PSP_CTRL_RTRIGGER | PSP_CTRL_CROSS, ACTION_SHOW_PLAYER, 0);
+    expect_input(PSP_CTRL_RTRIGGER | PSP_CTRL_CROSS, ACTION_TAB_RIGHT, 0);
     app_state.active_screen = AUDIO_PLAYER;
     expect_input(PSP_CTRL_RTRIGGER, 0, 0);
     /* Pocket presses must stay harmless on both sides of unlock. Even a
@@ -153,11 +181,56 @@ int main(void) {
     expect_input(PSP_CTRL_LEFT | PSP_CTRL_RIGHT, ACTION_PREVIOUS, 0);
     expect_input(PSP_CTRL_CIRCLE | PSP_CTRL_SQUARE, ACTION_BACK, 0);
     expect_input(PSP_CTRL_RIGHT, ACTION_NEXT, 0);
-    expect_input(PSP_CTRL_LTRIGGER, ACTION_BACK, 0);
+    expect_input(PSP_CTRL_LTRIGGER, ACTION_TAB_LEFT, 0);
     /* START must be harmless here too. SELECT still wins over Play. */
     expect_input(PSP_CTRL_START, 0, 0);
     expect_input(PSP_CTRL_SELECT | PSP_CTRL_CROSS, ACTION_EXIT, 0);
+    /* Releasing SELECT resets the timer once. The Memory Stick
+     * presence bit stays on, so it must not count as another press. */
+    InputSample quiet;
+    buttons = PSP_CTRL_MS;
+    assert(controls_read(&quiet) && quiet.active);
+    assert(controls_read(&quiet) && !quiet.active);
+
+    /* Begin a second before clock wrap. Just before five seconds,
+     * no frame is due. Halfway into darkening, Down cancels it. */
+    app_state.active_screen = FILE_BROWSER;
+    assert(!app_state_idle(1, start));
+    assert(!app_state_idle(0, 3999999u));
+    assert(!app_state_idle(0, 4000000u));
+    assert(app_state_idle(0, 4075000u) && app_state.fade_alpha == 127);
+    assert(app_state_idle(1, 4080000u) && !app_state.fade_alpha);
+    assert(app_state.active_screen == FILE_BROWSER);
+
+    /* The next five quiet seconds start over. Change screens under
+     * full black, reveal the player and stop requesting new frames. */
+    assert(!app_state_idle(0, 9079999u));
+    assert(app_state_idle(0, 9230000u) && app_state.fade_alpha == 255);
+    assert(app_state.active_screen == AUDIO_PLAYER);
+    assert(app_state_idle(0, 9305000u) && app_state.fade_alpha == 127);
+    assert(app_state_idle(0, 9380000u) && !app_state.fade_alpha);
+    assert(!app_state_idle(0, 16000000u));
+
+    /* Settings can wait forever. Playlist also stays open while an
+     * interaction owns input, then a late frame still ends on the player. */
+    app_state.active_screen = SETTINGS;
+    assert(!app_state_idle(0, 30000000u) && app_state.active_screen == SETTINGS);
+    app_state.active_screen = PLAYLIST;
+    assert(!app_state_idle(1, 40000000u));
+    assert(!app_state_idle(0, 44999999u) && app_state.active_screen == PLAYLIST);
+    assert(app_state_idle(0, 46000000u) && !app_state.fade_alpha);
+    assert(app_state.active_screen == AUDIO_PLAYER);
+    /* Off keeps the same screen even after a minute. A new 15-second
+     * choice changes only the wait. The fade still lasts 300 ms. */
+    app_state.active_screen = FILE_BROWSER;
+    app_state.return_seconds = 0;
+    assert(!app_state_idle(0, 106000000u) && app_state.active_screen == FILE_BROWSER);
+    app_state.return_seconds = 15;
+    assert(!app_state_idle(1, 107000000u));
+    assert(!app_state_idle(0, 121999999u));
+    assert(app_state_idle(0, 122150000u) && app_state.fade_alpha == 255);
+    assert(app_state.active_screen == AUDIO_PLAYER);
     /* Reaching this line means every requested action matched exactly. */
-    puts("PASS screen controls, held buttons, failed reads, HOLD and simultaneous presses");
+    puts("PASS screen controls, held buttons, failed reads, HOLD, idle fade and simultaneous presses");
     return 0;
 }

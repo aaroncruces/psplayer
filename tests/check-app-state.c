@@ -132,9 +132,9 @@ int file_worker_track(const char *path) {
  * @return Zero when every assertion holds. A failure stops the test.
  */
 int main(void) {
-    /* No startup result means Browse with nothing to replay. A successful
+    /* Without a song Now Playing opens empty. A successful
      * demo probe supplies labels without launching audio or another read. */
-    assert(app_state.active_screen == FILE_BROWSER && !app_state.queue.count);
+    assert(app_state.active_screen == AUDIO_PLAYER && !app_state.queue.count);
     folder_queue_play();
     assert(starts == 0);
     TrackInfo demo = {.title = "Piano"};

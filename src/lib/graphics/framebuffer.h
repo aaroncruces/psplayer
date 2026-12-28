@@ -263,3 +263,19 @@ void framebuffer_draw_region(int x, int y, const TextureRegion *region);
  * @param color Color to use for the letters, as returned by framebuffer_rgb().
  */
 void framebuffer_text(int x, int y, const char *text, unsigned int color);
+
+/**
+ * @brief Draw a full header with a single highlighted tab.
+ *
+ * Call once before adding the tab captions. Each header PNG contains
+ * two 240-pixel examples, one selected and one inactive. For Playlist
+ * the caller asks for the selected style at x = 140 with width 100.
+ * The renderer borrows the existing page for this frame. No caller
+ * has to load another image when a new tab becomes active.
+ *
+ * @param header BACKGROUND_BROWSE_TABS or BACKGROUND_NOW_PLAYING_HEADER.
+ * @param left First LCD column to highlight, counted from zero.
+ * @param width Width in pixels, from 1 to 240, ending within the LCD.
+ * @return 1 if drawn, 0 for invalid geometry or missing theme pages.
+ */
+int framebuffer_tab_header(ThemeBackground header, int left, int width);

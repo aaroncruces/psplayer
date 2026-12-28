@@ -6,6 +6,7 @@
       "compilerPath": "",
       "includePath": [
         "${workspaceFolder}/src",
+        "${workspaceFolder}/tmp/state",
         "${workspaceFolder}/.pspsdk/lib/gcc/psp/*/include",
         "${workspaceFolder}/.pspsdk/psp/include",
         "${workspaceFolder}/.pspsdk/psp/sdk/include"
@@ -13,6 +14,7 @@
       "browse": {
         "path": [
           "${workspaceFolder}/src",
+          "${workspaceFolder}/tmp/state",
           "${workspaceFolder}/.pspsdk/lib/gcc/psp/*/include",
           "${workspaceFolder}/.pspsdk/psp/include",
           "${workspaceFolder}/.pspsdk/psp/sdk/include"

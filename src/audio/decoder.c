@@ -1,9 +1,10 @@
 /**
  * @file decoder.c
- * @brief Turn an MP3, AAC, WAV, WMA or FLAC file into numbers the PSP can play.
+ * @brief Turn a supported recording into numbers the PSP can play.
  *
- * AAC, WAV, WMA and FLAC use pcm_reader.c to supply stereo pairs. Only MP3 uses
- * the firmware setup steps below. All five share one output channel.
+ * Opus, Vorbis and the other non-MP3 readers supply stereo pairs through
+ * pcm_reader.c. Only MP3 uses the firmware setup steps below. All paths
+ * share one output channel.
  *
  * An MP3 stores sound in a compact form. The speakers need a steady sequence
  * of values instead. The PSP's built-in MP3 decoder does the conversion. It
@@ -289,7 +290,7 @@ void decoder_close(void) {
  * keeps track of exactly what needs undoing.
  *
  * MP3 restarts need a few silent packets before the first audible one.
- * WAV and FLAC seek to a sample pair. WMA seeks in milliseconds.
+ * Opus, Vorbis, WAV and FLAC seek to a sample pair. WMA seeks in milliseconds.
  * AAC and ATRAC resume at the packet containing the saved second.
  *
  * @param[in,out] second Whole seconds below 86,400, reset to zero on fallback.
@@ -303,12 +304,34 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
      * nothing, so neither early return should invoke cleanup. */
     if (!path || stage != CLOSED) return -1;
     AudioFormat format = audio_format(path);
-    /* Reuse the resident module between two FLACs. WAV, AAC, ATRAC, WMA and
-     * MP3 can give it back before reserving any playback resources. */
-    if (format != AUDIO_FLAC) pcm_release();
-    /* WAV already contains samples. FLAC and ATRAC1 use the CPU.
+    /* Cross can start a song before Browse finishes its badges.
+     * Inspect this worker's own file so a stale row cannot choose the
+     * wrong module. Close it before the decoder opens its own stream. */
+    if (format == AUDIO_CONTAINER || format == AUDIO_AAC || format == AUDIO_WMA ||
+        format == AUDIO_AC3) {
+        FILE *file = fopen(path, "rb");
+        /* A missing file cannot provide a decoder choice. */
+        if (!file) return -1;
+        AudioHeader header = audio_probe(file, format);
+        fclose(file);
+        /* Reject a partial AC-3 frame before FFmpeg can turn it into
+         * concealed audio and advance past the failed song. */
+        if (format == AUDIO_AC3 && !header.rate) return -1;
+        /* A shared extension can identify a dedicated reader or FFmpeg.
+         * Keep AAC profiles and WMA v2 on their original hardware paths. */
+        if (format == AUDIO_CONTAINER || audio_uses_ffmpeg(header.codec)) format = header.codec;
+        /* Unsupported Ogg streams must never fall through to MP3 startup. */
+        if (format == AUDIO_UNKNOWN) return -1;
+    }
+    /* One FFmpeg module survives AC-3 to ALAC. The loader compares
+     * module names before reusing it for the next software song. */
+    int software = format == AUDIO_FLAC || format == AUDIO_VORBIS ||
+                   format == AUDIO_OPUS || audio_uses_ffmpeg(format);
+    /* Return that memory before a different playback path starts. */
+    if (!software) pcm_release();
+    /* WAV already contains samples. Opus, Vorbis, FLAC and ATRAC1 use the CPU.
      * WMA, ATRAC3, ATRAC3plus and AAC use native modules. All bypass MP3 setup. */
-    if (format == AUDIO_WAV || format == AUDIO_FLAC || format == AUDIO_WMA ||
+    if (format == AUDIO_WAV || software || format == AUDIO_WMA ||
         format == AUDIO_AAC || format == AUDIO_ADTS || format == AUDIO_AT3 || format == AUDIO_AT1) {
         int speed = pcm_open(path, format, *second);
         /* A failed reader has already cleaned up. Keep CLOSED for retry. */

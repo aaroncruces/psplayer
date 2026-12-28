@@ -3,7 +3,7 @@
 ## Classic theme definition
 
 The first authoring format keeps the layout fixed. Artists can edit
-[images and colors](../src/themes/classic/README.md). PSPlayer owns the
+[images and colors](../src/themes/classic/README.md). YAPMP owns the
 positions, canvas sizes, labels, button meanings and tab order. The
 `.def` maps belong to the player. A new design needs no changes to C.
 The current build installs one design in the Classic directory.
@@ -13,10 +13,12 @@ The current build installs one design in the Classic directory.
 The [first release design](first-release.md#themes) calls for a light
 iPod Classic-inspired theme across screens. The current Now Playing screen
 uses the same navigation bar as Browse, blue controls and a side-by-side cover layout.
-With no saved song the player opens Browse. [Classic](../src/themes/classic/)
+Every launch opens Now Playing. With no saved song, the empty panel says
+**No song selected**. Playlist borrows that panel for **Coming soon**.
+Settings reuses Browse rows and its highlighted background. [Classic](../src/themes/classic/)
 is the only theme in the source tree. Its editable icons, backgrounds, maps and
 edge setting supply both Browse and Now Playing. The build needs no
-Home backgrounds. Review both screens together when changing the theme.
+Home backgrounds. Review all four tabs together when changing the theme.
 
 The [settings reader](functions/settings.md#initsettingsstate) still
 accepts `active=default` from older installations. The current
@@ -31,14 +33,24 @@ background is a picture behind the current names, icons and numbers.
 Edit the [source PNGs](../src/themes/classic/backgrounds/) at their
 original sizes. Keep them opaque. Keep the text out of the picture.
 
+For the two header images, design each 240-pixel half as a repeatable
+background. The [GPU draws](functions/framebuffer.md#framebuffer_tab_header)
+the inactive half twice, then the first 100 columns of the selected half
+under one caption. Playlist borrows the Now Playing header.
+Settings borrows the Browse header.
+Each shoulder icon has a 40-pixel margin of its own. The centers
+are (20, 13) and (460, 13). Keep notifications in the footer. The
+[Art indicator](003-now-playing.md#render_art_status) uses columns
+352 through 390 on every tab. The source sizes and VRAM allocations stay the same.
+
 | Source file | Size | Page and first row | Upper left on the LCD |
 | --- | ---: | ---: | --- |
-| `browse_tabs.png` | 480 × 27 | A 40 | (0, 0), both tabs and underline |
+| `browse_tabs.png` | 480 × 27 | A 40 | (0, 0), selected left half and inactive right half |
 | `browse_folder.png` | 480 × 24 | A 67 | (0, 27), behind the folder name |
 | `browse_normal.png` | 480 × 20 | A 20 | (0, 51 + 20 × slot), including empty rows |
 | `browse_selection.png` | 480 × 20 | A 0 | (0, 51 + 20 × slot), highlighted row only |
 | `browse_footer.png` | 480 × 61 | A 91 | (0, 211), includes the two white lines above the controls |
-| `now_playing_header.png` | 480 × 31 | B 0 | (0, 0), opposite active tab and four rows of padding |
+| `now_playing_header.png` | 480 × 31 | B 0 | (0, 0), inactive left half, selected right half and four padding rows |
 | `now_playing_body.png` | 480 × 219 | A 0 | (0, 31), includes cover frame, shadow and metadata rule |
 | `now_playing_footer.png` | 480 × 22 | A 219 | (0, 250) |
 | `playback_button.png` | 108 × 30 | B 31 | (279, 159) |
@@ -109,27 +121,47 @@ The notes share rows 220 through 239. Each MP3 image takes the first
 remaining 12 pixels of those rows. The two margin textures
 still end at row 255. Rows 256 through 271 stay outside each texture.
 
-The third sheet stores the other eighteen drawings. With 64 pixels per row,
-64 rows and two bytes per pixel, it costs 8 KiB in VRAM. AT3+ ends at row 59, so a 32-row texture would cut off the letters.
+The third sheet stores 32 drawings. VORBIS occupies rows 60 through 69
+and OPUS occupies rows 70 through 79. The HE variants and MONO occupy
+rows 80 through 109. AAC-LC ends at row 119. The next power of two
+that fits is 128 rows. At 64 pixels
+per row and two bytes per pixel the sheet takes 16 KiB in VRAM.
+The two framebuffer margins keep their original layout.
 
 | Source stem | Canvas | Normal (u, v) | Selected (u, v) |
 | --- | --- | --- | --- |
 | `flac` | 20 × 10 | 0, 0 | 0, 10 |
 | `wav` | 20 × 10 | 20, 0 | 20, 10 |
 | `wma` | 20 × 10 | 0, 30 | 20, 30 |
-| `aac` | 20 × 10 | 0, 40 | 20, 40 |
+| `aac` (AAC-LC) | 26 × 10 | 0, 110 | 26, 110 |
+| `ac3` | 20 × 10 | 0, 40 | 20, 40 |
+| `ffmpeg` | 12 × 10 | 40, 70 | 52, 70 |
 | `at3` | 20 × 10 | 40, 30 | 40, 40 |
 | `at3plus` | 20 × 10 | 0, 50 | 20, 50 |
 | `rate_44100` | 20 × 10 | 40, 0 | 40, 10 |
 | `rate_48000` | 20 × 10 | 0, 20 | 20, 20 |
+| `opus` | 20 × 10 | 0, 70 | 20, 70 |
+| `he1` | 30 × 10 | 0, 80 | 30, 80 |
+| `he2` | 30 × 10 | 0, 90 | 30, 90 |
+| `mono` | 20 × 10 | 0, 100 | 20, 100 |
+| `vorbis` | 26 × 10 | 0, 60 | 26, 60 |
 | `at1` | 20 × 10 | 40, 20 | 40, 50 |
 
 [The drawing routine](003-now-playing.md#song_badges) reserves LCD
-columns 412 through 467 in Browse. The chip starts at 412, the speed
-at 426 and the format at 448. In Now Playing FLAC and AT1 use columns 208,
-222 and 244 on line 127. WAV and MP3 omit the chip and start their
-two labels at 208 and 230. The chip warns that decoding may use more
-battery. It stays visible while paused. Power use is unmeasured.
+columns 390 through 477 in Browse. A mono song shows MONO starting
+at 404. A CPU warning normally begins at 412, moving left to 390
+when both symbols appear. The rate stays at 426 and the format at 448.
+Most labels end at 467. VORBIS and AAC-LC reach 473. HE-AAC1 and
+HE-AAC2 reach 477. For AC-3 and other FFmpeg songs the CPU chip begins at 398
+and the FFmpeg symbol at 412. They each occupy 12 columns. The two
+FFmpeg drawings fill the space to the right of OPUS on the same sheet.
+
+Now Playing begins the strip at column 208 on line 127. Each
+additional label follows a two-pixel gap. For a mono FLAC, the chip
+starts at 208, MONO at 222, rate at 244 and FLAC at 266.
+A mono AAC-LC song starts with MONO at 208, rate at 230 and profile
+at 252. The chip warns of software decoding and stays visible
+while paused. Power use is unmeasured.
 
 ### Selectable icons
 
@@ -222,7 +254,7 @@ see PNGs and the settings and maps. The installable files are under
 | --- | --- | ---: | ---: |
 | `buttons.rgba4444` | `icon_pages[0]` | `0x0003c0` | 16 KiB |
 | `symbols.rgba4444` | `icon_pages[1]` | `0x0443c0` | 16 KiB |
-| `formats.rgba4444` | `icon_pages[2]` | `0x0d8000` | 8 KiB |
+| `formats.rgba4444` | `icon_pages[2]` | `0x0d8000` | 16 KiB |
 | `browse_a.rgb565` | `background_pages[0]` | `0x088000` | 152 KiB |
 | `now_playing_a.rgb565` | `background_pages[0]` | `0x088000` | 256 KiB |
 | `now_playing_b.rgb565` | `background_pages[1]` | `0x0c8000` | 61 KiB |
@@ -252,7 +284,7 @@ planned. Today, edit the Classic sources and rebuild the assets.
   A desktop tool creates a separate folder that users copy to the PSP.
   Replacing one icon should take one image file and no programming.
 - In Settings, list installed themes and save the user's selection. Show
-  “Restart PSPlayer to apply this theme.” Keep the current session unchanged.
+  “Restart YAPMP to apply this theme.” Keep the current session unchanged.
 - Load the active theme at startup. After loading, drawing any screen must
   use only data already in memory. Switching tabs must require no theme reads.
   Discover installed themes outside the render loop.
@@ -349,7 +381,7 @@ With 512 stored pixels per row and two bytes per pixel, each stored row
 costs 1 KiB. Keeping only the used rows of both layouts in main RAM costs
 469 KiB plus descriptors. Tightly packed image data alone is 411.25 KiB.
 The two framebuffers still take 544 KiB including icons. This layout
-reserves 872 KiB including the 8 KiB badge sheet and leaves 1,176 KiB
+reserves 880 KiB including the 16 KiB badge sheet and leaves 1,168 KiB
 outside those allocations. The two background pages alone save 192 KiB
 compared with the original 512 KiB background page.
 Each tab needs to fit the same two pages. Check each future tab
@@ -386,15 +418,22 @@ The right and bottom edges are exclusive.
 | Selected folder | Same symbol sheet | (0, 220) | 32 × 20 | (4, 51 + 20 × slot) |
 | Song / selected | 32 × 256 RGBA4444, buffer 0 | (0, 220) / (16, 220) | 16 × 20 | (36, 51 + 20 × slot) |
 | MP3 / selected | 32 × 256 RGBA4444, buffer 0 / 1 | (0, 240) | 20 × 10 | (448, 56 + 20 × slot) |
-| CPU / selected | 32 × 256 RGBA4444, buffer 0 / 1 | (20, 240) | 12 × 10 | (412, 56 + 20 × slot) |
-| 44.1k / selected | 64 × 64 RGBA4444 | (40, 0 or 10) | 20 × 10 | (426, 56 + 20 × slot) |
+| CPU / selected | 32 × 256 RGBA4444, buffer 0 / 1 | (20, 240) | 12 × 10 | (390 with MONO or 412 otherwise, 56 + 20 × slot) |
+| 44.1k / selected | 64 × 128 RGBA4444 | (40, 0 or 10) | 20 × 10 | (426, 56 + 20 × slot) |
 | 48k / selected | Same sheet | (0 or 20, 20) | 20 × 10 | (426, 56 + 20 × slot) |
 | FLAC, WAV / selected | Same sheet | (0 or 20, 0 or 10) | 20 × 10 | (448, 56 + 20 × slot) |
+| OPUS / selected | Same sheet | (0 or 20, 70) | 20 × 10 | (448, 56 + 20 × slot) |
+| VORBIS / selected | Same sheet | (0 or 26, 60) | 26 × 10 | (448, 56 + 20 × slot) |
 | WMA / selected | Same sheet | (0 or 20, 30) | 20 × 10 | (448, 56 + 20 × slot) |
 | AT1 / selected | Same sheet | (40, 20 or 50) | 20 × 10 | (448, 56 + 20 × slot) |
 | AT3 / selected | Same sheet | (40, 30 or 40) | 20 × 10 | (448, 56 + 20 × slot) |
 | AT3+ / selected | Same sheet | (0 or 20, 50) | 20 × 10 | (448, 56 + 20 × slot) |
-| AAC / selected | Same sheet | (0 or 20, 40) | 20 × 10 | (448, 56 + 20 × slot) |
+| AC3 / selected | Same sheet | (0 or 20, 40) | 20 × 10 | (448, 56 + 20 × slot) |
+| FFmpeg / selected | Same sheet | (40 or 52, 70) | 12 × 10 | (412, 56 + 20 × slot) |
+| AAC-LC / selected | Same sheet | (0 or 26, 110) | 26 × 10 | (448, 56 + 20 × slot) |
+| HE-AAC1 / selected | Same sheet | (0 or 30, 80) | 30 × 10 | (448, 56 + 20 × slot) |
+| HE-AAC2 / selected | Same sheet | (0 or 30, 90) | 30 × 10 | (448, 56 + 20 × slot) |
+| MONO / selected | Same sheet | (0 or 20, 100) | 20 × 10 | (404, 56 + 20 × slot) |
 | Current cover | 256 × 256 RGB565 | (0, 0) | 168 × 168 | (19, 47) |
 | SDK glyph with byte code n | 128 × 128 RGBA4444 | (8 × (n % 16), 8 × floor(n / 16)) | 8 × 8 | Line origin plus 7 pixels per preceding byte |
 | Cross in Browse | 32 × 256 RGBA4444, buffer 0 | (0, 0) | 32 × 20 | (5, 245) |
@@ -472,7 +511,7 @@ It cannot replace a detailed illustration.
 - Convert a source folder containing only `icons/play.png`. Repeat with a
   BMP. Verify that each output works without any source files on the PSP.
 - Select the installed theme in Settings. Check that the current appearance
-  stays unchanged and only the play icon changes after restarting PSPlayer.
+  stays unchanged and only the play icon changes after restarting YAPMP.
 - Verify that invalid source images produce actionable conversion errors.
   Test a truncated installed texture and a missing theme folder separately.
   Verify that the corresponding defaults appear and playback remains usable.

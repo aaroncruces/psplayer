@@ -16,12 +16,18 @@ For standalone .aac, [adts_rate](#adts_rate) checks the header and
 [adts_packet](#adts_packet) supplies the raw packet. The two AAC layouts
 share the same on-demand AAC module.
 
-For [AAC in M4A](aac-playback.md), the [header reader](aac-playback.md#m4a_header)
+For [AAC in M4A or music-only MP4](aac-playback.md#music-only-mp4), the [header reader](aac-playback.md#m4a_header)
 checks the track before [open_aac](#open_aac) reserves the decoder.
 Follow [read_aac](#read_aac) through a silent first packet and into
 the ordinary WAV and FLAC output banks.
 
-For [WMA](wma-playback.md), follow [audio_wma](#audio_wma) from the
+For [the shared FFmpeg module](ffmpeg-08.md), follow the file type
+from [decoder_open](#decoder_open) to [load_software](#load_software).
+AC-3 and ALAC both resolve to ffmpeg.prx. Close discards the old file
+before Open builds the new decoder. Switching to native MP3 or to a
+dedicated reader unloads FFmpeg.
+
+For [WMA v2](wma-playback.md), follow [audio_wma](#audio_wma) from the
 folder scan into [open_wma](#open_wma). A scan skips the text and needs
 no decoder. Choosing a song opens a module that lends the player one
 block at a time. The module stays alive until the last sound drains.
@@ -368,9 +374,12 @@ static int audio_thread(SceSize args, void *argp) {
 
 ## Reading an MP3
 
-### [`audio_format`](../src/audio/audio_format.c#L28)
+### [`audio_format`](../src/audio/audio_format.c#L70)
 
-Try Live.02.FLAC. Starting at the final dot keeps the earlier period in the title and chooses the FLAC reader regardless of letter case.
+Try Live.02.MP4. Starting at the final dot keeps the earlier period in
+the title. The uppercase ending chooses the same reader as .m4a.
+This lets Browse show the name immediately. Only the [track description](aac-playback.md#m4a_header)
+can tell us whether it deserves an AAC badge.
 
 <details>
 <summary>Read the full function</summary>
@@ -382,14 +391,37 @@ AudioFormat audio_format(const char *path) {
     if (!dot) return AUDIO_UNKNOWN;
     /* A zero comparison means the entire suffix matched, including its end. */
     if (!strcasecmp(dot, ".mp3")) return AUDIO_MP3;
+    /* Only music extensions with a compiled reader can request the
+     * fallback. Keep native and dedicated formats on their own paths.
+     * Each loop step compares one suffix, ending after the final row. */
+    static const struct { const char *suffix; AudioFormat type; } extra[] = {
+        {".ac3", AUDIO_AC3}, {".eac3", AUDIO_EAC3}, {".ec3", AUDIO_EAC3},
+        {".dts", AUDIO_DTS}, {".tta", AUDIO_TTA}, {".wv", AUDIO_WV},
+        {".mpc", AUDIO_MPC}, {".ape", AUDIO_APE}, {".mp1", AUDIO_MP1},
+        {".mp2", AUDIO_MP2}, {".mlp", AUDIO_MLP}, {".thd", AUDIO_TRUEHD},
+        {".truehd", AUDIO_TRUEHD}
+    };
+    /* A full suffix match gives Browse a candidate without loading a library. */
+    for (unsigned int i = 0; i < sizeof(extra) / sizeof(extra[0]); ++i) {
+        /* Return the matching row. FFmpeg checks the stream itself on Play. */
+        if (!strcasecmp(dot, extra[i].suffix)) return extra[i].type;
+    }
     /* A FLAC needs decompression on the CPU. */
     if (!strcasecmp(dot, ".flac")) return AUDIO_FLAC;
-    /* WAV still needs a check that its contents are plain stereo samples. */
+    /* The suffix admits a possible recording. For example, both Opus
+     * and Vorbis use .ogg. Trust only a track header for the actual
+     * codec so a video without supported sound never gets a badge. */
+    if (!strcasecmp(dot, ".ogg") || !strcasecmp(dot, ".oga") ||
+        !strcasecmp(dot, ".ogv") || !strcasecmp(dot, ".ogx") ||
+        !strcasecmp(dot, ".opus") || !strcasecmp(dot, ".mka") ||
+        !strcasecmp(dot, ".mkv") || !strcasecmp(dot, ".webm")) return AUDIO_CONTAINER;
+    /* WAV still needs a check that its contents are integer PCM samples. */
     if (!strcasecmp(dot, ".wav")) return AUDIO_WAV;
     /* Only the header can confirm the WMA version inside the file. */
-    if (!strcasecmp(dot, ".wma")) return AUDIO_WMA;
-    /* M4A names a container. Check the actual audio before decoding. */
-    if (!strcasecmp(dot, ".m4a")) return AUDIO_AAC;
+    if (!strcasecmp(dot, ".wma") || !strcasecmp(dot, ".asf")) return AUDIO_WMA;
+    /* Both names can wrap the same AAC song. The M4A reader checks
+     * for one sound track containing LC or a supported HE profile. */
+    if (!strcasecmp(dot, ".m4a") || !strcasecmp(dot, ".mp4")) return AUDIO_AAC;
     /* Standalone AAC stores packet lengths inside each ADTS header. */
     if (!strcasecmp(dot, ".aac")) return AUDIO_ADTS;
     /* MiniDisc sound units use an AEA header and a CPU decoder. */
@@ -405,7 +437,7 @@ AudioFormat audio_format(const char *path) {
 
 </details>
 
-### [`audio_little_word`](../src/audio/audio_format.c#L63)
+### [`audio_little_word`](../src/audio/audio_format.c#L128)
 
 The first byte contributes units, the next multiples of 256. Reading bytes individually also works at addresses where a PSP word load would be misaligned.
 
@@ -420,25 +452,78 @@ unsigned int audio_little_word(const unsigned char *p) {
 
 </details>
 
-### [`wave_header`](../src/audio/audio_format.c#L207)
+### [`wave_frame_bytes`](../src/audio/audio_format.c#L290)
 
-Follow the LIST after fmt. Its size and a possible extra pad byte move the cursor to data. Only data contributes to the duration.
+Read the recording description before trusting an extension like .wav.
+Two speakers × three bytes means the next stereo instant starts six
+bytes later. If the header says four, there is no reliable place to
+start the second pair. Reject the track before requesting sound.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-static AudioHeader wave_header(FILE *file) {
-    /* Reuse the scratch bytes for the file signature, then each section.
-     * [0,12) RIFF header | [12,20) section name + size | payload | pad */
-    unsigned char b[16];
+static unsigned int wave_frame_bytes(const unsigned char *b, unsigned int size) {
+    unsigned int tag = little_short(b);          /* 1 for PCM, 0xfffe for an extension. */
+    unsigned int channels = little_short(b + 2); /* Samples at one instant. */
+    unsigned int bits = little_short(b + 14);    /* Stored bits per channel. */
+    /* More channels need a mix. Other widths need a different conversion. */
+    if ((channels != 1 && channels != 2) || (bits != 16 && bits != 24)) return 0;
+    /* The extended format puts a 16-byte identifier after the speaker mask.
+     * Float and compressed formats can have the same apparent frame size. */
+    if (tag == 0xfffe) {
+        static const unsigned char pcm[16] = {
+            1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71
+        };
+        /* The two-byte length at 16 excludes itself. Require all 22
+         * extension bytes and full precision in each sample slot. */
+        if (size < 40 || little_short(b + 16) < 22 || little_short(b + 16) > size - 18 ||
+            little_short(b + 18) != bits || memcmp(b + 24, pcm, sizeof(pcm))) return 0;
+        unsigned int mask = audio_little_word(b + 20);
+        /* Zero leaves speakers unspecified. Otherwise accept front center
+         * for mono (bit 2) or front left and right for stereo (bits 0 and 1). */
+        if (mask && mask != (channels == 1 ? 4u : 3u)) return 0;
+    } else if (tag != 1) {
+        /* A short header must identify integer PCM directly. */
+        return 0;
+    }
+    unsigned int bytes = channels * (bits / 8);
+    /* The block alignment is the distance between consecutive frames.
+     * A mismatch would move the start of every sample after the first. */
+    return little_short(b + 12) == bytes ? bytes : 0;
+}
+```
+
+</details>
+
+### [`audio_wave`](../src/audio/audio_format.c#L332)
+
+A 24-bit frame three bytes wide holds one sample. Six bytes hold
+two. This shortcut works only because the format check accepts 16
+and 24 bits. A future 32-bit mono layout would need its own rule.
+
+Try a 24-bit mono WAV containing a list of song credits and 15 bytes of music.
+Skip the credits and their padding. Divide 15 by three to get five frames.
+The next pad byte has no sound. If the music length is 14, the fifth frame
+is incomplete and the caller gets a zero rate.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+AudioHeader audio_wave(FILE *file, unsigned int *frame_bytes) {
+    /* Reuse the scratch bytes for the file signature and each section.
+     * [0,12) RIFF header | [12,20) section name + size | payload | pad
+     * fmt payload [0,16) common fields | [16,40) optional extension */
+    unsigned char b[40];
     AudioHeader empty = {0};
     /* The RIFF size includes the four letters WAVE. Check before subtracting. */
     if (fread(b, 1, 12, file) != 12 || memcmp(b, "RIFF", 4) ||
         memcmp(b + 8, "WAVE", 4) || audio_little_word(b + 4) < 4) return empty;
-    unsigned int left = audio_little_word(b + 4) - 4, rate = 0;
-    /* Each section consumes at least eight bytes. Limit even an album
-     * full of empty sections to 128 reads of section headers per song. */
+    unsigned int left = audio_little_word(b + 4) - 4;
+    unsigned int rate = 0, width = 0; /* No usable format until fmt succeeds. */
+    /* Consume at least eight bytes per pass. A limit of 128 headers
+     * bounds the work of scanning a file full of empty sections. */
     for (int i = 0; i < 128 && left >= 8; ++i) {
         /* A short header cannot tell us where the next section starts. */
         if (fread(b, 1, 8, file) != 8) return empty;
@@ -448,23 +533,27 @@ static AudioHeader wave_header(FILE *file) {
         if (size > left || (size == left && (size & 1))) return empty;
         unsigned int skip = size + (size & 1);
         left -= skip;
-        /* data must follow a valid fmt. Four bytes make one stereo pair. */
+        /* Stop at the music. Tags after data do not extend the clock. */
         if (!memcmp(b, "data", 4)) {
-            /* A fraction of a pair means we cannot play the section as given. */
-            if (!rate || !size || size % 4) return empty;
-            /* Stop before the payload. Trailing tags never count as samples. */
-            return (AudioHeader){rate, size / 4};
+            /* Require fmt first, then a nonempty number of whole frames. */
+            if (!width || !size || size % width) return empty;
+            /* Only the audio worker needs the byte stride for seeking. */
+            if (frame_bytes) *frame_bytes = width;
+            /* The format check admits only 16 or 24 bits. One channel
+             * occupies 2 or 3 bytes, two channels occupy 4 or 6.
+             * The next section header has overwritten the fmt bytes. */
+            return (AudioHeader){rate, size / width, .mono = width <= 3};
         }
-        /* The first 16 format bytes describe how to interpret each pair. */
+        /* Read the fields once and skip any remaining extension bytes. */
         if (!memcmp(b, "fmt ", 4)) {
-            /* 01 00 is integer PCM, 02 00 is stereo. Check the pair size
-             * and 16 bits per channel before accepting the file's speed. */
-            if (size < 16 || fread(b, 1, 16, file) != 16 ||
-                audio_little_word(b) != 0x00020001 || audio_little_word(b + 12) != 0x00100004) return empty;
+            unsigned int take = size < sizeof(b) ? size : sizeof(b);
+            /* A second format or incomplete description is ambiguous. */
+            if (width || take < 16 || fread(b, 1, take, file) != take) return empty;
             rate = audio_little_word(b + 4);
-            /* Stay within the two rates this playback path supports. */
-            if (rate != 44100 && rate != 48000) return empty;
-            skip -= 16;
+            width = wave_frame_bytes(b, size);
+            /* Both Browse and Play reject the same unsupported layouts. */
+            if (!width || (rate != 44100 && rate != 48000)) return empty;
+            skip -= take;
         }
         /* A PSP seek takes a signed offset. Reject huge skips and stop
          * on a failed seek instead of treating labels as the next header. */
@@ -477,15 +566,15 @@ static AudioHeader wave_header(FILE *file) {
 
 </details>
 
-### [`asf_short`](../src/audio/audio_format.c#L262)
+### [`little_short`](../src/audio/audio_format.c#L273)
 
-The byte pair 61 01 in hexadecimal names WMA Standard v2. Reading only 61 would discard the high byte and select the wrong codec.
+In WAV, the pair 18 00 means 24 bits per sample. The byte pair 61 01 in hexadecimal names WMA Standard v2. Reading only 61 would discard the high byte and select the wrong codec.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-static unsigned int asf_short(const unsigned char *p) {
+static unsigned int little_short(const unsigned char *p) {
     /* Each byte is unsigned, so shifting the high byte cannot change its sign. */
     return p[0] | p[1] << 8;
 }
@@ -493,7 +582,7 @@ static unsigned int asf_short(const unsigned char *p) {
 
 </details>
 
-### [`asf_text`](../src/audio/audio_format.c#L279)
+### [`asf_text`](../src/audio/audio_format.c#L396)
 
 Count two bytes per letter. Fourteen bytes can hold Kaizin plus its final zero. For a 200-byte title, skip the last ten bytes so the artist begins at the right position.
 
@@ -509,7 +598,7 @@ static int asf_text(FILE *file, unsigned int length, char *out) {
     unsigned int used = 0;
     /* Each pair adds one display character until a zero or the byte limit. */
     for (unsigned int i = 0; i < take; i += 2) {
-        unsigned int ch = asf_short(data + i);
+        unsigned int ch = little_short(data + i);
         /* Some encoders include a terminator in the length. */
         if (!ch) break;
         out[used++] = ch >= 32 && ch < 127 ? (char)ch : '?';
@@ -522,7 +611,7 @@ static int asf_text(FILE *file, unsigned int length, char *out) {
 
 </details>
 
-### [`asf_credits`](../src/audio/audio_format.c#L311)
+### [`asf_credits`](../src/audio/audio_format.c#L428)
 
 Compare the fixed title with the named WM/AlbumTitle field. Each named entry must fit inside its parent object before we can trust the next name.
 
@@ -536,14 +625,14 @@ static int asf_credits(FILE *file, unsigned int left, int named, AudioTags *tags
     if (!named) {
         /* A short table cannot tell us where the author begins. */
         if (left < 10 || fread(h, 1, 10, file) != 10) return 0;
-        unsigned int title = asf_short(h), author = asf_short(h + 2);
+        unsigned int title = little_short(h), author = little_short(h + 2);
         /* Bound both strings before moving the file cursor. */
         return title + author <= left - 10 && asf_text(file, title, tags->title) &&
                asf_text(file, author, tags->artist);
     }
     /* The named object begins with the number of key/value records. */
     if (left < 2 || fread(h, 1, 2, file) != 2) return 0;
-    unsigned int count = asf_short(h);
+    unsigned int count = little_short(h);
     left -= 2;
     /* Cap the work for a corrupt list. Normal albums have a few keys. */
     if (count > 256) return 0;
@@ -553,17 +642,17 @@ static int asf_credits(FILE *file, unsigned int left, int named, AudioTags *tags
         char key[96]; /* Only the name lives here. Pictures can stay on disk. */
         /* Two name-length bytes and four value-header bytes must fit. */
         if (left < 6 || fread(h, 1, 2, file) != 2) return 0;
-        unsigned int name = asf_short(h);
+        unsigned int name = little_short(h);
         /* Reject a name extending into the next object. */
         if (name > left - 6 || !asf_text(file, name, key) || fread(h, 1, 4, file) != 4) return 0;
         left -= 6 + name;
-        unsigned int size = asf_short(h + 2);
+        unsigned int size = little_short(h + 2);
         /* A value can never borrow bytes from the following object. */
         if (size > left) return 0;
         left -= size;
         char *field = NULL;
         /* Only type zero is text. Use album artist only as a fallback. */
-        if (asf_short(h) == 0) {
+        if (little_short(h) == 0) {
             /* Match known keys without guessing what a binary field means. */
             if (!strcasecmp(key, "WM/AlbumTitle")) field = tags->album;
             /* Use a named title when the fixed section was missing or shorter. */
@@ -588,7 +677,11 @@ static int asf_credits(FILE *file, unsigned int left, int named, AudioTags *tags
 
 </details>
 
-### [`audio_wma`](../src/audio/audio_format.c#L378)
+### [`audio_wma`](../src/audio/audio_format.c#L496)
+
+Compare hexadecimal identifiers 0161 and 0162. The first keeps WMA
+v2 on the PSP. The second identifies WMA Pro and requests FFmpeg
+when the channel count and rate pass inspection.
 
 Follow stream 1 from byte 54 of the stream properties to the rate at byte 58. A second stream or an encrypted stream fails before the audio worker loads a module. The folder scan passes NULL for tags.
 
@@ -597,6 +690,8 @@ Follow stream 1 from byte 54 of the stream properties to the rate at byte 58. A 
 
 ```c
 AudioHeader audio_wma(FILE *file, AudioTags *tags) {
+    AudioFormat fallback = AUDIO_UNKNOWN; /* Zero preserves the native WMA v2 route. */
+    unsigned int mono = 0; /* Only the stream description establishes channels. */
     /* ASF stores 16-byte identifiers in the following on-disk order.
      * The length after each identifier includes its own 24-byte header.
      * [0,16) identifier | [16,24) object bytes | [24,end) payload */
@@ -641,10 +736,22 @@ AudioHeader audio_wma(FILE *file, AudioTags *tags) {
             /* Stream 1 must be unencrypted audio with a WAVEFORMATEX
              * description at byte 54. Refuse multiple streams and video. */
             if (rate || size < 72 || fread(h, 1, 72, file) != 72 || memcmp(h, audio, 16) ||
-                asf_short(h + 48) != 1 || audio_little_word(h + 40) < 18 ||
-                audio_little_word(h + 40) > size - 54 || asf_short(h + 54) != 0x161 ||
-                asf_short(h + 56) != 2 || !asf_short(h + 66) || asf_short(h + 66) > 8192 ||
-                asf_short(h + 68) != 16) return empty;
+                little_short(h + 48) != 1 || audio_little_word(h + 40) < 18 ||
+                audio_little_word(h + 40) > size - 54) return empty;
+            unsigned int type = little_short(h + 54), channels = little_short(h + 56);
+            /* WMA v2 is still a firmware job. Only accept the stereo
+             * block sizes and sample precision that its buffers can hold. */
+            if (type == 0x161) {
+                /* Malformed v2 data must never be retried with another decoder. */
+                if (channels != 2 || !little_short(h + 66) || little_short(h + 66) > 8192 ||
+                    little_short(h + 68) != 16) return empty;
+            } else {
+                /* WAVE identifiers 160 and 162 (hex) mean v1 and Pro.
+                 * Voice is 0x0a. Lossless (163) has no decoder here. */
+                if (!channels || channels > 2 || (type != 0x160 && type != 0x162 && type != 10)) return empty;
+                fallback = type == 0x160 ? AUDIO_WMA1 : type == 0x162 ? AUDIO_WMAPRO : AUDIO_WMAVOICE;
+                mono = channels == 1;
+            }
             rate = audio_little_word(h + 58);
             /* Other rates cannot use our tested speaker configuration. */
             if (rate != 44100 && rate != 48000) return empty;
@@ -656,15 +763,19 @@ AudioHeader audio_wma(FILE *file, AudioTags *tags) {
     /* A missing duration or audio stream leaves no trustworthy stopping point. */
     if (!rate || !ms) return empty;
     /* Convert time back to pairs so the other readers share the same units. */
-    return (AudioHeader){rate, (ms * rate + 500) / 1000};
+    return (AudioHeader){rate, (ms * rate + 500) / 1000, fallback, 0, mono};
 }
 ```
 
 </details>
 
-### [`adts_rate`](../src/audio/audio_format.c#L459)
+### [`adts_rate`](../src/audio/audio_format.c#L592)
 
-Trace a 417-byte frame. The header takes seven bytes or nine with a checksum. Only 410 or 408 bytes go into the decoder. Bad lengths fail before subtraction.
+Read the last bit of byte 2 and the top two bits of byte 3 together.
+For Yuseiboushi they form 001, so the decoder gets a mono packet.
+Changing those bits to 110 would request six channels and stop the
+reader. The channel count never changes the header size. A 417-byte
+frame leaves 410 bytes of music, or 408 with a checksum.
 
 <details>
 <summary>Read the full function</summary>
@@ -675,10 +786,13 @@ static unsigned int adts_rate(const unsigned char *h, unsigned int *size) {
      * The high profile bits 01 mean LC. The low two bits of the last
      * byte must be zero so a frame contains exactly one raw block. */
     if (h[0] != 255 || (h[1] & 0xf6) != 0xf0 || (h[2] >> 6) != 1 || (h[6] & 3)) return 0;
+    /* Join the last bit of byte 2 with the first two of byte 3.
+     * For mono, 0 followed by 01 makes 1. Stereo uses 0 then 10. */
     unsigned int channels = ((h[2] & 1) << 2) | (h[3] >> 6);
     unsigned int speed = (h[2] >> 2) & 15; /* Index 4 is 44.1 kHz, 3 is 48 kHz. */
-    /* The player reserves a stereo channel at one of these two speeds. */
-    if (channels != 2 || (speed != 3 && speed != 4)) return 0;
+    /* Zero would require a separate channel description. More than
+     * two channels would require mixing before speaker output. */
+    if ((channels != 1 && channels != 2) || (speed != 3 && speed != 4)) return 0;
     unsigned int total = ((h[3] & 3) << 11) | (h[4] << 3) | (h[5] >> 5);
     unsigned int header = h[1] & 1 ? 7 : 9; /* Optional two-byte CRC follows. */
     /* Reject zero audio and oversized frames before writing to the module. */
@@ -691,7 +805,7 @@ static unsigned int adts_rate(const unsigned char *h, unsigned int *size) {
 
 </details>
 
-### [`adts_packet`](../src/audio/audio_format.c#L489)
+### [`adts_packet`](../src/audio/audio_format.c#L625)
 
 Compare a complete packet followed by no bytes with one followed by three header bytes. Only the former can advance to the next song. A rate change also stops playback.
 
@@ -722,7 +836,10 @@ int adts_packet(FILE *file, unsigned int rate, unsigned char *packet) {
 
 </details>
 
-### [`audio_atrac`](../src/audio/audio_format.c#L86)
+### [`audio_atrac`](../src/audio/audio_format.c#L151)
+
+For MiniDisc, one channel means one 212-byte sound unit. Keep
+MONO with the duration. The other ATRAC readers admit stereo only.
 
 In a 44.1 kHz OMA, 20 30 gives 48 groups of eight bytes, or 384. Now try 28 FF in a plus file. Add one group before multiplying, giving 2,048 bytes. A file ending one byte early cannot supply a whole packet.
 
@@ -757,8 +874,10 @@ AudioHeader audio_atrac(FILE *file, AtracLayout *layout) {
         /* Refuse a half-written unit before publishing a playable rate. */
         if (size % bytes || fseek(file, 2048, SEEK_SET)) return empty;
         *layout = (AtracLayout){AUDIO_AT1, bytes, 512, size / bytes};
-        /* Count time in pairs, even when the input has only one channel. */
-        return (AudioHeader){44100, (uint64_t)layout->packets * 512};
+        /* A mono packet still lasts 512 pairs. Each AEA sound unit
+         * belongs to one channel. A single
+         * 212-byte unit per packet earns the MONO label. */
+        return (AudioHeader){44100, (uint64_t)layout->packets * 512, .mono = channels == 1};
     }
     /* A .at3 normally wraps its packets in a WAVE file. */
     if (!memcmp(h, "RIFF", 4) && !memcmp(h + 8, "WAVE", 4)) {
@@ -844,9 +963,28 @@ AudioHeader audio_atrac(FILE *file, AtracLayout *layout) {
 
 </details>
 
-### [`audio_probe`](../src/audio/audio_format.c#L520)
+### [`audio_probe`](../src/audio/audio_format.c#L748)
 
-A folder needs a speed badge before playback. Inspect a single header on the file thread, leaving a missing or damaged rate blank.
+A 192 kb/s AC-3 packet at 48 kHz holds 768 bytes. A 767-byte
+file fails before FFmpeg can conceal a missing byte. Without this
+check the queue can skip a damaged song as if it finished normally.
+
+The two high bits in byte 3 have different meanings. Binary 11
+means mono in MP3. In supported ADTS files binary 01 means mono.
+FLAC instead stores one less than the channel count. In all three
+cases return a single flag for the screens to use.
+
+An Ogg file begins with a page header. Look for packet type 1 and the word vorbis before reading its speed. A file starting with OpusHead inside that page gets [OPUS](opus-playback.md). The [Ogg reader](vorbis-playback.md#audio_ogg) skips video headers while looking for that packet. For Matroska and WebM, follow the [audio track](matroska.md#music_track)
+instead. Leave a missing or damaged rate blank.
+
+For a WAV row, pass a null pointer to [audio_wave](#audio_wave).
+Browse only needs the rate and length. Playback opens its own file and
+asks for the frame width as well, so a bookmark uses the right distance.
+
+For FLAC, follow [one real recording](007-formats.md#flac-recordings).
+The low bit of byte 20 holds the high bit of the stored depth. Combine
+it with the top four bits of byte 21, then add one. That distinguishes
+24-bit audio from 16-bit audio without touching the sample count.
 
 <details>
 <summary>Read the full function</summary>
@@ -863,21 +1001,95 @@ AudioHeader audio_probe(FILE *file, AudioFormat format) {
     /* Browse needs a rate without opening the decoder or reading tags. */
     if (format == AUDIO_AAC) return m4a_header(file, NULL, NULL);
     /* WAV has a variable number of sections before its audio. */
-    if (format == AUDIO_WAV) return wave_header(file);
-    unsigned char h[26];
+    if (format == AUDIO_WAV) return audio_wave(file, NULL);
+    unsigned char h[42]; /* Four signature bytes, four block bytes and all 34 STREAMINFO bytes. */
     AudioHeader empty = {0};
+    /* Known raw streams can show a rate without borrowing FFmpeg's heap.
+     * Parse familiar headers here. Other layouts leave
+     * unverified fields empty and go through the shared reader on Play. */
+    if (audio_uses_ffmpeg(format)) {
+        /* These fixed prefixes cover the rates in the comparison album. */
+        if (fread(h, 1, 32, file) != 32) return empty;
+        /* WavPack stores total pairs at byte 12 and a rate index in
+         * flag bits 23..26. All ones means an unknown total length. */
+        if (format == AUDIO_WV && !memcmp(h, "wvpk", 4)) {
+            unsigned int flags = audio_little_word(h + 24), index = (flags >> 23) & 15;
+            unsigned int pairs = audio_little_word(h + 12);
+            return (AudioHeader){index == 9 ? 44100 : index == 10 ? 48000 : 0,
+                                 pairs == UINT32_MAX ? 0 : pairs, .mono = !!(flags & 4)};
+        }
+        /* TTA stores channels at byte six, then bit depth, Hz and sample count. */
+        if (format == AUDIO_TTA && !memcmp(h, "TTA1", 4))
+            return (AudioHeader){audio_little_word(h + 10), audio_little_word(h + 14),
+                                 .mono = little_short(h + 6) == 1};
+        /* For MPEG-1 Layer II the high four bits in byte two choose
+         * kilobits per second. The next two choose the sample clock. */
+        if (format == AUDIO_MP2 && h[0] == 255 && (h[1] & 254) == 252) {
+            static const unsigned short kbps[] = {0,32,48,56,64,80,96,112,128,160,192,224,256,320,384,0};
+            unsigned int index = (h[2] >> 2) & 3, speed = kbps[h[2] >> 4];
+            /* Free format and other clocks need a more detailed parser. */
+            if (!speed || index > 1 || fseek(file, 0, SEEK_END)) return empty;
+            long size = ftell(file);
+            unsigned int hz = index ? 48000 : 44100;
+            /* Eight bits per byte divided by 1,000 gives a factor of 1/125. */
+            if (size <= 0) return empty;
+            return (AudioHeader){hz, (uint64_t)size * hz / (125 * speed), .mono = (h[3] >> 6) == 3};
+        }
+        /* AC-3 frame size codes come in pairs. At 48k each frame of
+         * 1,536 pairs lasts 32 ms. For example 192 kb/s means 768 bytes.
+         * At 44.1k the padding bit adds one 16-bit word to some frames. */
+        if (format != AUDIO_AC3 || h[0] != 11 || h[1] != 119 || h[5] >> 3 > 8 ||
+            (h[4] >> 6) > 1 || (h[4] & 63) > 37 || fseek(file, 0, SEEK_END)) return empty;
+        static const unsigned short rates[] = {32,40,48,56,64,80,96,112,128,160,
+                                                192,224,256,320,384,448,512,576,640};
+        unsigned int speed = rates[(h[4] & 63) >> 1];
+        unsigned int hz = h[4] & 64 ? 44100 : 48000;
+        unsigned int bytes = hz == 48000 ? 4 * speed : 2 * (320 * speed / 147 + (h[4] & 1));
+        long size = ftell(file);
+        /* The old decoder can conceal missing data. Reject a short first
+         * frame and incomplete fixed-length tracks before it can do so. */
+        if (size < (long)bytes || (hz == 48000 && size % bytes)) return empty;
+        return (AudioHeader){hz, (uint64_t)size * hz / (125 * speed), .mono = (h[6] >> 5) == 1};
+    }
+    /* Browse stops as soon as we know the rate. Only the chosen song
+     * needs a second search for the page that contains its credits. */
+    if (format == AUDIO_CONTAINER) {
+        /* Read the actual container marker. A renamed file must go
+         * through the same reader here and on the playback thread. */
+        if (matroska_candidate(file)) return matroska_header(file, NULL, NULL);
+        return audio_ogg(file, NULL);
+    }
     /* FLAC packs speed and sample count into a shared eight-byte field. */
     if (format == AUDIO_FLAC) {
-        /* Check the first block type and mandatory 34-byte payload size. */
-        if (fread(h, 1, 26, file) != 26 || memcmp(h, "fLaC", 4) ||
+        /* A partial STREAMINFO cannot confirm a song. Bit 7 of the
+         * block type marks the final metadata block, so ignore it. */
+        if (fread(h, 1, sizeof(h), file) != sizeof(h) || memcmp(h, "fLaC", 4) ||
             (h[4] & 127) || h[5] || h[6] || h[7] != 34) return empty;
-        /* Bytes [18,26) hold 20 rate bits, 8 channel/depth bits and
-         * 36 count bits. Start with four count bits then append four bytes. */
+        /* Block sizes put the high byte first. 12 00 in hexadecimal
+         * means 18 × 256 = 4,608 samples in each channel. */
+        unsigned int minimum = h[8] << 8 | h[9];
+        unsigned int maximum = h[10] << 8 | h[11];
+        /* STREAMINFO packs the fields across byte boundaries.
+         *
+         * [18,20)    byte 20     byte 21     [22,26)
+         * 16 R bits  RRRR CCCD   DDDD NNNN   32 N bits
+         *
+         * R is the rate. C and D store one less than the real channel
+         * count and depth. For 24-bit stereo they contain 1 and 23.
+         * N counts instants of sound, independent of channel count. */
         unsigned int rate = h[18] << 12 | h[19] << 4 | h[20] >> 4;
+        unsigned int channels = ((h[20] >> 1) & 7) + 1;
+        unsigned int bits = (((h[20] & 1) << 4) | (h[21] >> 4)) + 1;
+        /* Use the same limits as the decoder even if playback has not
+         * started. A rejected layout leaves the song row without badges. */
+        if (!flac_format_supported(rate, channels, bits, minimum, maximum)) return empty;
+        /* Start with the four high bits of the 36-bit sample count. */
         unsigned long long count = h[21] & 15;
         /* Each byte contributes eight more bits, ending just before the MD5. */
         for (int i = 22; i < 26; ++i) count = count << 8 | h[i];
-        return (AudioHeader){rate, count};
+        /* A mono FLAC will fill both speaker slots from one sample.
+         * Remember the original layout before that duplication. */
+        return (AudioHeader){rate, count, .mono = channels == 1};
     }
     /* Both MP3 and ADTS can begin with a ten-byte ID3 header. */
     if ((format != AUDIO_MP3 && format != AUDIO_ADTS) || fread(h, 1, 10, file) != 10) return empty;
@@ -905,21 +1117,56 @@ AudioHeader audio_probe(FILE *file, AudioFormat format) {
         unsigned int rate = adts_rate(h, &size);
         /* There is no duration table. Avoid scanning the whole album. */
         if (!rate || fseek(file, first, SEEK_SET)) return empty;
-        return (AudioHeader){rate, 0};
+        /* adts_rate accepted only one or two channels. Their high
+         * bit is zero, leaving 01 or 10 in byte 3's top two bits. */
+        return (AudioHeader){rate, 0, .mono = (h[3] >> 6) == 1};
     }
     /* Require MPEG-1 Layer III. The last bit only signals a checksum. */
     if (h[0] != 255 || (h[1] & 254) != 250) return empty;
     /* Bits 3 and 2 select the rate. Index three is reserved. */
     static const unsigned int rates[] = {44100, 48000, 32000, 0};
-    return (AudioHeader){rates[(h[2] >> 2) & 3], 0};
+    unsigned int rate = rates[(h[2] >> 2) & 3];
+    /* In MP3 the top two bits of byte 3 give the channel mode.
+     * Only binary 11 is mono. Joint stereo still carries two ears.
+     * A reserved speed leaves every header-derived badge blank. */
+    if (!rate) return empty;
+    return (AudioHeader){rate, 0, .mono = (h[3] >> 6) == 3};
 }
 ```
 
 </details>
 
-### [`flac_header`](../src/codecs/flac.c#L54)
+### [`flac_format_supported`](../src/audio/flac_format.c#L26)
 
-Check the depth and channel count before accepting any sound. A 24-bit file would overflow our 16-bit samples, so the rate stays zero and setup fails.
+Try a 24-bit mono recording at 48,000 Hz with 4,096 samples per block.
+Every condition holds. Change the block size to 8,192 and the last test
+fails. Browse leaves the badges blank and playback rejects the file
+before any samples reach the speakers. Both workers use this check with
+numbers they read independently, so pressing × early gives the same answer.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+int flac_format_supported(unsigned int rate, unsigned int channels, unsigned int bits,
+                          unsigned int minimum, unsigned int maximum) {
+    /* Every line must hold. The last comparison protects the fixed
+     * frame buffer even if the file advertises a much larger block. */
+    return (rate == 44100 || rate == 48000) &&
+           (channels == 1 || channels == 2) &&
+           (bits == 16 || bits == 24) &&
+           minimum >= 16 && minimum <= maximum && maximum <= FLAC_MAX_PAIRS;
+}
+```
+
+</details>
+
+### [`flac_header`](../src/codecs/flac.c#L58)
+
+For Aisai, libFLAC reports one channel, 24 bits per sample and
+48,000 samples per second. Remember all three before a seek can
+deliver a frame. If the maximum block size is too large, leave the
+rate at zero so Open fails before any sample can be copied.
 
 <details>
 <summary>Read the full function</summary>
@@ -932,10 +1179,15 @@ static void flac_header(const FLAC__StreamDecoder *decoder, const FLAC__StreamMe
     /* Other tags, including pictures, cannot change the playback format. */
     if (block->type != FLAC__METADATA_TYPE_STREAMINFO) return;
     const FLAC__StreamMetadata_StreamInfo *info = &block->data.stream_info;
-    /* Leaving rate at zero makes flac_open reject unsupported recordings. */
-    if (info->channels != 2 || info->bits_per_sample != 16 ||
-        info->max_blocksize > MAX_PAIRS) return;
+    /* Cross can arrive before the badge scan. Check the file ourselves.
+     * Leaving rate at zero makes flac_open reject an unsupported song. */
+    if (!flac_format_supported(info->sample_rate, info->channels, info->bits_per_sample,
+                               info->min_blocksize, info->max_blocksize)) return;
     rate = info->sample_rate;
+    channel_count = info->channels;
+    depth = info->bits_per_sample;
+    /* FLAC counts samples per channel. A mono sample also makes one
+     * stereo pair, so duplicating it does not change the song length. */
     remaining = info->total_samples;
     known_length = remaining != 0;
 }
@@ -943,9 +1195,14 @@ static void flac_header(const FLAC__StreamDecoder *decoder, const FLAC__StreamMe
 
 </details>
 
-### [`flac_frame`](../src/codecs/flac.c#L81)
+### [`flac_frame`](../src/codecs/flac.c#L92)
 
-libFLAC gives us a left array and a right array. Pair three becomes elements six and seven in the one array the PSP expects.
+Take the 24-bit test value 0x200080. Keeping the low two bytes would
+give 0x0080, only 128. Shift eight places to the right first and the
+result is 0x2000, or 8,192. A negative sample keeps its sign. For mono,
+both pointers read the same array and slots six and seven receive the
+same value. A later frame claiming a different number of channels fails
+before the code takes either address.
 
 <details>
 <summary>Read the full function</summary>
@@ -956,14 +1213,30 @@ static FLAC__StreamDecoderWriteStatus flac_frame(const FLAC__StreamDecoder *deco
     (void)decoder;
     (void)context;
     const FLAC__FrameHeader *h = &frame->header;
-    /* Check each actual frame too. A bad file could contradict its header. */
-    if (h->channels != 2 || h->bits_per_sample != 16 || h->sample_rate != rate ||
-        !h->blocksize || h->blocksize > MAX_PAIRS) return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
-    /* Advance one pair at a time and stop before the first missing sample. */
+    /* Reject a changed layout before taking a channel address. A short
+     * frame after seeking or at the end is safe if it fits our buffer. */
+    if (!rate || h->channels != channel_count || h->bits_per_sample != depth ||
+        h->sample_rate != rate || !h->blocksize || h->blocksize > FLAC_MAX_PAIRS)
+        return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+    /* Mono has only array 0, so both pointers read it. For stereo the
+     * last array is 1. Neither pointer survives this callback.
+     *
+     * mono    [A B C]         -> [A A B B C C]
+     * stereo  [A B C] [a b c] -> [A a B b C c]
+     */
+    const FLAC__int32 *left = channels[0];
+    const FLAC__int32 *right = channels[channel_count - 1];
+    /* PSP GCC preserves the sign on a signed right shift. Dropping
+     * eight bits maps -8,388,608 to -32,768 and 8,388,607 to 32,767.
+     * A shift of zero preserves every bit of 16-bit input. */
+    unsigned int shift = depth - 16;
+    /* Each instant fills two slots, up to the last sample of this frame.
+     * Pair 3 occupies slots 6 and 7, even when the source is mono. */
     for (unsigned int i = 0; i < h->blocksize; ++i) {
-        decoded[2 * i] = channels[0][i];
-        decoded[2 * i + 1] = channels[1][i];
+        decoded[2 * i] = (int16_t)(left[i] >> shift);
+        decoded[2 * i + 1] = (int16_t)(right[i] >> shift);
     }
+    /* Give flac_read the whole converted range, starting at pair zero. */
     first = 0;
     ready = h->blocksize;
     return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
@@ -972,7 +1245,7 @@ static FLAC__StreamDecoderWriteStatus flac_frame(const FLAC__StreamDecoder *deco
 
 </details>
 
-### [`flac_open`](../src/codecs/flac.c#L128)
+### [`flac_open`](../src/codecs/flac.c#L155)
 
 Five seconds at 48 kHz means skip 240,000 pairs. Reset the frame cursor before asking libFLAC to seek. Resetting it afterwards could lose the samples returned during that seek.
 
@@ -981,7 +1254,9 @@ Five seconds at 48 kHz means skip 240,000 pairs. Reset the frame cursor before a
 
 ```c
 static int flac_open(const char *path, unsigned int second) {
-    first = ready = rate = 0;
+    /* A second FLAC reuses the module. Until its own header succeeds
+     * it must have no samples, channel pointers or settings to reuse. */
+    first = ready = rate = channel_count = depth = 0;
     failed = known_length = 0;
     remaining = 0;
     flac = FLAC__stream_decoder_new();
@@ -992,8 +1267,9 @@ static int flac_open(const char *path, unsigned int second) {
         !FLAC__stream_decoder_process_until_end_of_metadata(flac) || failed) return -1;
     /* Widen before multiplying so a long recording cannot wrap to zero. */
     uint64_t skip = (uint64_t)second * rate;
-    /* Reject unsupported recordings and positions beyond the final pair. */
-    if ((rate != 44100 && rate != 48000) || (known_length && skip >= remaining)) return -1;
+    /* The shared format check publishes a nonzero rate only on success.
+     * A bookmark at or beyond the end also leaves nothing playable. */
+    if (!rate || (known_length && skip >= remaining)) return -1;
     /* At zero we are already at the start. An unsuccessful seek must
      * reach the player's normal bookmark recovery instead of restarting. */
     if (skip && (!FLAC__stream_decoder_seek_absolute(flac, skip) || failed)) return -1;
@@ -1005,7 +1281,7 @@ static int flac_open(const char *path, unsigned int second) {
 
 </details>
 
-### [`flac_read`](../src/codecs/flac.c#L160)
+### [`flac_read`](../src/codecs/flac.c#L190)
 
 A 4,608-pair frame gives four full blocks and a tail of 512 pairs. Keep that tail until the worker asks for another block. A missing promised frame reports damage.
 
@@ -1051,7 +1327,7 @@ static int flac_read(int16_t *out) {
 
 </details>
 
-### [`flac_command`](../src/codecs/flac.c#L210)
+### [`flac_command`](../src/codecs/flac.c#L240)
 
 The player and library each have their own global data. Save the player’s data register, switch to the library for one call, then restore the original even on a failed file open.
 
@@ -1085,7 +1361,7 @@ static int flac_command(CodecCommand command, const char *path,
 
 </details>
 
-### [`module_start`](../src/codecs/flac.c#L244)
+### [`module_start`](../src/codecs/flac.c#L274)
 
 The PSP starts a user module with a copy of two fields. Check the version before writing through the supplied pointer. Only a compatible player gets a callable function and a C runtime.
 
@@ -1108,7 +1384,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`module_stop`](../src/codecs/flac.c#L266)
+### [`module_stop`](../src/codecs/flac.c#L296)
 
 The worker must close the file first. Once no decoder remains, the runtime can give back the private heap. A busy module refuses the stop.
 
@@ -1128,7 +1404,7 @@ int module_stop(SceSize args, void *argp) {
 
 </details>
 
-### [`flac_error`](../src/codecs/flac.c#L109)
+### [`flac_error`](../src/codecs/flac.c#L136)
 
 A damaged frame can be followed by another good one. Remember the damage so the worker can distinguish an error from normal completion.
 
@@ -1147,7 +1423,7 @@ static void flac_error(const FLAC__StreamDecoder *decoder, FLAC__StreamDecoderEr
 
 </details>
 
-### [`pcm_init`](../src/audio/pcm_reader.c#L86)
+### [`pcm_init`](../src/audio/pcm_reader.c#L85)
 
 Save the game folder on main. A Memory Stick song may be outside that folder. Only the game’s own codecs directory supplies executable code. A failed directory lookup leaves MP3 and WAV playable.
 
@@ -1157,7 +1433,7 @@ Save the game folder on main. A Memory Stick song may be outside that folder. On
 ```c
 void pcm_init(void) {
     /* Leave room for a separator and the final zero even for a long path. */
-    const char suffix[] = "codecs/flac.prx";
+    const char suffix[] = "codecs/ffmpeg.prx";
     if (!getcwd(module_path, sizeof(module_path) - sizeof(suffix))) {
         /* Without the app folder, external decoders cannot load. */
         module_path[0] = 0;
@@ -1170,14 +1446,14 @@ void pcm_init(void) {
     if (module_path[length - 1] != '/') module_path[length++] = '/';
     memcpy(module_path + length, suffix, sizeof(suffix));
     /* Keep the installation folder fixed. Only the worker changes the
-     * final eight characters, choosing flac.prx or a shorter codec name. */
+     * final ten characters, choosing ffmpeg.prx or a shorter codec name. */
     module_name = module_path + length + sizeof("codecs/") - 1;
 }
 ```
 
 </details>
 
-### [`pcm_release`](../src/audio/pcm_reader.c#L112)
+### [`pcm_release`](../src/audio/pcm_reader.c#L111)
 
 Close the song before stopping the module. Stop releases the private C runtime. Unload releases the instructions. A failed unload retains the ID for a later attempt.
 
@@ -1215,22 +1491,29 @@ void pcm_release(void) {
 
 </details>
 
-### [`load_flac`](../src/audio/pcm_reader.c#L148)
+### [`load_software`](../src/audio/pcm_reader.c#L151)
 
-The first song needs a load and a successful version check. The second can use the saved entry. A missing module returns zero so the queue stays on the selected row.
+A second FLAC can reuse the FLAC entry. A Vorbis song needs a different function, so compare the fixed module name before deciding to reuse it. A missing module returns zero so the queue stays on the selected row.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-static int load_flac(void) {
-    /* A second song in the same format avoids another Memory Stick read. */
-    if (entry) return 1;
+static int load_software(AudioFormat format) {
+    /* All module names fit the ten characters reserved by pcm_init.
+     * Always replace the old module before using a different decoder. */
+    const char *name = format == AUDIO_OPUS ? "opus.prx" :
+                       format == AUDIO_VORBIS ? "ogg.prx" : "flac.prx";
+    /* One library handles the whole fallback group. A change of format
+     * inside that group keeps the module but starts a fresh decoder. */
+    if (audio_uses_ffmpeg(format)) name = "ffmpeg.prx";
+    /* A second song using the same reader avoids another Memory Stick read. */
+    if (entry && !strcmp(module_name, name)) return 1;
     /* Finish any pending cleanup before asking for another copy. */
     if (module_id >= 0) pcm_release();
     /* No safe file location or a module still waiting for disposal. */
     if (!module_path[0] || module_id >= 0) return 0;
-    strcpy(module_name, "flac.prx"); /* A previous WMA may have changed it. */
+    strcpy(module_name, name);
     module_id = sceKernelLoadModule(module_path, 0, NULL);
     /* A missing file must leave the selection in Error, never Finished. */
     if (module_id < 0) return 0;
@@ -1252,70 +1535,7 @@ static int load_flac(void) {
 
 </details>
 
-### [`release_service`](../src/audio/pcm_reader.c#L183)
-
-Imagine the stop succeeds but the unload fails. The ID survives and running becomes zero. The next attempt skips stop and retries just the operation still owed.
-
-<details>
-<summary>Read the full function</summary>
-
-```c
-static void release_service(WmaService *service) {
-    /* A failed startup or a previous successful stop needs only unload. */
-    if (service->running) {
-        /* Sony's reader returns a successful stop without writing status.
-         * Start at zero so a missing optional result means success. */
-        int status = 0;
-        /* A refusal means its code may still be in use. Keep both flags. */
-        if (sceKernelStopModule(service->id, 0, NULL, &status, NULL) < 0 || status) return;
-        service->running = 0;
-        /* No future song may call a stopped module's import address. */
-        if (service == &loader_service) card_load = NULL;
-    }
-    /* Forget our ID only when the PSP has taken back that allocation. */
-    if (service->id >= 0 && sceKernelUnloadModule(service->id) >= 0) service->id = -1;
-}
-```
-
-</details>
-
-### [`start_service`](../src/audio/pcm_reader.c#L212)
-
-The first song obtains an ID and starts the module. A second song sees running and can use it immediately. A failed load never gives this player ownership of another program’s module.
-
-<details>
-<summary>Read the full function</summary>
-
-```c
-static int start_service(WmaService *service, const char *path, WmaLoad load) {
-    /* Changing songs must not issue another request for audio mode 3. */
-    if (service->running) return 1;
-    release_service(service);
-    /* Keep a failed unload visible instead of losing its ID. */
-    if (service->id >= 0) return 0;
-    /* A missing import must never become a call through address zero. */
-    if (!load) return 0;
-    service->id = load(path, 0, NULL);
-    /* A missing file or denied permission leaves all other codecs usable. */
-    if (service->id < 0) return 0;
-    /* Only the adapter needs a reply slot. The kernel copies its address
-     * during startup. Sony's reader and the mode helper take no arguments. */
-    WmaLoad *slot = service == &loader_service ? &card_load : NULL;
-    int status = 0; /* Modules without a startup function can leave this alone. */
-    int result = sceKernelStartModule(service->id, slot ? sizeof(slot) : 0,
-                                      slot ? &slot : NULL, &status, NULL);
-    /* A zero return means the PSP already removed a nonresident module.
-     * A failed start can leave a loaded image for the caller to release. */
-    if (!result) service->id = -1;
-    service->running = result > 0 && status == 0;
-    /* The WMA decoder still checks the helper's audio mode result. */
-    return service->running;
-}
-```
-
-</details>
-
-### [`prepare_wma`](../src/audio/pcm_reader.c#L247)
+### [`prepare_wma`](../src/audio/pcm_reader.c#L194)
 
 Try a missing helper beside the installed player. The file reader starts first, the second load fails and the worker returns the reader. Neither service can be chosen by a song tag.
 
@@ -1335,25 +1555,27 @@ static int prepare_wma(void) {
     strcpy(module_name, "wml.prx");
     /* A failed start can leave a loaded image behind. Release it before
      * returning the error so even a failed first song has a clean retry. */
-    if (!start_service(&loader_service, module_path, sceKernelLoadModule)) {
-        release_service(&loader_service);
+    if (!psp_service_start(&loader_service, module_path, sceKernelLoadModule, &card_load) || !card_load) {
+        card_load = NULL; /* A rejected startup cannot lend a callable address. */
+        psp_service_release(&loader_service);
         return 0;
     }
     strcpy(module_name, "wmb.prx"); /* Fixed name beside the player. */
     /* If the reader is absent, skip the kernel request entirely. */
-    if (start_service(&asf_service, "flash0:/kd/libasfparser.prx", card_load) &&
-        start_service(&boot_service, module_path, card_load)) return 1;
+    if (psp_service_start(&asf_service, "flash0:/kd/libasfparser.prx", card_load, NULL) &&
+        psp_service_start(&boot_service, module_path, card_load, NULL)) return 1;
     /* A partial launch cannot supply the two imports. Undo only our work. */
-    release_service(&boot_service);
-    release_service(&asf_service);
-    release_service(&loader_service);
+    psp_service_release(&boot_service);
+    psp_service_release(&asf_service);
+    card_load = NULL; /* Nothing may call the adapter once it stops. */
+    psp_service_release(&loader_service);
     return 0;
 }
 ```
 
 </details>
 
-### [`pcm_shutdown`](../src/audio/pcm_reader.c#L281)
+### [`pcm_shutdown`](../src/audio/pcm_reader.c#L230)
 
 Sleep and exit both collect the worker before calling here. If a decoder refuses to unload, the two addresses that its code needs stay usable.
 
@@ -1365,15 +1587,16 @@ void pcm_shutdown(void) {
     pcm_release();
     /* A stuck decoder can still call both services. Leave them intact. */
     if (module_id >= 0) return;
-    release_service(&boot_service);
-    release_service(&asf_service);
-    release_service(&loader_service);
+    psp_service_release(&boot_service);
+    psp_service_release(&asf_service);
+    card_load = NULL; /* Nothing may call the adapter once it stops. */
+    psp_service_release(&loader_service);
 }
 ```
 
 </details>
 
-### [`open_wma`](../src/audio/pcm_reader.c#L302)
+### [`open_wma`](../src/audio/pcm_reader.c#L252)
 
 Follow a selection from its card path to the module under the application folder. A missing ASF service stops setup before the audio library loads. The user can still select an MP3. See [the startup walkthrough](wma-startup.md) for the difference between PSPLink and the card.
 
@@ -1392,7 +1615,7 @@ static int open_wma(const char *path, unsigned int second) {
     AudioHeader header = audio_wma(file, NULL);
     fclose(file);
     /* Reject an unsupported stream or a position beyond its last sample. */
-    if (!header.rate || second > INT32_MAX / 1000 ||
+    if (audio_uses_ffmpeg(header.codec) || !header.rate || second > INT32_MAX / 1000 ||
         (uint64_t)second * header.rate >= header.frames) return -1;
     /* Browsing, unsupported files and invalid bookmarks stop before
      * this point. Only an actual WMA open can start the two services. */
@@ -1401,7 +1624,7 @@ static int open_wma(const char *path, unsigned int second) {
      * alive until after the decoder has returned its private memory. */
     if (sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC) < 0) return -1;
     av_loaded = 1;
-    strcpy(module_name, "wma.prx"); /* Fits the eight-character FLAC slot. */
+    strcpy(module_name, "wma.prx"); /* Fits the space reserved by pcm_init. */
     module_id = sceKernelLoadModule(module_path, 0, NULL);
     /* Loading can fail if the native ASF reader is absent. The common
      * cleanup below still releases the base audio library. */
@@ -1422,7 +1645,7 @@ static int open_wma(const char *path, unsigned int second) {
 
 </details>
 
-### [`open_atrac`](../src/audio/pcm_reader.c#L352)
+### [`open_atrac`](../src/audio/pcm_reader.c#L302)
 
 Trace the first second of an LP2 recording. Packet 43 starts at 44,032 pairs. The small difference from 44,100 lets playback start on a packet boundary. On a failed module load, follow pcm_close through the two firmware releases.
 
@@ -1476,9 +1699,13 @@ failed:
 
 </details>
 
-### [`open_aac`](../src/audio/pcm_reader.c#L407)
+### [`open_aac`](../src/audio/pcm_reader.c#L358)
 
-At ten seconds at 44.1 kHz the worker skips 430 M4A size entries or walks 430 ADTS packets. If the second file handle fails, follow the shared close path before the decoder loads.
+At ten seconds at 44.1 kHz the worker skips 430 LC sizes or 215 HE sizes
+in M4A or MP4. The first cursor can now read the next packet size while the
+second stays on the compressed music. If opening that second cursor
+fails, the first closes before the decoder loads. Standalone ADTS uses
+one cursor and walks the first 430 packets instead.
 
 <details>
 <summary>Read the full function</summary>
@@ -1491,6 +1718,7 @@ static int open_aac(const char *path, AudioFormat format, unsigned int second) {
     /* Without compressed music there is no reason to load a module. */
     if (!music) return -1;
     AudioHeader header;
+    AudioFormat profile = AUDIO_AAC; /* ADTS accepts only the LC layout. */
     /* Standalone files carry one size in front of each packet. */
     if (format == AUDIO_ADTS) {
         header = audio_probe(music, format);
@@ -1505,15 +1733,19 @@ static int open_aac(const char *path, AudioFormat format, unsigned int second) {
             if (adts_packet(music, adts_hz, NULL) <= 0) goto failed;
         }
     } else {
-        /* M4A stores sizes elsewhere, so it needs an independent cursor. */
+        /* M4A and MP4 store sizes elsewhere. This second cursor
+         * can read a length without losing our place in the music. */
         lengths = fopen(path, "rb");
         /* A failed second open still owes the first handle a close. */
         if (!lengths) goto failed;
         header = m4a_header(lengths, NULL, &stream);
+        profile = header.codec;
+        unsigned int pairs = profile == AUDIO_AAC ? CODEC_PAIRS : AAC_HE_PAIRS;
         uint64_t skip = (uint64_t)second * header.rate;
-        /* Check the bookmark against the declared duration and table. */
+        /* Count complete packets at the full rate. A near-end bookmark
+         * would overshoot by a factor of two using the LC divisor for HE. */
         if (!header.rate || skip >= header.frames ||
-            !m4a_position(lengths, music, &stream, skip / CODEC_PAIRS)) goto failed;
+            !m4a_position(lengths, music, &stream, skip / pairs)) goto failed;
     }
     /* The module imports the native decoder. Its library must load first. */
     if (sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC) < 0) goto failed;
@@ -1522,12 +1754,12 @@ static int open_aac(const char *path, AudioFormat format, unsigned int second) {
     module_id = sceKernelLoadModule(module_path, 0, NULL);
     /* Missing decoder files leave the selected song visible in error. */
     if (module_id < 0) goto failed;
-    AacLink link = {CODEC_VERSION, header.rate, &aac};
-    int status = -1; /* Startup must succeed and publish both addresses. */
+    AacLink link = {AAC_LINK_VERSION, header.rate, &aac, profile};
+    int status = -1; /* Require the input, output and decoder addresses. */
     int result = sceKernelStartModule(module_id, sizeof(link), &link, &status, NULL);
     started = result >= 0 && status == 0;
     /* The worker can now submit the first packet without another open. */
-    if (started && aac.packet && aac.decode) return header.rate;
+    if (started && aac.packet && aac.decode && aac.banks) return header.rate;
 failed:
     /* Both files and any partial module reservation belong to this open.
      * No speaker block has been submitted, so immediate close is safe. */
@@ -1538,7 +1770,7 @@ failed:
 
 </details>
 
-### [`read_aac`](../src/audio/pcm_reader.c#L468)
+### [`read_aac`](../src/audio/pcm_reader.c#L424)
 
 A silent warm-up result does not mean the track ended. Only advance the bank when the hardware has actually written a complete frame.
 
@@ -1550,7 +1782,8 @@ static int read_aac(int16_t *out) {
     /* Each attempt consumes one packet. Eight silent packets in a row
      * indicate a bad stream. Return control instead of waiting forever. */
     for (int attempt = 0; attempt < 8; ++attempt) {
-        /* Both layouts give the decoder one raw block, without headers. */
+        /* Both readers supply one raw block. The module adds a fresh
+         * seven-byte header only when the HE decoder needs one. */
         int bytes = adts_hz ? adts_packet(music, adts_hz, aac.packet) :
                               m4a_packet(lengths, music, &stream, aac.packet);
         /* A clean end before any result on this call is normal. An
@@ -1567,7 +1800,7 @@ static int read_aac(int16_t *out) {
 
 </details>
 
-### [`pcm_close`](../src/audio/pcm_reader.c#L492)
+### [`pcm_close`](../src/audio/pcm_reader.c#L449)
 
 Drain the audio channel first. The module owns a FLAC file, while WAV
 opens a stream that this function must close directly. Leave the code
@@ -1585,24 +1818,25 @@ void pcm_close(void) {
     if (music) fclose(music);
     lengths = music = NULL;
     adts_hz = 0; /* A following M4A must use its own size table. */
-    /* Only a successful WAV open gives us a file handle. */
+    /* Even a malformed WAV can have an open file. Release it before retrying. */
     if (wave) fclose(wave);
     wave = NULL;
     /* A module can close even a partially initialized decoder. */
     if (entry) entry(CODEC_CLOSE, NULL, 0, NULL);
     /* Drain first, then unload all one-song modules, including AT1.
      * Even a failed startup with no callback can leave a module ID.
-     * Only FLAC keeps its entry for reuse on the next track. */
+     * A software module keeps its entry for reuse on the next track. */
     if (av_loaded || (module_id >= 0 && !entry)) pcm_release();
 }
 ```
 
 </details>
 
-### [`pcm_open`](../src/audio/pcm_reader.c#L523)
+### [`pcm_open`](../src/audio/pcm_reader.c#L480)
 
-At 48 kHz a five-second bookmark skips 240,000 pairs. WAV moves 960,000
-bytes past the start of data. FLAC asks the loaded module for pair
+At 48 kHz a five-second bookmark skips 240,000 pairs. Move 960,000
+bytes into a stereo 16-bit WAV or 720,000 into a mono 24-bit WAV.
+An invalid header stops the calculation before any division by the frame width. Opus, FLAC or Vorbis asks the loaded module for pair
 240,000. Without the module the selection fails before reserving audio.
 
 <details>
@@ -1617,12 +1851,15 @@ int pcm_open(const char *path, AudioFormat format, unsigned int second) {
     if (format == AUDIO_AT1 || format == AUDIO_AT3 || format == AUDIO_AT3PLUS) return open_atrac(path, second);
     /* AAC and WMA own the hardware for one recording at a time. */
     if (format == AUDIO_AAC || format == AUDIO_ADTS) return open_aac(path, format, second);
-    /* WMA delivers its own blocks, so it never uses the WAV/FLAC banks. */
+    /* Native WMA v2 delivers its own blocks, so it never uses the WAV/FLAC banks. */
     if (format == AUDIO_WMA) return open_wma(path, second);
-    /* A following FLAC may reuse the previous FLAC reader. */
-    if (format == AUDIO_FLAC) {
+    int software = format == AUDIO_FLAC || format == AUDIO_VORBIS || format == AUDIO_OPUS;
+    /* All fallback formats fill the same pair of speaker banks. */
+    software = software || audio_uses_ffmpeg(format);
+    /* Only software decoders expose the common Open, Read and Close calls. */
+    if (software) {
         /* A missing module affects only this format. */
-        if (!load_flac()) return -1;
+        if (!load_software(format)) return -1;
         int rate = entry(CODEC_OPEN, path, second, NULL);
         /* Only the two supported stereo rates may reach the PSP channel. */
         if (rate == 44100 || rate == 48000) return rate;
@@ -1635,12 +1872,15 @@ int pcm_open(const char *path, AudioFormat format, unsigned int second) {
     wave = fopen(path, "rb");
     /* No handle means there is nothing to close. */
     if (!wave) return -1;
-    AudioHeader header = audio_probe(wave, format);
+    AudioHeader header = audio_wave(wave, &wave_bytes);
+    /* Count time in frames first. Widen before multiplying so an
+     * out-of-range bookmark cannot wrap to the start of the song. */
     uint64_t skip = (uint64_t)second * header.rate;
-    /* Reject invalid headers, positions beyond the end, offsets too big
-     * for fseek and failed seeks. Leave no open file on any of them. */
-    if ((header.rate != 44100 && header.rate != 48000) || skip >= header.frames ||
-        skip > INT32_MAX / 4 || (skip && fseek(wave, (long)(skip * 4), SEEK_CUR))) {
+    /* Only a valid header sets wave_bytes. Check it first, then keep
+     * the byte offset within the PSP's signed seek range. A failed
+     * seek closes the file so the normal bookmark recovery can retry. */
+    if (!header.rate || skip >= header.frames || skip > INT32_MAX / wave_bytes ||
+        (skip && fseek(wave, (long)(skip * wave_bytes), SEEK_CUR))) {
         pcm_close();
         return -1;
     }
@@ -1651,9 +1891,66 @@ int pcm_open(const char *path, AudioFormat format, unsigned int second) {
 
 </details>
 
-### [`pcm_read`](../src/audio/pcm_reader.c#L572)
+### [`read_wave`](../src/audio/pcm_reader.c#L537)
 
-The FLAC module fills the same bank WAV uses. If a song ends with ten
+Take a mono 24-bit sample stored as **80 00 20** in hexadecimal.
+The first byte carries the smallest detail. Keep **00 20** and write
+it twice. Both speakers receive 8,192. A six-byte frame instead supplies
+two different samples, so the second read starts three bytes farther on.
+If the last read is short, discard the whole unfinished bank.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static int read_wave(int16_t *out, unsigned int count) {
+    /* Reuse 1,536 bytes of audio thread stack for each group. Only
+     * the finished bank survives this call. Byte ranges exclude the end.
+     *
+     * input [0,256 × wave_bytes)    output [0,256 × 4) per group
+     * mono16   A B              -> A B A B
+     * mono24   x A B            -> A B A B
+     * stereo24 x A B y C D      -> A B C D
+     */
+    enum { GROUP = 256 };
+    unsigned char input[GROUP * 6];
+    unsigned char *dest = (unsigned char *)out;
+    /* Skip the low byte only for 24-bit samples. Mono reads the same
+     * two bytes twice. Stereo finds the second sample three bytes later. */
+    unsigned int low = wave_bytes == 2 ? 0 : 1;
+    unsigned int right = wave_bytes == 6 ? 3 : 0;
+    /* Consume one group at a time, shortening the last read to stop
+     * exactly before any pad byte or trailing album information. */
+    while (count) {
+        unsigned int take = count < GROUP ? count : GROUP;
+        /* Reject the entire bank on damage. A partial frame must never
+         * reach the speakers or trigger an automatic skip to the next song. */
+        if (fread(input, wave_bytes, take, wave) != take) return 0;
+        /* Each frame advances by its stored width. The destination
+         * always advances by four bytes for one left/right pair. */
+        for (unsigned int i = 0; i < take; ++i) {
+            const unsigned char *p = input + i * wave_bytes + low;
+            dest[0] = p[0];
+            dest[1] = p[1];
+            dest[2] = p[right];
+            dest[3] = p[right + 1];
+            dest += 4;
+        }
+        count -= take;
+    }
+    return 1;
+}
+```
+
+</details>
+
+### [`pcm_read`](../src/audio/pcm_reader.c#L585)
+
+For WAV, a four-byte frame fits the PSP exactly. Otherwise [read_wave](#read_wave)
+converts groups of up to 256 frames into the same output space.
+The FLAC module fills the same bank WAV uses. For HE-AAC the decoder
+lends a row twice that size. A return of 2,048 pairs fits that row
+and would fail the size check for a software decoder. If a song ends with ten
 pairs, append seven silent ones to reach the PSP minimum of seventeen.
 Return zero only for a clean end. A negative result stops the queue.
 
@@ -1667,7 +1964,7 @@ int pcm_read(int16_t **samples) {
      * would undo the two-buffer handoff verified in the WMA test. */
     if (wma_read) return wma_read(samples);
     /* Both ATRAC modules lend their own rows. A plus block would overrun the
-     * smaller AAC banks, so hand the address straight to the channel. */
+     * smaller WAV banks, so hand the address straight to the channel. */
     if (atrac.decode) {
         /* Only reaching the declared end between blocks advances the queue. */
         if (!track.packets) return 0;
@@ -1685,25 +1982,35 @@ int pcm_read(int16_t **samples) {
         /* A file containing only a warm-up packet never played. */
         return -1;
     }
-    int16_t *out = output[bank];
+    /* Each row holds two values per instant. The same index picks
+     * either the module's 8 KiB AAC bank or the player's 4 KiB row.
+     * Only a successful read below swaps their roles. */
+    int16_t *out = aac.decode ? aac.banks[bank] : output[bank];
     unsigned int count;
-    /* WAV stores the same left/right layout that the PSP expects. */
+    /* Every supported WAV frame yields one pair, even for mono. */
     if (wave) {
         /* Do not play any tags following the data section. */
         if (!remaining) return 0;
         count = remaining < CODEC_PAIRS ? remaining : CODEC_PAIRS;
-        /* A short read before the promised end means the WAV is damaged. */
-        if (fread(out, 4, count, wave) != count) return -1;
+        /* Only 16-bit stereo has the PSP's exact four-byte layout.
+         * Keep its single direct read and avoid the conversion buffer. */
+        if (wave_bytes == 4) {
+            /* The header promised this many complete pairs. */
+            if (fread(out, 4, count, wave) != count) return -1;
+        } else if (!read_wave(out, count)) {
+            /* The conversion stopped early. Discard the incomplete bank. */
+            return -1;
+        }
         remaining -= count;
     } else {
-        /* AAC fills this bank through the Media Engine. FLAC fills
-         * the same bank in software. Both require a live module. */
+        /* AAC fills this bank through the Media Engine. A CPU decoder fills
+         * the player's smaller bank in software. Both require a live module. */
         if (!entry && !aac.decode) return -1;
         int pairs = aac.decode ? read_aac(out) : entry(CODEC_READ, NULL, 0, out);
         /* Preserve the distinction between a clean end and corruption. */
         if (pairs <= 0) return pairs;
         /* Never submit more than one bank to the PSP. */
-        if (pairs > CODEC_PAIRS) return -1;
+        if (pairs > (aac.decode ? AAC_HE_PAIRS : CODEC_PAIRS)) return -1;
         count = pairs;
     }
     /* A tiny last block needs at least 17 stereo pairs for the PSP. */
@@ -1719,9 +2026,9 @@ int pcm_read(int16_t **samples) {
 
 </details>
 
-### [`decoder_open`](../src/audio/decoder.c#L301)
+### [`decoder_open`](../src/audio/decoder.c#L302)
 
-The next WAV or MP3 releases cached FLAC code before setting up its own
+The next WAV or MP3 releases cached Opus, FLAC or Vorbis code before setting up its own
 reader. Each new MP3 starts with no verified final byte. Only failures
 returned by sceMp3InitResource and sceMp3Init request a fresh native
 start. A bad path or invalid file header fails directly.
@@ -1744,12 +2051,34 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
      * nothing, so neither early return should invoke cleanup. */
     if (!path || stage != CLOSED) return -1;
     AudioFormat format = audio_format(path);
-    /* Reuse the resident module between two FLACs. WAV, AAC, ATRAC, WMA and
-     * MP3 can give it back before reserving any playback resources. */
-    if (format != AUDIO_FLAC) pcm_release();
-    /* WAV already contains samples. FLAC and ATRAC1 use the CPU.
+    /* Cross can start a song before Browse finishes its badges.
+     * Inspect this worker's own file so a stale row cannot choose the
+     * wrong module. Close it before the decoder opens its own stream. */
+    if (format == AUDIO_CONTAINER || format == AUDIO_AAC || format == AUDIO_WMA ||
+        format == AUDIO_AC3) {
+        FILE *file = fopen(path, "rb");
+        /* A missing file cannot provide a decoder choice. */
+        if (!file) return -1;
+        AudioHeader header = audio_probe(file, format);
+        fclose(file);
+        /* Reject a partial AC-3 frame before FFmpeg can turn it into
+         * concealed audio and advance past the failed song. */
+        if (format == AUDIO_AC3 && !header.rate) return -1;
+        /* A shared extension can identify a dedicated reader or FFmpeg.
+         * Keep AAC profiles and WMA v2 on their original hardware paths. */
+        if (format == AUDIO_CONTAINER || audio_uses_ffmpeg(header.codec)) format = header.codec;
+        /* Unsupported Ogg streams must never fall through to MP3 startup. */
+        if (format == AUDIO_UNKNOWN) return -1;
+    }
+    /* One FFmpeg module survives AC-3 to ALAC. The loader compares
+     * module names before reusing it for the next software song. */
+    int software = format == AUDIO_FLAC || format == AUDIO_VORBIS ||
+                   format == AUDIO_OPUS || audio_uses_ffmpeg(format);
+    /* Return that memory before a different playback path starts. */
+    if (!software) pcm_release();
+    /* WAV already contains samples. Opus, Vorbis, FLAC and ATRAC1 use the CPU.
      * WMA, ATRAC3, ATRAC3plus and AAC use native modules. All bypass MP3 setup. */
-    if (format == AUDIO_WAV || format == AUDIO_FLAC || format == AUDIO_WMA ||
+    if (format == AUDIO_WAV || software || format == AUDIO_WMA ||
         format == AUDIO_AAC || format == AUDIO_ADTS || format == AUDIO_AT3 || format == AUDIO_AT1) {
         int speed = pcm_open(path, format, *second);
         /* A failed reader has already cleaned up. Keep CLOSED for retry. */
@@ -1876,7 +2205,7 @@ failed:
 
 </details>
 
-### [`stream_start`](../src/audio/decoder.c#L82)
+### [`stream_start`](../src/audio/decoder.c#L83)
 
 Many MP3s begin with an ID3 tag, a section containing information such as
 the title. The first ten bytes tell us how much to skip. For example, a tag
@@ -1923,7 +2252,7 @@ static int stream_start(int fd) {
 
 </details>
 
-### [`resume_start`](../src/audio/decoder.c#L142)
+### [`resume_start`](../src/audio/decoder.c#L143)
 
 At 44,100 Hz the 300-second mark falls in packet 11,484. Walk packet lengths, keeping the byte position of packet 11,474. The decoder reads those ten earlier packets silently. This extra read happens only when resuming a saved time. An unknown header or shorter file resets the start to zero.
 
@@ -1994,7 +2323,7 @@ static int resume_start(int start, int end, unsigned int seconds, DecoderRunning
 
 </details>
 
-### [`refill`](../src/audio/decoder.c#L215)
+### [`refill`](../src/audio/decoder.c#L216)
 
 On the PSP, the final Kaizin read began at byte 2,353,064 and supplied 6,687 bytes. Their sum equals the file size, 2,359,751. Set the flag only after the firmware accepts those bytes.
 
@@ -2046,7 +2375,7 @@ static int refill(int fd, int handle) {
 
 </details>
 
-### [`decoder_read`](../src/audio/decoder.c#L452)
+### [`decoder_read`](../src/audio/decoder.c#L475)
 
 Both MP3 end values need that final-byte flag. Without it the caller receives DECODER_RETRY. WAV and FLAC count their own samples separately.
 
@@ -2107,7 +2436,7 @@ int decoder_read(int16_t **samples) {
 
 </details>
 
-### [`decoder_close`](../src/audio/decoder.c#L258)
+### [`decoder_close`](../src/audio/decoder.c#L259)
 
 For example, we might open a file and discover it contains only a title and
 no sound. Then the file is the only thing to close. A fully playing song

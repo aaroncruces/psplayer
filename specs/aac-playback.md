@@ -1,8 +1,71 @@
 # AAC in the regular player
 
+## HE-AAC music
+
+In **Kaizin Formats → HE AAC Music**, play Bouto and watch the next row
+as Yoku begins. Both files say 44.1k. The first says HE-AAC1. The second
+says HE-AAC2 and **MONO**. The profile and rate describe the file.
+MONO tells you what the PSP will play. The v2 file carries stereo
+instructions, but the [PSP-3000 comparison](he-aac.md) found the same
+samples in both ears. The emulator can reconstruct stereo from that file.
+
+| Track | Full rate | Profile | PSP output |
+| --- | --- | --- | --- |
+| Bouto | 44.1 kHz | v1 | Stereo |
+| Yoku | 44.1 kHz | v2 | Mono |
+| Gunjo Sanka | 48 kHz | v1 | Stereo |
+| Ao No Waltz | 48 kHz | v2 | Mono |
+
+The four 30-second M4A files were encoded locally from the private WAV
+album. Only compressed packets are on this playback path. The earlier
+WAV replays let the listener compare the outputs of different decoders.
+
+```mermaid
+flowchart TD
+    A[Read the AAC configuration] --> B{Declared recording type}
+    B -->|LC at full rate| C[1024 pairs per packet]
+    B -->|Explicit HE| D[Check half rate core and full rate extension]
+    B -->|Half rate alone| E[No badge and Cannot play on selection]
+    D -->|Stereo core| F[HE-AAC1]
+    D -->|Mono core plus stereo instructions| G[HE-AAC2 and MONO]
+    F --> H[Prefix each packet with seven header bytes]
+    G --> H
+    H --> I[Media Engine produces 2048 pairs]
+    I --> J[Submit one bank and fill the other]
+    C --> J
+```
+
+At 44,100 pairs per second, a ten-second bookmark covers 441,000
+pairs. Skip 215 complete HE packets, each carrying 2,048 pairs.
+The next packet begins at pair 440,320, about 15 milliseconds before
+the requested position. Using the LC count of 430 packets would
+land near twenty seconds. The player seeks to packet boundaries
+and leaves encoder padding intact.
+
+**Automated checks.** FFprobe identified both stereo source profiles.
+For each song, the host reader matched every compressed byte from
+the beginning, the ten-second bookmark and the final packet. PPSSPP
+resumed Bouto at ten seconds, submitted 434, 650, 706 and 707 full
+blocks and released the channel four times. The first file has 649
+packets, so 649 minus 215 explains its shorter run.
+See the [repeatable checks](003-playback-tests.md#he-aac).
+
+**Listening check.** The listener tried the music in the regular
+PSPLink player on the PSP-3000 and reported that it sounded awesome.
+This is an overall listening verdict. The earlier signal comparison
+establishes the v2 mono limitation. A separate launch of the installed
+package from Game remains unverified.
+
+## AAC-LC music
+
+The AAC-LC badge identifies the original low-complexity profile.
+Look for it on M4A, music-only MP4 and standalone ADTS songs.
+[MONO](007-formats.md#mono-badges) appears beside a one-channel song.
+HE-AAC1 and HE-AAC2 keep their own artwork.
+
 Go to **Kaizin Formats → AAC M4A** and choose a song with ×. The first
 test track is Kaizin at 44.1 kHz. The second is Kaikai Kitan at 48 kHz.
-Use L or R to see the credits, duration and folder cover. The chip warning
+Press R twice to see the credits, duration and folder cover. The chip warning
 stays off because the PSP's Media Engine decodes the sound. Only the PC
 uses FFmpeg to turn the existing private WAV comparison into AAC-LC.
 
@@ -16,8 +79,8 @@ place. A missing decoder should give the same result for a supported file.
 
 ```mermaid
 flowchart TD
-    File[Browse sees an M4A] --> Check[Check audio description and table bounds]
-    Check --> Valid{Stereo AAC-LC at 44.1 or 48 kHz?}
+    File[Browse sees M4A or MP4] --> Check[Check one sound track and its table bounds]
+    Check --> Valid{Supported AAC at 44.1 or 48 kHz?}
     Valid -->|Yes| Row[Rate and AAC badges]
     Valid -->|No| Unknown[Filename without an AAC badge]
     Row --> Press[Press Cross]
@@ -46,21 +109,128 @@ would cross its end. The reader rejects it before calling the hardware.
 The [loader](playback-review.md#open_aac) reserves Sony's audio library
 only after the file checks succeed. The [read loop](playback-review.md#read_aac)
 can consume a few packets before the first audible output. The module
-owns a 1,536-byte aligned input and a 65-word firmware context. It uses
-the player's existing pair of 4 KiB output banks. No new output banks or
-graphics pages are reserved. The memory figures exclude firmware workspace
-and C file buffers.
+owns a 1,600-byte aligned input and a 65-word firmware context. Each
+of its two 8 KiB output banks can fit a full HE block. Even LC has
+this headroom in case a file declares the wrong profile. The worker
+passes each row straight to the speaker and drains it before unloading
+the module. The extra 16 KiB of rows live only while AAC is loaded.
+The figures exclude firmware workspace and C file buffers.
 
 The [SDK](https://pspdev.github.io/pspsdk/pspaudiocodec_8h_source.html)
 calls this codec PSP_CODEC_AAC. The [PPSSPP 1.20.4 implementation](https://github.com/hrydgard/ppsspp/blob/v1.20.4/Core/HLE/sceAudiocodec.cpp#L237-L248)
 returns a sample count where the [firmware description](https://github.com/hrydgard/ppsspp/blob/master/Core/HLE/sceAudiocodec.cpp#L101-L106)
-uses bytes. A complete frame is 1,024 stereo pairs or 4,096 bytes.
+uses bytes. A complete LC frame is 1,024 pairs or 4,096 bytes. HE doubles both counts.
 
-## Scope of the first check
+## Mono AAC
 
-Use unprotected, non-fragmented music-only M4A with a single AAC-LC
-track, stereo, 1,024 pairs per packet, contiguous audio in one media
-box, per-packet sizes and 32-bit chunk offsets. The reader accepts
+Open **Kaizin Formats → AAC Mono** and press × on Heikousen. The
+same sound should reach both ears. Each excerpt lasts about 30 seconds.
+The middle transition changes both the file layout and the rate.
+
+| Row | Song | File | Expected rate |
+| --- | --- | --- | --- |
+| 1 | Heikousen | M4A | 44.1 kHz |
+| 2 | Shinkai | M4A | 48 kHz |
+| 3 | Yuseiboushi | ADTS .aac | 44.1 kHz |
+| 4 | Kotonoha | ADTS .aac | 48 kHz |
+
+The PC made these mono excerpts from the local stereo WAV files.
+On the PSP, Browse and playback both check the channel count. The
+[M4A reader](#aac_rate) checks once in the song description. The
+[ADTS reader](playback-review.md#adts_rate) checks every packet.
+Both allow one or two channels. A zero asks for a separate channel map
+that we do not read. Surround sound would need a mixing policy.
+
+The player passes the same compressed packet to the existing Media
+Engine decoder in either case. One packet still lasts 1,024 samples
+per channel. At 48 kHz, five seconds advance by 234 complete packets,
+with 384 samples left before the exact five-second mark. The existing
+bookmark starts at that preceding packet. Mono needs no extra speaker
+buffer, extra module or sample copying loop in the player.
+
+The [emulator checks](003-playback-tests.md#aac-in-browse) compared
+both ears. A separate host check matched the compressed bytes from
+the start, packet 215 and the last packet of each song to the file
+positions reported by ffprobe. The readers rejected 20 altered headers,
+including unsupported channel selections and profiles.
+
+**PSP-3000 listening check.** The listener confirmed good sound in
+PSPLink and noticed a similar change in character to the earlier mono
+WAV. The standalone package passed in PPSSPP. A separate Game menu
+launch on hardware remains untested for these four files.
+
+### What 16-bit output means
+
+The test files contain AAC-LC at a target of 96 kilobits per second.
+This describes the compressed data rate. After decoding, the player
+stores [signed 16-bit samples](../src/audio/pcm_reader.c#L43) and
+[submits the same buffer](../src/audio/audio_output.c#L69) to the PSP.
+Each LC block uses 1,024 instants × 2 ears × 2 bytes = 4,096 bytes.
+The file's bitrate cannot tell us how many bits each output sample uses.
+
+In a separate PPSSPP run, all four songs advanced to the end. Four
+banks per song gave 16,384 matching left and right pairs. Every bank
+used 247 to 255 distinct values in its low byte. If the player simply
+shifted eight-bit sound into the top half of each sample, that low
+byte would always be zero.
+
+The mono clips remove the original stereo separation. A separate
+floating-point decode on the PC also found a few peaks above full
+scale in all four excerpts. For Shinkai, 584 of the middle 1,344,000
+samples exceeded the nominal range. Those peaks could clip during
+conversion to integer output. This does not establish that the PSP
+clipped or identify the audible cause. For a cleaner listening comparison,
+use the same passage with matched levels and room below full scale.
+
+## Music-only MP4
+
+Open **Kaizin Formats → AAC MP4** and play the first row. Each pair
+uses the same 30 seconds of music, first in stereo and then in mono.
+The first pair is Yoruwahonoka at 44.1 kHz. The second is Aisai at
+48 kHz. The title stays the same within each pair because both copies
+carry the same song credits. The Browse filenames identify each mix.
+
+| Row | Source channels | Rate | PC measurement after decoding, RMS in dBFS |
+| --- | --- | --- | ---: |
+| 1 · Yoruwahonoka | Stereo | 44.1 kHz | −16.58 |
+| 2 · Yoruwahonoka | Mono | 44.1 kHz | −16.59 |
+| 3 · Aisai | Stereo | 48 kHz | −16.90 |
+| 4 · Aisai | Mono | 48 kHz | −16.90 |
+
+RMS measures average signal level. Zero dBFS is the full-scale
+reference. We matched the levels within each pair before encoding the
+local WAV excerpts. The largest decoded peak on the PC reached about
+70% of full scale. Player gain stays at 100%.
+
+[audio_format](playback-review.md#audio_format) sends both extensions
+to [m4a_header](#m4a_header). The filename can appear before the card
+has supplied its contents. An unsupported MP4 stays in the list without
+AAC or rate badges. Selecting it reports Cannot play. The audio worker
+performs the same check even if the listener pressed × before the badge
+appeared. The existing hardware decoder, buffers and theme handle both
+extensions. Only single-track music is supported.
+
+For a bookmark at 00:10 in row 1, the player advances by 430 complete
+packets. In PPSSPP the first song then supplied 863 of its 1,293 packets.
+The next three songs supplied 1,293, 1,408 and 1,408 respectively.
+The album reached Finished on Aisai with four audio channel releases.
+An independent PC check compared the reader with ffprobe at the start,
+ten seconds in and the final packet of each song. All 12 positions
+matched. Missing tracks, two sound tracks, a missing or incorrect
+handler and Apple Lossless were rejected.
+
+**PSP-3000 listening check.** The listener confirmed all four clips
+sounded good in the regular player through PSPLink. The standalone
+EBOOT passed the emulator checks. These clips have yet to be tested
+from the physical PSP Game menu.
+
+## Supported M4A and MP4 files
+
+Use unprotected, non-fragmented music-only M4A or MP4 with one track.
+The supported layouts are LC mono or stereo, explicit HE v1 with a
+stereo core and explicit HE v2 with a mono core. The rate must be
+44.1 or 48 kHz. The audio must occupy a single continuous media box
+with per-packet sizes and 32-bit chunk offsets. The reader accepts
 version-zero audio and timing headers below the PSP's 2 GiB signed
 file-position limit. The rate and time scale must match. It reads common
 title, artist and album fields and reuses the existing folder picture.
@@ -77,7 +247,7 @@ before every packet. The player needs only one file cursor.
 ```mermaid
 flowchart LR
     A[Skip optional ID3 tag] --> B[Read seven header bytes]
-    B --> C{LC stereo and same speed?}
+    B --> C{LC mono or stereo and same speed?}
     C -->|No| D[Cannot play]
     C -->|Yes| E[Skip checksum if present]
     E --> F[Pass only the compressed bytes to aac.prx]
@@ -136,7 +306,7 @@ utilization were not measured.
 
 ## Functions in m4a.c
 
-### [`big_word`](../src/audio/m4a.c#L35)
+### [`big_word`](../src/audio/m4a.c#L42)
 
 For 00 00 01 20 the first nonzero byte is worth 256. Adding the last 32 gives the 288-byte length used by the caller.
 
@@ -152,7 +322,7 @@ static unsigned int big_word(const unsigned char *p) {
 
 </details>
 
-### [`child`](../src/audio/m4a.c#L52)
+### [`child`](../src/audio/m4a.c#L59)
 
 A sibling with length 100 at position 20 moves us to 120. A sibling of length zero is rejected before we could visit the same position twice.
 
@@ -184,7 +354,7 @@ static Box child(FILE *file, Box parent, unsigned int skip, const char *name) {
 
 </details>
 
-### [`prefix`](../src/audio/m4a.c#L85)
+### [`prefix`](../src/audio/m4a.c#L92)
 
 A short stco can claim two chunks yet omit the second position. Check that all requested bytes are present before trusting a field.
 
@@ -201,15 +371,97 @@ static int prefix(FILE *file, Box box, unsigned char *out, unsigned int size) {
 
 </details>
 
-### [`aac_rate`](../src/audio/m4a.c#L103)
+### [`aac_profile`](../src/audio/m4a.c#L123)
 
-Follow the three nested records from tag 3 to tag 5. The same .m4a extension can describe Apple Lossless. A missing mp4a description leaves the rate unknown.
+The same channel field supplies the mono flag for both LC and HE.
+For LC, 12 08 in hexadecimal sets MONO and 12 10 clears it. A later
+validation failure discards the tentative answer.
+
+Read Yoku's first byte, hexadecimal EB. Its first five bits are 11101,
+or 29. The next four bits cross into the next byte and give index 7
+for 22,050 Hz. The extension supplies 44,100 Hz and the core has one
+channel. That earns HE-AAC2 and MONO. Remove the last two bytes and
+the check fails before it could read beyond the description.
+Ao No Waltz instead starts with an LC description followed by
+explicit instructions to recover treble and stereo. It earns the
+same profile with a 48k badge.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-static unsigned int aac_rate(FILE *file, Box description) {
+static AudioFormat aac_profile(const unsigned char *p, unsigned int size, unsigned int rate,
+                               unsigned int *mono) {
+    /* Only these two clocks have a tested speaker path and rate artwork. */
+    if (rate != 44100 && rate != 48000) return AUDIO_UNKNOWN;
+    unsigned int full = rate == 44100 ? 4 : 3; /* MPEG frequency indices. */
+    unsigned int core = full + 3; /* 7 means 22,050 Hz and 6 means 24,000 Hz. */
+    unsigned int bits = p[0] * 256u + p[1]; /* First 16 bits, high byte first. */
+    unsigned int type = bits >> 11; /* 2 for LC, 5 for HE v1, 29 for HE v2. */
+    unsigned int speed = (bits >> 7) & 15;
+    unsigned int channels = (bits >> 3) & 15; /* One or two channels in the core. */
+    /* Reject an external channel map and any layout needing a surround mix. */
+    if (channels != 1 && channels != 2) return AUDIO_UNKNOWN;
+    /* In LC this is the channel count of the song. In HE v2 the
+     * file also describes a stereo image, but the PSP plays the
+     * single core channel in both ears. Rejecting the profile below
+     * discards this tentative flag along with the rest of the header. */
+    *mono = channels == 1;
+    /* An HE type comes first in the explicit, hierarchical description.
+     * Four bytes are needed because the last required flag is bit 25. */
+    if (type == 5 || type == 29) {
+        /* Reject a short setting, the wrong core speed or an unexpected
+         * channel count before reading the extension. */
+        if (size < 4 || speed != core || channels != (type == 5 ? 2u : 1u)) return AUDIO_UNKNOWN;
+        unsigned int config = big_word(p);
+        /* The extension names the full rate and a normal LC core. The
+         * three flags after type 2 must all be zero for 1,024 core samples. */
+        if (((config >> 15) & 15) != full || ((config >> 7) & 255) != (2u << 3)) return AUDIO_UNKNOWN;
+        return type == 5 ? AUDIO_HE1 : AUDIO_HE2;
+    }
+    /* The remaining descriptions start with ordinary LC. A nonzero
+     * flag can request shorter frames or additional parsing. */
+    if (type != 2 || (bits & 7)) return AUDIO_UNKNOWN;
+    /* Some writers put a sync extension after those two bytes. The
+     * 11-bit marker 0x2b7, type 5 and the presence bit make 56 e5 8x.
+     * AAC-LC encoders can also write the marker with that bit clear. */
+    int sbr = size >= 5 && p[2] == 0x56 && p[3] == 0xe5 && (p[4] & 0x80);
+    /* Ordinary stereo or mono AAC has no rate doubling. A bare
+     * half-rate header gives us too little information to choose HE. */
+    if (!sbr) return speed == full ? AUDIO_AAC : AUDIO_UNKNOWN;
+    /* Confirm the extension doubles precisely the core speed we expect. */
+    if (speed != core || ((p[4] >> 3) & 15) != full) return AUDIO_UNKNOWN;
+    /* A second marker, 0x548 followed by a one, signals parametric
+     * stereo. It starts in the last three bits of byte 4. */
+    int ps = size >= 7 && (p[4] & 7) == 5 && p[5] == 0x48 && (p[6] & 0x80);
+    /* Only HE v2 combines a mono core with this stereo instruction. */
+    if (ps) return channels == 1 ? AUDIO_HE2 : AUDIO_UNKNOWN;
+    /* A mono core with no explicit stereo flag might be implicit v2.
+     * Accept only a clearly identified two-channel v1 recording here. */
+    return channels == 2 ? AUDIO_HE1 : AUDIO_UNKNOWN;
+}
+```
+
+</details>
+
+### [`aac_rate`](../src/audio/m4a.c#L189)
+
+Keep the profile and mono flag in the same temporary song description.
+If the record points outside its parent, returning zero prevents either
+field from appearing in Browse.
+
+Try Heikousen. Follow the three nested records from tag 3 to tag 5.
+The first two settings bytes are `12 08` in hexadecimal. Shift right by
+three and keep the lowest four bits to get one channel. Changing the
+second byte to `10` gives two channels. The reader passes the complete inner record to [aac_profile](#aac_profile).
+A six-channel description fails there. A truncated record fails here
+if the advertised length reaches past its enclosing record.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static unsigned int aac_rate(FILE *file, Box description, AudioHeader *song) {
     unsigned char h[128]; /* Bound the work for unusual private descriptors. */
     /* The first eight bytes contain flags and the number of descriptions. */
     if (!prefix(file, description, h, 8) || big_word(h + 4) != 1) return 0;
@@ -248,17 +500,18 @@ static unsigned int aac_rate(FILE *file, Box description) {
         if (tag == 4 && h[pos] != 0x40) return 0;
         pos += fixed;
     }
-    /* LC stereo with 1,024 pairs per frame. Reject explicit HE-AAC,
-     * mono and descriptions that disagree with the declared rate. */
-    unsigned int bits = h[pos - 2] * 256u + h[pos - 1];
-    /* Index 3 encodes 48 kHz. Index 4 encodes 44.1 kHz. */
-    return (rate == 44100 && bits == 0x1210) || (rate == 48000 && bits == 0x1190) ? rate : 0;
+    /* The loop consumed the first two settings bytes. Step back to
+     * include both and stop at the innermost record's exclusive end.
+     * No following metadata may supply a missing profile flag. */
+    song->codec = aac_profile(h + pos - 2, end - (pos - 2), rate, &song->mono);
+    /* Both screens and the audio worker need the full playback clock. */
+    return song->codec == AUDIO_UNKNOWN ? 0 : rate;
 }
 ```
 
 </details>
 
-### [`credit`](../src/audio/m4a.c#L161)
+### [`credit`](../src/audio/m4a.c#L248)
 
 The first eight bytes of a data item say what sort of value follows. Skip those bytes and reserve the last position in the title for a zero.
 
@@ -290,9 +543,23 @@ static void credit(FILE *file, Box list, const char *name, char *out) {
 
 </details>
 
-### [`m4a_header`](../src/audio/m4a.c#L195)
+### [`m4a_header`](../src/audio/m4a.c#L284)
 
-Find the same size table when moov comes before or after the sound. Browse asks for no labels, so it never needs to read the credits or open the decoder.
+Try Yuseiboushi.m4a in FFmpeg Shared. With a null packet cursor,
+the reader recognizes an `alac` entry and returns its rate and codec.
+A hardware AAC open needs a cursor, so the same file fails that request.
+
+A valid AAC-LC description can precede a broken packet table. Only
+the successful path returns the header containing MONO. The failure
+path returns a separate, empty result.
+
+Take row 1 in [AAC MP4](#music-only-mp4). The reader finds one track
+and checks bytes 8 through 11 inside its handler description. The four
+letters `soun` mean this track carries audio. Only then does the reader
+check the AAC profile and locate its packet sizes. A second track would
+make the assumption of consecutive music packets unsafe, so the
+reader returns a zero rate before opening the decoder. The same
+checks apply when the description follows the sound, as in row 2.
 
 <details>
 <summary>Read the full function</summary>
@@ -310,11 +577,36 @@ AudioHeader m4a_header(FILE *file, AudioTags *tags, M4aStream *stream) {
     Box movie = child(file, root, 0, "moov");
     Box data = child(file, root, 0, "mdat");
     Box track = child(file, movie, 0, "trak");
+    /* Search again starting just past the first track. The search
+     * expects an offset from the start of moov. A missing first
+     * track stops us before that subtraction could go below zero. */
+    if (!track.begin || child(file, movie, track.end - movie.begin, "trak").begin) return bad;
     Box media = child(file, track, 0, "mdia");
+    /* The track's handler describes what its packets carry. In hdlr,
+     * bytes [0,4) are version and flags, [4,8) are reserved and
+     * [8,12) must spell soun. A missing or different label leaves
+     * the row without a badge and stops playback before module load. */
+    if (!prefix(file, child(file, media, 0, "hdlr"), h, 12) || memcmp(h + 8, "soun", 4)) return bad;
     Box table = child(file, child(file, media, 0, "minf"), 0, "stbl");
-    unsigned int rate = aac_rate(file, child(file, table, 0, "stsd"));
-    /* A second track, including video, would need separate indexing. */
-    if (!rate || child(file, movie, track.end - movie.begin, "trak").begin) return bad;
+    /* Keep the profile and MONO together until every size and rate
+     * passes. Failure always returns the separate empty header. */
+    AudioHeader result = {0};
+    Box description = child(file, table, 0, "stsd");
+    unsigned int rate = aac_rate(file, description, &result);
+    /* A second kind of M4A contains Apple Lossless. Its sample entry
+     * stores channel count at byte 16 and a 16.16 Hz value at byte 24.
+     * Only the probe may report ALAC. Never feed it to the AAC worker. */
+    if (!rate) {
+        unsigned char entry[28];
+        /* A missing or short ALAC description leaves both routes unavailable. */
+        if (stream || !prefix(file, child(file, description, 8, "alac"), entry, sizeof(entry))) return bad;
+        rate = big_word(entry + 24) >> 16;
+        unsigned int channels = entry[16] * 256u + entry[17];
+        /* The player accepts one or two channels at its two output rates. */
+        if ((rate != 44100 && rate != 48000) || !channels || channels > 2) return bad;
+        result.codec = AUDIO_ALAC;
+        result.mono = channels == 1;
+    }
     /* A long recording can have a new chunk every MiB. Read only the
      * first two offsets here, leaving the rest on the card until needed. */
     Box offsets = child(file, table, 0, "stco");
@@ -345,7 +637,8 @@ AudioHeader m4a_header(FILE *file, AudioTags *tags, M4aStream *stream) {
      * Use the actual duration since the final packet can include padding. */
     if (!prefix(file, child(file, media, 0, "mdhd"), h, 20) || h[0] ||
         big_word(h + 12) != rate || !big_word(h + 16)) return bad;
-    AudioHeader result = {rate, big_word(h + 16)};
+    result.rate = rate;
+    result.frames = big_word(h + 16);
     /* Only playback needs the two starting positions. */
     if (stream) *stream = (M4aStream){sizes.begin + 12, start, count, data.end - start,
                                       chunks, offsets.begin + 16, next - start};
@@ -365,7 +658,7 @@ AudioHeader m4a_header(FILE *file, AudioTags *tags, M4aStream *stream) {
 
 </details>
 
-### [`packet_size`](../src/audio/m4a.c#L270)
+### [`packet_size`](../src/audio/m4a.c#L385)
 
 After the last byte of a chunk, read the next boundary and put the table cursor back. A length that crosses a boundary must fail before playback.
 
@@ -416,7 +709,7 @@ static int packet_size(FILE *index, M4aStream *stream) {
 
 </details>
 
-### [`m4a_position`](../src/audio/m4a.c#L322)
+### [`m4a_position`](../src/audio/m4a.c#L437)
 
 Two skipped packets require two four-byte lengths but only one jump in the audio. The worked example above gives the resulting position.
 
@@ -442,7 +735,7 @@ int m4a_position(FILE *index, FILE *data, M4aStream *stream, unsigned int skip) 
 
 </details>
 
-### [`m4a_packet`](../src/audio/m4a.c#L350)
+### [`m4a_packet`](../src/audio/m4a.c#L465)
 
 A short last read is a damaged packet. A normal end comes from an exhausted size table. The two answers must reach the queue separately.
 
@@ -466,9 +759,12 @@ int m4a_packet(FILE *index, FILE *data, M4aStream *stream, unsigned char *packet
 
 ## Functions in aac.c
 
-### [`aac_decode`](../src/codecs/aac.c#L45)
+### [`aac_decode`](../src/codecs/aac.c#L54)
 
-Compare the reported units with the actual output address. There is one block per frame regardless of which unit the service returns.
+Feed a 300-byte HE packet. The seven-byte prefix makes 307 bytes for
+the Media Engine. A result of 8,192 bytes on PSP or 2,048 pairs in
+PPSSPP describes the same amount of sound. A short result of 4,096
+would leave half the HE row stale, so the worker reports a failed song.
 
 <details>
 <summary>Read the full function</summary>
@@ -477,19 +773,27 @@ Compare the reported units with the actual output address. There is one block pe
 static int aac_decode(int16_t *output, unsigned int bytes) {
     void *previous; /* Saved player global pointer, valid for this call. */
     __asm__ volatile("move %0, $gp\n\tla $gp, _gp" : "=r"(previous) : : "memory");
+    /* The table gives the raw length. For HE, include the header
+     * itself in the 13-bit ADTS length. The longest total is 1,543,
+     * so the top two bits in byte 3 always stay zero. For example,
+     * 300 + 7 = 307 stores 38 in byte 4 and 3 in the top of byte 5. */
+    if (pairs == AAC_HE_PAIRS) {
+        bytes += ADTS_BYTES;
+        input[4] = bytes >> 3;
+        input[5] = ((bytes & 7) << 5) | 31; /* Start of the all-ones fullness field. */
+    }
     context[6] = (unsigned long)input;
-    context[7] = bytes; /* Also lets older emulators see the exact length. */
+    context[7] = bytes;
     context[8] = (unsigned long)output;
-    context[9] = CODEC_PAIRS * 4; /* Available bytes in, actual bytes out. */
+    context[9] = pairs * 4; /* Available bytes in, actual bytes out. */
     int result = -1;
-    /* AAC-LC always fills one 1,024-pair block after warm-up. Firmware
-     * reports 4,096 bytes. PPSSPP 1.20.4 reports 1,024 pairs in the same
-     * field. Accept only those complete-frame values or an empty result. */
+    /* The console counts bytes. PPSSPP 1.20.4 counts stereo pairs.
+     * A 4 KiB core-only result cannot qualify as full HE output. */
     if (sceAudiocodecDecode(context, PSP_CODEC_AAC) >= 0) {
         /* An empty output keeps the same bank available for another try. */
         if (!context[9]) result = 0;
-        /* Both conventions describe exactly 2,048 signed short values. */
-        else if (context[9] == CODEC_PAIRS * 4 || context[9] == CODEC_PAIRS) result = CODEC_PAIRS;
+        /* Both units must describe exactly one packet at the expected rate. */
+        else if (context[9] == pairs * 4 || context[9] == pairs) result = pairs;
     }
     __asm__ volatile("move $gp, %0" : : "r"(previous) : "memory");
     /* A negative result keeps the failed song selected for inspection. */
@@ -499,9 +803,12 @@ static int aac_decode(int16_t *output, unsigned int bytes) {
 
 </details>
 
-### [`module_start`](../src/codecs/aac.c#L78)
+### [`module_start`](../src/codecs/aac.c#L96)
 
-The loader supplies an address in the player. Only successful initialization publishes the input row and function there. A failed startup returns any reservation.
+Try Ao No Waltz at 48 kHz. Word 10 receives the 24 kHz core rate.
+Setting both option bytes in word 11 enables framed input and a full
+HE output row. Only successful initialization publishes the input,
+output and function addresses. A failed startup returns any reservation.
 
 <details>
 <summary>Read the full function</summary>
@@ -510,9 +817,32 @@ The loader supplies an address in the player. Only successful initialization pub
 int module_start(SceSize args, void *argp) {
     AacLink *link = argp;
     /* Reject an incompatible caller before following the result pointer. */
-    if (!link || args != sizeof(*link) || link->version != CODEC_VERSION || !link->decoder ||
+    if (!link || args != sizeof(*link) || link->version != AAC_LINK_VERSION || !link->decoder ||
         (link->rate != 44100 && link->rate != 48000)) return 1;
-    context[10] = link->rate;
+    unsigned int profile = link->profile;
+    /* A stale or unknown profile must not select a firmware mode. */
+    if (profile != AUDIO_AAC && profile != AUDIO_HE1 && profile != AUDIO_HE2) return 1;
+    int he = profile != AUDIO_AAC;
+    pairs = he ? AAC_HE_PAIRS : CODEC_PAIRS;
+    context[10] = he ? link->rate / 2 : link->rate;
+    /* The two bytes at offsets 0x2c and 0x2d request a framed input
+     * and a double-length output. Zero keeps LC on its raw path. */
+    context[11] = he ? 0x0101 : 0;
+    /* Both the PSP and PPSSPP accept HE in ADTS framing. Synthesize
+     * the fixed fields once from the verified music description.
+     *
+     *   ff f1 | LC + rate | channels | length | fullness | one block
+     *    0  1       2          3        4..5      5..6        6
+     */
+    if (he) {
+        unsigned int index = link->rate == 44100 ? 7 : 6; /* 22,050 or 24,000 Hz. */
+        unsigned int channels = profile == AUDIO_HE2 ? 1 : 2; /* v2 has a mono core. */
+        input[0] = 0xff;
+        input[1] = 0xf1; /* End of sync, MPEG-4, layer zero, no checksum. */
+        input[2] = 0x40 | (index << 2); /* LC core with the chosen frequency index. */
+        input[3] = channels << 6; /* Low two bits of the channel count. */
+        input[6] = 0xfc; /* End of fullness and zero additional blocks. */
+    }
     /* Query the workspace before requesting it. An unavailable decoder
      * leaves both the input row and function address unpublished. */
     if (sceAudiocodecCheckNeedMem(context, PSP_CODEC_AAC) < 0 ||
@@ -522,7 +852,8 @@ int module_start(SceSize args, void *argp) {
         sceAudiocodecReleaseEDRAM(context);
         return 1;
     }
-    link->decoder->packet = input;
+    link->decoder->packet = input + (he ? ADTS_BYTES : 0);
+    link->decoder->banks = banks;
     link->decoder->decode = aac_decode;
     /* The module must remain resident while these addresses are in use. */
     return 0;
@@ -531,7 +862,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`module_stop`](../src/codecs/aac.c#L109)
+### [`module_stop`](../src/codecs/aac.c#L151)
 
 The audio worker has already drained the channel. A failed release leaves the module present so its context survives a cleanup retry.
 

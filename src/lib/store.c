@@ -5,7 +5,9 @@
  * For the line active = blue under [theme] we want the word blue.
  * storeReadString() reads one line at a time, remembers which section it is
  * in and looks for the word active on the left of the equals sign. A
- * matching word in a different section is ignored.
+ * matching word in a different section is ignored. The same reader takes
+ * path=ms0:/MUSIC/A=B/Song.mp3 from [session]. Only the first equals
+ * sign separates the key, so the album name survives intact.
  *
  * The small helpers below remove spaces and split a line without making a
  * copy for each word. They all work on the same temporary array of
@@ -139,11 +141,26 @@ int storeReadString(
 	/* Default to an empty result so callers never read stale output. */
 	output[0] = '\0';
 
-	/* fgets reads until it finds a newline, fills the available space or
-	 * reaches the end. Each successful read replaces line. A very long line
-	 * can therefore arrive in pieces. A continue in this loop means read
-	 * again. End of file or a read error ends the search. */
-	while (fgets(line, sizeof(line), file) != NULL) {
+	/* Each pass consumes a whole line. A match, malformed input or
+	 * the end of the file finishes the search. The file stays open
+	 * so the caller can rewind it to ask for another key. */
+	for (;;) {
+		/* Read bytes from the buffered stream up to newline or EOF.
+		 * A final line without a newline is valid. Keep one byte free
+		 * for the zero that makes this array a C string. */
+		size_t used = 0;
+		int byte;
+		while ((byte = fgetc(file)) != EOF && byte != '\n') {
+			/* A zero inside a file could hide part of the name. An
+			 * oversized line could make its tail look like a new key.
+			 * Reject both before using any part of this line. */
+			if (!byte || used == sizeof(line) - 1) return 0;
+			line[used++] = (char)byte;
+		}
+		/* An I/O failure may have cut a song name in half. A clean
+		 * EOF with no remaining bytes means the key was absent. */
+		if (ferror(file) || (byte == EOF && !used)) return 0;
+		line[used] = 0;
 		char *text = trim(line);
 		char *equals;
 
@@ -205,8 +222,4 @@ int storeReadString(
 			return 1;
 		}
 	}
-
-	/* No match before the file ended or a read failed. The caller closes
-	 * this file and can try the next path. */
-	return 0;
 }

@@ -2,7 +2,7 @@
  * @file artwork.h
  * @brief Let the file worker borrow a picture reader for one album.
  *
- * Open a new album and cover.c first looks for ready-to-draw colors on
+ * At startup cover.c looks for ready-to-draw colors on
  * disk. Only a miss needs codecs/artwork.prx, the PSP module containing
  * the JPEG and PNG readers. Both sides include this description so they
  * agree on the size of the page and how to pass its address.
@@ -18,6 +18,9 @@
 
 /* Change the version when either the call or the picture layout changes.
  * Three paths leave room for cover.jpg, cover.jpeg and cover.png. */
+/* The player checks the space needed by the module's C allocator
+ * before asking the PSP to load it. Both sides count in KiB. */
+#define ARTWORK_HEAP_KIB (12 * 1024)
 enum { ARTWORK_VERSION = 1, ARTWORK_SOURCES = 3 };
 
 /**

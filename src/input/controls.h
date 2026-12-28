@@ -5,7 +5,13 @@
  * Main asks for one reading per turn, before changing screens. For example,
  * Cross gives Browse a Confirm action. Hold it as an album opens and
  * the next reading has no new action. The highlighted song stays silent.
+ * A held button still counts as activity so the folder stays on screen.
+ * Right in Browse sends Open Folder, which never selects a song. In
+ * Now Playing those same buttons mean play or pause, and next track.
  *
+ * L and R move one tab on every screen. Playlist has no local
+ * actions. In Settings, Cross and Right both choose a row. Circle and
+ * Left cancel. Neither screen can start a hidden Browse song.
  * The caller supplies a small record for this turn. Screens use the actions
  * in that record without knowing which PSP buttons produced them. HOLD is
  * separate so the display timer keeps running while all actions are locked.
@@ -20,18 +26,21 @@ typedef enum input_action {
     ACTION_UP          = 1u << 1, /**< Move to the preceding row. */
     ACTION_DOWN        = 1u << 2, /**< Move to the following row. */
     ACTION_CONFIRM     = 1u << 3, /**< Choose the highlighted folder or song. */
-    ACTION_SHOW_PLAYER = 1u << 4, /**< Open Now Playing even before choosing a song. */
+    ACTION_TAB_LEFT    = 1u << 4, /**< L moves to the tab on the left. */
     ACTION_PLAY_PAUSE  = 1u << 5, /**< Toggle pause. Now Playing can also start a song. */
     ACTION_STOP        = 1u << 6, /**< Stop and keep the selection for replay. */
     ACTION_PREVIOUS    = 1u << 7, /**< Request the preceding song in the queue. */
     ACTION_NEXT        = 1u << 8, /**< Request the following song in the queue. */
-    ACTION_EXIT        = 1u << 9  /**< Leave the app, even during startup. */
+    ACTION_EXIT        = 1u << 9, /**< Leave the app, even during startup. */
+    ACTION_OPEN_FOLDER = 1u << 10, /**< Enter a directory without activating a song. */
+    ACTION_TAB_RIGHT   = 1u << 11  /**< R moves to the tab on the right. */
 } InputAction;
 
 /** A successful reading can have zero actions and still report HOLD. */
 typedef struct input_sample {
     unsigned int actions; /**< Combine InputAction bits only for this turn. */
     int hold;             /**< 1 while the last good sample has HOLD down. */
+    int active;           /**< A button is down or just released. Restart the idle timer. */
 } InputSample;
 
 /** HOLD changes the screen in two stages. The initial zero leaves the
@@ -61,7 +70,7 @@ HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now);
  *
  * Call only from the main thread, including while checking for the demo.
  * This keeps a button held during startup from acting on the first screen.
- * Check the result before using either field. A failed read says nothing
+ * Check the result before using any field. A failed read says nothing
  * about whether the listener released a button. HOLD locks immediately.
  * The first open sample restores the picture without triggering SELECT
  * or other held keys. Fresh presses work from the next reading onward.

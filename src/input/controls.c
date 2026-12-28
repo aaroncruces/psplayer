@@ -10,6 +10,10 @@
  * reading between calls to tell a new press from a held button. The caller
  * owns the result and decides which actions can run together. Reading the
  * controller here never starts a song, changes screens or allocates memory.
+ * A held key keeps the idle timer from returning to Now Playing. Only
+ * the first reading requests a command, so one press opens one folder.
+ * Right in Browse can enter an album. Only Now Playing gives that press
+ * to the queue as Next, even if music continues beneath the folder list.
  * Slide HOLD back to the middle and the first good unlocked reading
  * wakes the display. A fresh button press works on the very next reading.
  * The system power switch is handled separately from game controls.
@@ -54,7 +58,7 @@ HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now) 
  * that moment cannot skip a song, but a fresh press works immediately.
  *
  * @param[out] sample Main's storage for the actions and switch position.
- * @return 1 when both fields are ready, 0 if the PSP supplied no reading.
+ * @return 1 when all fields are ready, 0 if the PSP supplied no reading.
  */
 int controls_read(InputSample *sample) {
     /* Static storage starts at zero and survives a screen change. The
@@ -73,10 +77,18 @@ int controls_read(InputSample *sample) {
     unsigned int pressed = pad.Buttons & ~previous;
     /* The system can hide a held key until unlock. Remember that first
      * unlocked sample as well, so a pocket press cannot exit or skip. */
+    /* Include the release sample so the idle wait starts when the
+     * listener lifts a finger. Keep the digital controls in the low
+     * 16 bits and the listed system keys when firmware reports them.
+     * A Memory Stick or WLAN status bit can stay on all day and must
+     * never keep Browse open. HOLD also restarts the wait on unlock. */
+    const unsigned int keys = 0xffffu | PSP_CTRL_HOLD | PSP_CTRL_HOME |
+        PSP_CTRL_NOTE | PSP_CTRL_SCREEN | PSP_CTRL_VOLUP | PSP_CTRL_VOLDOWN;
+    sample->active = ((pad.Buttons | previous) & keys) != 0;
     previous = pad.Buttons;
     sample->hold = (pad.Buttons & PSP_CTRL_HOLD) != 0;
     sample->actions = 0;
-    /* Still report the switch, but block every app command in both tabs.
+    /* Still report the switch, but block every app command on all tabs.
      * Sound keys stay under system control and may be locked too. */
     if (sample->hold || was_locked) return 1;
     /* Most turns have no new press. Main can still update the indicators. */
@@ -90,14 +102,41 @@ int controls_read(InputSample *sample) {
         return 1;
     }
 
-    /* Either shoulder has the same meaning. The | combines both bits
-     * so the test succeeds for L, R or both at once. */
-    unsigned int shoulders = PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER;
+    /* A shoulder press changes tabs before any screen sees Cross.
+     * Test only fresh presses so holding R cannot race past Playlist. */
+    unsigned int shoulders = pressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER);
+    if (shoulders) {
+        /* Two directions together cancel. Consume the whole reading
+         * either way so a hidden Browse row can never start a song. */
+        if (shoulders == PSP_CTRL_LTRIGGER) sample->actions = ACTION_TAB_LEFT;
+        /* Only R by itself advances. Both bits leave actions at zero. */
+        else if (shoulders == PSP_CTRL_RTRIGGER) sample->actions = ACTION_TAB_RIGHT;
+        return 1;
+    }
+    /* Playlist has no local commands yet. Global keys still work. */
+    if (app_state.active_screen == PLAYLIST) return 1;
+
+    /* Settings uses arrows and face buttons without changing the song.
+     * Back wins over Confirm so opposite directions cannot apply a
+     * pending choice. Limit each reading to a single menu action. */
+    if (app_state.active_screen == SETTINGS) {
+        /* Left and Circle cancel the current preview. */
+        if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_LEFT)) sample->actions = ACTION_BACK;
+        /* Right and Cross both choose the highlighted row. */
+        else if (pressed & (PSP_CTRL_CROSS | PSP_CTRL_RIGHT)) sample->actions = ACTION_CONFIRM;
+        /* Prefer the previous row if both vertical directions arrive. */
+        else if (pressed & PSP_CTRL_UP) sample->actions = ACTION_UP;
+        /* Down advances only when no other command won. */
+        else if (pressed & PSP_CTRL_DOWN) sample->actions = ACTION_DOWN;
+        /* Even unused buttons must never reach the playback bindings. */
+        return 1;
+    }
+
     /* On Now Playing, one command wins. Leaving takes priority over
      * Stop, then Play/Pause, then Previous and finally Next. */
     if (app_state.active_screen == AUDIO_PLAYER) {
-        /* Circle and both shoulders all return to the existing browser. */
-        if (pressed & (PSP_CTRL_CIRCLE | shoulders)) sample->actions = ACTION_BACK;
+        /* Circle is a shortcut to the existing browser. */
+        if (pressed & PSP_CTRL_CIRCLE) sample->actions = ACTION_BACK;
         /* Stopping must win over replay when both face buttons go down. */
         else if (pressed & PSP_CTRL_SQUARE) sample->actions = ACTION_STOP;
         /* The screen knows whether Cross means start, pause or resume. */
@@ -111,26 +150,20 @@ int controls_read(InputSample *sample) {
         return 1;
     }
 
-    /* L and R always open Now Playing, including its empty view.
-     * Stop here so holding Cross at the same time cannot start a row. */
-    if (pressed & shoulders) {
-        sample->actions = ACTION_SHOW_PLAYER;
-        return 1;
-    }
-
-    /* Outside Now Playing a playback command can accompany navigation.
+    /* In Browse a playback command can accompany navigation.
      * |= adds a request without erasing earlier ones from this reading. */
     if (pressed & PSP_CTRL_SQUARE) sample->actions |= ACTION_PLAY_PAUSE;
-    /* Stop takes precedence over skipping but leaves pause independent. */
+    /* Triangle stops playback. Do not also enter a folder if the thumb
+     * brushes Right during that press. */
     if (pressed & PSP_CTRL_TRIANGLE) sample->actions |= ACTION_STOP;
-    /* Previous wins if both directions arrive without Stop. */
-    else if (pressed & PSP_CTRL_LEFT) sample->actions |= ACTION_PREVIOUS;
-    /* Right by itself moves forward one song. */
-    else if (pressed & PSP_CTRL_RIGHT) sample->actions |= ACTION_NEXT;
 
-    /* Now Playing returned above. In Browse, Back also works while the
-     * file worker is looking for the rows of an album. */
-    if (pressed & PSP_CTRL_CIRCLE) sample->actions |= ACTION_BACK;
+    /* Left and Circle both return to the parent. Back wins over Right
+     * so opposite directions cannot immediately reopen the folder. */
+    if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_LEFT)) sample->actions |= ACTION_BACK;
+    /* Right grants permission to open a folder only. A song still needs
+     * an explicit Cross press, even if it is already playing. */
+    else if ((pressed & PSP_CTRL_RIGHT) && !(pressed & PSP_CTRL_TRIANGLE))
+        sample->actions |= ACTION_OPEN_FOLDER;
     /* Keep both directions so Browse can apply the bounds of its list. */
     if (pressed & PSP_CTRL_UP) sample->actions |= ACTION_UP;
     /* Down may move the highlight before a simultaneous Confirm. */

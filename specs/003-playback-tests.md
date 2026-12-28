@@ -9,15 +9,212 @@ under `tmp/ppsspp-tests/run.*/`. These local results are ignored by Git.
 See [the six format and rate checks](007-formats.md#technical-checks)
 for PPSSPP results and the separate listening verdict.
 
+## Settings across launches
+
+Run `bash scripts/ppsspp-test.sh --settings`. The [menu check](#checksettings)
+uses the first three launches of the same isolated application. It compares the default
+row, a cancelled preview, a reserved category, Off and 15 seconds with
+the Classic screenshots. Only SELECT may change the saved delay.
+
+The next two launches [check the language picker](#checklanguage).
+First preview Español and cancel, then apply it. Check that no file
+appears before SELECT. On the next launch, compare the four Spanish
+tabs, the playing and paused controls, and the applied timer. Choose
+English, then System. Confirm the saved code and unchanged display file.
+
+**Language checks.** The full five launches passed after intermittent
+PPSSPP debugger timeouts while reading screenshots. The tab test, all
+29 host tests and the clean package check passed. A separate host probe
+compared all 103 labels in both languages, simulated Spanish and unsupported
+PSP settings and tested broken overrides. In a silent PSPLink run, System
+opened in English. Choosing Español showed Ajustes and Reproductor with
+track 9 still at 00:35. Returning to System before SELECT left no language
+file and kept the saved 15-second delay.
+
+**Language on the PSP-3000, listener review.** The listener approved the
+layout on the LCD using the player with physical controls and the volume
+reader. Normal shutdown wrote `choice=es`. The final display preference
+was 5 seconds, down from 15 before the hands-on test. The bookmark still
+named track 9 at 00:35. This run used PSPLink. The installed player was
+tested in PPSSPP only.
+
+**PSP-3000 feedback.** The listener chose 15 seconds and requested
+removing the Categories heading. The live value was 15 before shutdown.
+The normal exit path wrote `return_seconds=15` in `store/display.ini`.
+
+**Revised layout, automated checks.** The packaged player passed the
+three launches in PPSSPP after retrying a debugger memory read timeout.
+On the PSP-3000, USB button presses opened the revised Settings tab.
+Screenshots showed Display directly below the tabs and Current beside
+15 seconds. Browse still showed row 8 of 10 at ten seconds. The capture
+after sixteen seconds showed Now Playing on that same song at 01:58.
+
+**Revised layout, listener review.** The listener approved the layout
+in the physical-controls build with the volume reader. After normal
+shutdown the delay file still held 15. The USB bridge was closed.
+
+## Idle return in the emulator
+
+PPSSPP Headless runs in turbo mode. Five seconds of PSP time can pass
+while the debugger reads a single image. During scripted browsing the
+client holds START, currently unassigned. The [tabs test](#checktabs)
+[releases it](#waitforidlereturn) on Playlist during playback and again
+on Browse with another row selected. The controller test uses explicit
+microsecond readings to check the exact deadline, a clock wrap, a press
+during the fade and the exemption for Settings.
+
+**PSP-3000 feedback.** The listener confirmed the idle return worked on
+the revised four-tab build and asked to make the waiting time adjustable
+in Settings before working on playlist generation.
+
+## Mono across formats
+
+Run `bash scripts/ppsspp-test.sh --mono`. Two MP3 files contain the
+same tone. The first has one channel and the second has two identical
+channels. Only the first earns MONO. A long mono Opus name leaves
+room for both the chip and MONO. The same recording in MKA retains
+both badges. Compare Browse and all four paused Now Playing screens.
+
+## HE-AAC
+
+Run `bash scripts/ppsspp-test.sh --he-aac` with an FFmpeg build that
+includes libfdk_aac. The launcher writes two M4A files naming v1 and
+v2 at the start of their descriptions, then two audio MP4 files
+with the extension after the core. A fifth file has no explicit
+extension. Check that it stays silent and the next MP3 can play.
+
+The client pauses before switching tabs so turbo playback cannot
+change the selected track during capture. It checks two alternating
+8 KiB rows and counts rising zero crossings. At 48 kHz, a 440 Hz
+tone completes 440 × 2,048 / 48,000 or about 19 cycles per block.
+The MONO badge describes the measured PSP result. Use the
+[console comparison](he-aac.md) to verify separation and
+[the music album](aac-playback.md#he-aac-music) to check transitions.
+
+The four HE rows passed the two-bank, rate and pitch checks. Browse
+and paused HE-AAC2 matched the reviewed pictures. The unsupported
+file stayed silent and the recovery MP3 acquired the speaker. All six
+AAC-LC checks passed too, covering both channel counts for M4A,
+music-only MP4 and ADTS.
+
+## WAV layouts
+
+Run `bash scripts/ppsspp-test.sh --wav`. The same seven-row check as
+[FLAC](#flac-layouts) runs with integer WAV files and no FLAC module.
+Row five uses floating point in place of the oversized FLAC block.
+Rows four through six must have blank badges and reserve no output
+channel. The last valid song must still play. The reference screenshot
+and every sample in all four 1,024-pair buffers matched. The separate
+`--flac` and `--formats` runs passed their checks, including the known
+PPSSPP rejection of native 48 kHz MP3.
+
+For a separate music run, restore [Yoku](007-formats.md#wav-recordings)
+at 00:05 and play through all four 42-second files. PPSSPP reported
+37 × 44,100 + 42 × (48,000 + 44,100 + 48,000) = 7,515,900 pairs.
+The first song ended with 468 pairs after its full blocks of 1,024.
+Without the bookmark that last block holds 808 pairs. Use the exact
+filename returned by the directory listing when seeding a test save.
+The short name `1.wav` appeared as `1.WAV` in PPSSPP. Only the latter
+matched the saved row. The longer album filenames restored correctly.
+
+## FLAC layouts
+
+Run `bash scripts/ppsspp-test.sh --flac`. The [launcher](../scripts/ppsspp-test.sh)
+generates constant sample values in the emulator's private music folder.
+The [test client](../tests/ppsspp-navigation.mjs) compares the seven rows
+against a reference picture and checks 1,024 stereo pairs per valid file.
+It uses × to pause before reading memory and Triangle to stop in Browse.
+
+| Input | Left and right 16-bit values expected in memory |
+| --- | --- |
+| 24-bit stereo at 44.1 kHz | 8,192 and −16,384 |
+| 24-bit mono at 48 kHz | −16,384 and −16,384 |
+| 16-bit mono at 44.1 kHz | 8,192 and 8,192 |
+| Six channels, 8,192-sample blocks or 96 kHz | No badges or audio channel for these three files |
+| 16-bit stereo at 48 kHz after the failures | 8,192 and −16,384 |
+
+The two 24-bit values have identical low bytes. A simple cast would
+lose the difference between the ears. The test checks the sign and
+magnitude of each result. It passed, along with `--formats` and
+`--missing-flac`. Those two runs allow the known 48 kHz MP3 rejection
+in this emulator. A separate run played the [four local music excerpts](007-formats.md#flac-recordings)
+through their automatic transitions and reached Finished. The log counted
+2 × 42 × (44,100 + 48,000) = 7,736,400 output pairs.
+
+## Opus
+
+Use `opusenc` from opus-tools to prepare the 44.1 kHz source. On Nix,
+run `nix shell nixpkgs#opus-tools -c bash scripts/ppsspp-test.sh --opus`.
+Rows 2 and 4 must show 44.1k in both tabs while using a 48 kHz output
+channel. Rows 1, 5 and 6 must show 48k. The test checks [five Opus files](opus-playback.md#checks),
+a switch to Vorbis with the same extension, damaged input and MP3 recovery.
+
+## Ogg Vorbis
+
+Run `bash scripts/ppsspp-test.sh --vorbis`. The test reuses the AAC
+tone checks with the Vorbis module and checks two output banks, the
+screen hashes and the 440 Hz pitch at 44.1 and 48 kHz. Pause and resume
+must stop and restart 1,024-pair output. Ogg FLAC and a video-only WebM must
+produce no audio. The next MP3 must play. Switch directly from FLAC to Vorbis and
+verify the old module unloads before the new one starts.
+Repeat with `--ogg` for OGA and OGV, `--matroska` for MKA and MKV,
+and `--webm` for Ogg followed by WebM. The same visual and sound checks
+apply to all four runs. See the [Matroska tests](matroska.md#limits-and-checks).
+See the [reader review and listening test](vorbis-playback.md#checks).
+
+## YAPMP name check
+
+The PSP menu gets **Yet Another PSP Media Player** from the TITLE field in
+the EBOOT package. The [clean build check](../tests/check-build.py) compares
+the packaged metadata with the generated PARAM.SFO and checks the title
+text. A PSPLink launch skips the menu, so use the standalone build for this
+check.
+
+**Automated results.** The build check passed. In PPSSPP, [switching
+tabs](#checktabs) and [restoring a song](#checkresume) showed the new
+[YAPMP label](003-now-playing.md#draw_cover) on a track without artwork.
+The AAC, ADTS and WMA checks passed with their original cover images.
+All 17 files copied to `ms0:/PSP/GAME/TOOLS/YAPMP` matched on readback.
+
+**PSP-3000 feedback.** The listener reported a missing volume bar in the
+standalone test. The [volume reader](003-device-status.md) was linked only
+in the PSPLink volume build. The menu title fit and the missing-art label
+have not been confirmed by the listener.
+
 ## AAC in Browse
+
+For [music-only MP4](aac-playback.md#music-only-mp4), run
+`bash scripts/ppsspp-test.sh --mp4` and
+`bash scripts/ppsspp-test.sh --mp4-mono`. FFmpeg writes actual MP4
+files with a single sound track. Both runs passed at 44.1 and 48 kHz.
+The reference screens match M4A, including the title, cover and AAC
+badge. The tests check pitch, pause and resume, then handle a missing FFmpeg module for Apple
+Lossless MP4 before the listener selects a working MP3.
+
+For [mono AAC](aac-playback.md#mono-aac), run both commands after building.
+
+```sh
+bash scripts/ppsspp-test.sh --aac-mono
+bash scripts/ppsspp-test.sh --adts-mono
+```
+
+The launcher encodes one channel at 96 kbps. The test client expects
+AAC-LC with MONO and the same timing as stereo, then compares all 1,024 left
+and right samples in one output bank at each rate. A silent bank
+would also give equal samples, so check the 440 Hz tone and peak
+level as well. Pause must stop output and resume must produce a new
+block. Both mono runs and both stereo runs below passed in PPSSPP.
 
 Use `bash scripts/ppsspp-test.sh --adts` for [standalone AAC](aac-playback.md#standalone-aac-with-adts-headers).
 The first file has ID3 credits. The second uses the filename and shows
 an unknown total duration. The same decoder handles both.
 
 Run `bash scripts/ppsspp-test.sh --aac` after building. Check the 44.1
-and 48 kHz labels and both AAC badge states. An Apple Lossless file
-shares the extension but must get no AAC badge or samples. A manually
+and 48 kHz labels and both AAC-LC badge states. An Apple Lossless file
+shares the extension and gets an ALAC label. The AAC test omits
+ffmpeg.prx to confirm that a missing module produces no sound. Run
+`bash scripts/ppsspp-test.sh --ffmpeg` to hear the same format with
+the [shared reader](ffmpeg-08.md) present. A manually
 selected MP3 must still play. The two tones exercise both positions
 of the metadata box, before or after the music. See the [reader and
 listening check](aac-playback.md#verification).
@@ -89,9 +286,44 @@ screen, ignores transport keys there and verifies that a stopped song
 survives moving the Browse cursor. On a first run no bookmark exists
 until SELECT. The file then names the stopped song at zero.
 
-The [resume test](#checkresume) opens a five-minute bookmark, checks
-the newly sorted row, hears 440 Hz after Cross and verifies the tab and
-updated time on exit. A separate launch using its actual save reopened
+Run `bash scripts/ppsspp-test.sh --resume`. The [resume test](#checkresume)
+starts three times in the same folder. First it opens a `PS1B` bookmark
+in Now Playing, finds the song in its new row and converts the save to
+`store/session.ini` at exit. Next it restores the song from the INI at
+05:00 and exits without changing the modification time. Finally it checks
+for 440 Hz audio on Cross and verifies the updated seconds after exit.
+All three runs passed. The tabs test passed on retry. The first capture
+of the player after Settings showed the end of the last track already.
+The separate three-launch Settings test also passed.
+
+**INI conversion on PSP-3000, automated.** The USB control build imported
+track 8 of THE BOOK 3 at 01:58. The original filename bytes and the value
+`seconds=118` survived conversion. A second launch from the INI produced
+an identical screen, including the existing question marks for Japanese
+glyphs. SELECT without playback left the new file's timestamp and the
+15-second Display preference unchanged. These checks used the PSPLink
+store on the host. An installed copy has its own save folder.
+
+**INI conversion, listener review.** With physical controls and the
+system volume bar, the listener confirmed track 8 resumed at the saved
+time and reported a noticeable wait. We did not time the individual
+loading steps. After the player exited, the new INI named track 9 at
+00:35. Display still read 15 seconds.
+
+The tabs test also walks through Playlist and Settings in both directions
+and verifies playback continues when transport buttons are pressed there.
+
+**PSP-3000 feedback on the first four-tab build.** The listener confirmed
+the tabs work and found the pair of shoulder icons on the right unbalanced.
+They asked for notifications to stay at the bottom of the screen.
+
+**PSP-3000 follow-up.** The listener liked the split shoulder icons and
+the footer notification during the 80-album trial. The first through last
+cache writes spanned 28.58 seconds. Cleanup removed the test folder and
+80 generated entries. The four original albums remained and all four
+original cached images matched their earlier checksums.
+
+**Earlier two-tab build.** A separate launch using its actual save reopened
 Browse at song 3 of 4 and showed 05:39 on Now Playing before Cross.
 A removed MP3, a cut file and a path containing a parent directory all
 returned to Browse. A shorter replacement displayed 00:00 of 01:34.
@@ -141,7 +373,7 @@ stages the [piano recording and cover](../tests/fixtures/README.md).
 | Visual check | The saved frames showed the cover and title, playback in progress and completion at 01:34. The demo captures do not enforce reference hashes. |
 | Still open | The test prints the peak, channel differences and block count without asserting their values. See the [hardware listening check](#psp-3000-listening-check) for the separate audio result. |
 
-### [`checkDecoder`](../tests/ppsspp-navigation.mjs#L355)
+### [`checkDecoder`](../tests/ppsspp-navigation.mjs#L717)
 
 The launcher retains decoder, output and worker events. Each playable
 track initializes the MP3 pool, reserves one output channel and releases
@@ -183,11 +415,11 @@ function checkDecoder(tracks) {
 
 </details>
 
-### [`checkFileWorker`](../tests/ppsspp-navigation.mjs#L386)
+### [`checkFileWorker`](../tests/ppsspp-navigation.mjs#L748)
 
 The file event and thread IDs differ from the audio worker IDs. One
 startup probe runs in the demo. The folder scenario includes the probe,
-five scans and nine track requests. Circle at the music root keeps the
+eight scans, eight badge groups and nine track requests. Circle at the music root keeps the
 existing list. Each WORK must alternate with DONE.
 The exit scenario checks that QUIT wakes the thread and its event is
 deleted only after the thread.
@@ -214,14 +446,18 @@ function checkFileWorker(text) {
         const freed = text.indexOf('00000000=sceKernelDeleteEventFlag(' + flag + ')');
         assert.ok(deleted >= 0 && freed > deleted && freed < text.indexOf('sceKernelExitGame('));
     }
-    const jobs = process.argv[3] === 'folders' ? 15 : 1;
+    // Five original listings each add one badge job. The reorder test
+    // adds three more listings and the three matching badge jobs.
+    // The startup walk finds two music folders (discovery and check
+    // for each, then the final close) or checks the demo and empty root.
+    const jobs = process.argv[3] === 'folders' ? 15 + 5 + 6 + 5 : 1 + 2;
     assert.deepEqual(signals, Array(jobs).fill([1, 2]).flat(), 'File handoff out of order');
 }
 ```
 
 </details>
 
-### [`checkWorker`](../tests/ppsspp-navigation.mjs#L413)
+### [`checkWorker`](../tests/ppsspp-navigation.mjs#L779)
 
 The launcher retains kernel transitions. Each audio event flag identifies
 one worker lifetime. Only an explicit cancellation may leave the final
@@ -265,7 +501,7 @@ function checkWorker(job) {
 
 </details>
 
-### [`checkExit`](../tests/ppsspp-navigation.mjs#L447)
+### [`checkExit`](../tests/ppsspp-navigation.mjs#L813)
 
 Run `bash scripts/ppsspp-test.sh --exit` to press START during active
 output. Check that audio continues, then press SELECT. The test follows
@@ -302,8 +538,10 @@ async function checkExit() {
 
 </details>
 
-### [`checkAlbum`](../tests/ppsspp-navigation.mjs#L475)
+### [`checkAlbum`](../tests/ppsspp-navigation.mjs#L841)
 
+Ready may appear before the cover. Wait for the reader to unload, then
+check that the idle display settles. Count clock updates from that point.
 The client verifies silence at startup by counting logged calls, presses Cross and samples one output buffer. A channel release alone cannot establish audible sound or an exact duration.
 The clock test counts full 1,152-frame stereo blocks at 44.1 kHz. The
 presentation count must cover the whole seconds and the initial and final
@@ -316,10 +554,18 @@ after Ready must advance together for this scene.
 
 ```js
 async function checkAlbum() {
+    // Ready can draw before the cover. Wait for any reader to unload
+    // and for main to present its answer, then require a quiet screen.
+    for (let i = 0; i < 100; ++i) {
+        const start = log().match(/sceKernelStartModule\((\w+),.*PSPlayerArt/);
+        if (!start || log().includes('sceKernelUnloadModule(' + start[1] + ')')) break;
+        await delay(50);
+    }
+    await delay(100);
     await capture('ready');
-    // The first device sample and initial screen share one presentation.
     const ready = displayStats();
-    assert.equal(ready.frames, 1, 'Ready should draw exactly once');
+    await delay(100);
+    assert.equal(displayStats().frames, ready.frames, 'Ready should settle after startup');
     assert.equal(outputs().length, 0, 'Demo should wait for Cross');
     await press('cross');
     await capture('playing', null, 'progress');
@@ -345,7 +591,7 @@ async function checkAlbum() {
     const end = displayStats();
     // A frozen timer would pass an upper bound alone. Require the clock
     // updates plus at least the initial and final screens.
-    assert.ok(end.frames >= seconds + 2 && end.frames <= seconds + 6,
+    assert.ok(end.frames - ready.frames >= seconds + 1 && end.frames - ready.frames <= seconds + 5,
               'Expected one presentation per visible playback update');
     assert.equal(end.lists - ready.lists, end.frames - ready.frames,
                  'Expected one GE list per playback presentation');
@@ -717,12 +963,85 @@ The [device measurements](004-mvp-alignment.md#step-6-evidence) cover
 decoder allocations and time with the image bytes already in memory.
 
 In the separate `--formats` test, a fresh album has a single cover.
-PPSSPP started FLAC, started and unloaded the artwork module once, then
-unloaded FLAC on the switch to WAV. One 87,136-byte entry remained. The
+Startup can prepare that cover before the first FLAC starts. The player
+unloads FLAC on the switch to WAV. One 87,136-byte entry remained. The
 emulator produced samples for both FLAC and WAV rates and 44.1 kHz MP3.
 Native MP3 at 48 kHz still returns the firmware sample-rate error in
 this emulator. Output checks verify sample data. They cannot tell us how
 continuous playback sounds on a PSP.
+
+### Startup artwork during playback
+
+Run `bash scripts/ppsspp-test.sh --artwork` against the ordinary release.
+Twenty-four nested albums share the same image bytes. This leaves time
+to open Browse with Circle before the last conversion finishes. An extra Photos folder
+has no song. Browse enters album 01 during startup and starts the piano.
+The test requires audio blocks before a later reader start, 24 cache
+files with the correct folder keys and a red picture in Now Playing. It
+removes only album 02's entry in the private test directory, plays 02 and
+checks that the reader stays unloaded and the entry stays absent.
+
+For a low-memory check, change the main heap in a disposable source copy
+from 4096 to 12288 KiB. Build that copy and run
+`YAPMP_TEST_LOW_MEMORY=1 bash scripts/ppsspp-test.sh --artwork path/to/EBOOT.PBP`.
+The extra 8 MiB keeps the reader out of the available budget. The test
+requires audio output and no reader load or cache directory.
+
+Both checks passed in PPSSPP. The 20 folder image cases also passed,
+including corrupt rows and a relaunch without the reader. The earlier
+hardware observations below predate the startup walk.
+
+### PSP-3000 startup timing
+
+The listener missed the spinner on the first run. All 13 Kaizin Formats
+test covers regenerated byte for byte. The gap from the first save to
+the last was 6.308 seconds, averaging 526 ms between completions.
+
+A separate silent timing run used the PSP-3000 on external power with
+PSPLink reporting 333 MHz before launch. Each of 80 temporary subfolders
+on the Memory Stick held a one-second silent stereo MP3 at 44.1 kHz and
+one JPEG. The first forty used the demo image (24,506 bytes). The next
+forty used the Kaizin cover (305,368 bytes). Each group repeated one
+image to measure variation on identical input. Different pictures of the
+same size can take different amounts of time.
+
+The disposable timing build took five microsecond readings per album on
+the file worker. Subtract consecutive readings at the start of make_cover,
+either side of the call to the reader, the return from make_cover and
+the return from save_cover. The worker held the readings in RAM and wrote
+a single report when the walk closed. The ordinary player has no recorder.
+The reader and cache used the PC through USB, so these are PSPLink times.
+
+| Mean time per thumbnail | 250 × 250 | 1200 × 1200 |
+| --- | ---: | ---: |
+| Check RAM, load and start reader | 63.33 ms | 62.55 ms |
+| Read JPEG from card, decode and sample colors | 73.97 ms | 373.74 ms |
+| Stop and unload reader | 3.39 ms | 3.39 ms |
+| Checksum and cache write | 17.68 ms | 17.33 ms |
+| Total work per image | 158.37 ms | 457.00 ms |
+| Gap between completed files including other work | 217.3 ms | 523.3 ms |
+
+From the first conversion to the last save the batch took 29.56 seconds.
+This also includes directory checks and turns given back to the main loop.
+The indicator lights only during conversion work. The time between two
+saved files includes turns where the indicator can disappear.
+
+### PSP-3000 listening check with FLAC
+
+The regular player opened Browse with Bouto selected, a 42-second
+24-bit stereo FLAC at 44.1 kHz. The listener tried the spinner and
+playback together and reported that it worked. The debugger stayed idle.
+
+All 80 temporary covers were present after the run. Host timestamps
+spanned 45.20 seconds from first save to last, compared with 29.40 seconds
+during the silent timing run. The median gaps were 234 ms and 598 ms
+for the two sizes. The longest gap was 6.77 seconds. This includes any
+navigation and song changes. It measures progress on the cache and cannot
+establish CPU utilization or how long FLAC played during the run.
+
+After exit the temporary tree and all 80 matching entries were removed.
+All 22 pre-test cache filenames remained. The 13 backed-up thumbnails
+still matched their originals byte for byte.
 
 ### PSP-3000 artwork check
 
@@ -773,33 +1092,55 @@ Both layouts passed the direct launch and playback checks. PPSSPP's
 debugger timed out reading a frame on the first PSP/MUSIC run. A repeat
 with unchanged checks passed.
 
-### [`checkTabs`](../tests/ppsspp-navigation.mjs#L522)
+### [`checkTabs`](../tests/ppsspp-navigation.mjs#L896)
 
 Run `bash scripts/ppsspp-test.sh --tabs`. In the emulator the first
 row has 64 unused bytes. Mark four of them just after column 479.
-The mark survives opening a folder. It disappears when R replaces
-Browse with Now Playing. Mark both player pages, then pause. Both
-marks must survive. Returning to Browse replaces only A. The next
-R must restore both pages and the same player picture while the tone
-continues. These probes touch only the private emulator test.
+The mark survives opening a folder. The first R moves to Settings,
+which reuses the Browse page. The second R reaches Now Playing. Check
+that the old mark is gone. Mark both player pages, then pause. Both
+marks must survive. Circle returns to Browse and replaces only A.
+Go left to Playlist during the tone and press Triangle. Neither the
+sound nor the placeholder should change. Repeat with Square in Settings.
+The original song must still be playing on the way back. These probes touch only the private emulator test.
+The tone has no artwork. Its playing and stopped pictures both check
+the centered YAPMP label. The empty tab must still show “No song selected”.
 
 <details>
 <summary>Read the full function</summary>
 
 ```js
 async function checkTabs() {
-    const playerView = '83c45a0bf317a22049f7ebce06f53701c1ba8ce3924d45348526cd30d1a5fe7d';
-    const playingList = 'e20dc4cd64b462bb6c6b10db40a39a30e1efd918fef0ba9ec9baf2ee87e011e7';
-    await capture('files', files);
-    // L/R must work before a selection. No playback action can invent
-    // a song, change the empty screen or start an audio worker.
-    await press('rtrigger');
-    await capture('empty', '79d26d4269ceae63dc01488ec801d0db3f0d189f215771faace1f0e26b40c677');
+    const playerView = '4c6c55269ca03cc6d444f4bf7a7c1924f8718a2195b0321de49ede43dd533b9d';
+    const playingList = 'aefe49be9800927434b997a2472a7c85f73af901c1a5c96eb6a79c5f43da5b01';
+    // Before any input the first screen must be the empty player.
+    // No playback action can invent a song or start an audio worker.
+    const emptyScreen = await capture('empty', 'b8625a5bbd6441c9d6036ba4d78c1be8afdf1e8a08a7e109fe13496de6499353');
     const empty = displayStats();
     for (const button of ['cross', 'right', 'left', 'square']) await press(button);
     assert.deepEqual(displayStats(), empty);
     assert.equal(outputs().length, 0);
+    // Both directions wrap. Face buttons and arrows on Playlist
+    // must leave the hidden Browse cursor and playback alone.
     await press('ltrigger');
+    const settings = await capture('settings', 'ec2200baf6b7efe6c00f23d6b41d50abf33ffd49bd1513096bb798fa273c23dc');
+    await press('rtrigger');
+    await capture('wrapToPlayer', emptyScreen);
+    await press('rtrigger');
+    const playlist = await capture('playlist', 'b9ac50e1bbf1d2c2ea0d9af67473682b558073b1835d9fd70fa229235bdbf02b');
+    await press('cross');
+    await press('right');
+    await press('rtrigger');
+    await capture('files', files);
+    await press('rtrigger');
+    await capture('settingsAgain', settings);
+    await press('ltrigger');
+    await press('ltrigger');
+    await capture('playlistAgain', playlist);
+    await press('ltrigger');
+    await capture('playerAgain', emptyScreen);
+    assert.equal(outputs().length, 0);
+    await press('circle');
     await capture('listAgain', files);
     // The first row has 480 visible pixels. The next four bytes are
     // padding inside the emulator's texture, clear in every packed file.
@@ -816,7 +1157,7 @@ async function checkTabs() {
     await press('cross');
     await checkTone();
     // The new A file must replace the marker. B holds the header.
-    await press('rtrigger');
+    await openPlayerFromBrowse();
     await capture('playerTab', playerView, 'progress');
     for (const address of [padding, pageB + 960]) {
         await request('memory.write_u32', {address, value: marker});
@@ -830,7 +1171,7 @@ async function checkTabs() {
                      'Pausing uploaded the same player backgrounds again');
     }
     await press('cross');
-    await press('ltrigger');
+    await press('circle');
     await capture('browseTab', playingList, true);
     assert.equal((await request('memory.read_u32', {address: pageB + 960})).value, marker,
                  'Browse modified unused page B');
@@ -838,10 +1179,21 @@ async function checkTabs() {
     // Count output calls across a pause and check they resume in place.
     await press('cross');
     const browsePaused = outputs().length;
-    await capture('browsePaused', '63171ebb09bdeca1526825e2f927a530c207aa0875e944179dc6d02d17c65860', true);
+    await capture('browsePaused', '275b5ac7b35503b7bea45caf8dcd58a6b6dbd353112a9bc9f2cb7b2c4c979d34', true);
     assert.equal(outputs().length, browsePaused);
     await press('cross');
     assert.ok(outputs().length > browsePaused && !releases(), 'Browse restarted the song');
+    // Playlist and Settings navigation must leave the current song alone.
+    await press('ltrigger');
+    await press('triangle');
+    await capture('playlistDuringPlayback', playlist);
+    // Release the last key while the song is still playing. A second
+    // of music, a new badge or a spinner update must not reset idle.
+    await waitForIdleReturn();
+    await capture('playlistReturn', playerView, 'progress');
+    await press('ltrigger');
+    await press('square');
+    await capture('settingsDuringPlayback', settings);
     await press('rtrigger');
     await capture('playerTab', playerView, 'progress');
     await checkTone();
@@ -849,63 +1201,90 @@ async function checkTabs() {
     // Stop keeps the last song. Move the Browse cursor to another
     // song without playing it and check that the player stays identical.
     await press('square');
-    const stopped = await capture('stoppedTab', 'ba141663dbec2f5ce069cc0d7753279ab1d23ce74d8250232374332e6983172f');
+    const stopped = await capture('stoppedTab', 'b291febb485b2566d6795b9936e8d5e0898cd7ec65cdcae55dd27c58ae6516a2');
     await press('circle');
     await press('down');
-    await press('rtrigger');
+    const cursor = await capture('beforeIdle');
+    await waitForIdleReturn();
     await capture('lastSong', stopped);
+    // Circle must reveal the very same highlighted row after the fade.
+    await press('circle');
+    await capture('afterIdle', cursor);
     // No first-run bookmark exists during playback, navigation or Stop.
-    const save = process.argv[2] + '/store/session.bin';
+    const save = process.argv[2] + '/store/session.ini';
     assert.ok(!existsSync(save));
     await request('input.buttons.send', {buttons: {select: true}});
     for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
     assert.match(log(), /sceKernelExitGame\(/);
     assert.equal(releases(), 1);
-    assert.equal(readFileSync(save, 'utf8'), 'PS1P\0\0\0\0ms0:/MUSIC/Album/Test tone.mp3\0');
+    assert.equal(readFileSync(save, 'utf8'), '[session]\npath=ms0:/MUSIC/Album/Test tone.mp3\nseconds=0\n');
     console.log('PASS: Both VRAM pages replaced on demand, no copies on folder open or pause');
 }
 ```
 
 </details>
 
-### [`checkResume`](../tests/ppsspp-navigation.mjs#L605)
+### [`checkResume`](../tests/ppsspp-navigation.mjs#L1013)
 
-The first part of the recording plays at 220 Hz. The part after 04:50 plays at 440 Hz. A timer that reads 05:00 while the audio starts over will fail the sample check. Inspect the file before and after SELECT to see which tab and clock survive.
+The first part of the recording plays at 220 Hz. The part after 04:50 plays at 440 Hz. A timer that reads 05:00 while the audio starts over will fail the sample check. Import the older B bookmark and check that both silent exits leave 300 seconds on disk. Only the last launch plays the song. Compare its saved time with the number of audio samples sent to the PSP. The first picture checks that the old bookmark opens under the new name with YAPMP in the empty cover panel.
 
 <details>
 <summary>Read the full function</summary>
 
 ```js
 async function checkResume() {
-    const save = process.argv[2] + '/store/session.bin';
-    const before = readFileSync(save);
-    await capture('restored', 'ed90c3528060218256133286f39ccb45e52a2e8fa0bebe210833bb9b4080cc47');
-    await press('ltrigger');
-    await capture('restoredRows', 'c9958499adea1ba6d7001e96aad566c1f2d41849c9d0675070a8f772783ac2e3');
+    const save = process.argv[2] + '/store/session.ini';
+    const old = process.argv[2] + '/store/session.bin';
+    const importing = process.argv[3] === 'resume-import';
+    const play = process.argv[3] === 'resume';
+    const before = readFileSync(importing ? old : save);
+    const prefix = '[session]\npath=ms0:/MUSIC/Album/Test tone.mp3\nseconds=';
+    const stamp = importing ? null : statSync(save, {bigint: true}).mtimeNs;
+    if (importing) {
+        assert.equal(before.toString('ascii', 0, 4), 'PS1B');
+        assert.ok(!existsSync(save));
+    } else {
+        assert.equal(before.toString(), prefix + '300\n');
+        assert.ok(!existsSync(old));
+    }
+    await capture('restored', '6eaaec771d3b95eb0e9ad325631dc035ed1d7dbd2187d73ff279ed1c41a3a0ae');
+    await press('circle');
+    await capture('restoredRows', 'ef42645a3bc75647546637744a19879d064e43e757d04e57fff8645bfa9c0acb');
     assert.doesNotMatch(log(), /=sceMp3InitResource\(/);
     assert.equal(outputs().length, 0);
-    // Cross on the restored Browse row must resume the same song.
-    await press('cross');
-    for (let i = 0; i < 80 && outputs().length < 20; ++i) await delay(50);
-    await checkTone();
-    await press('square');
-    await capture('pausedRows', '87c8aed6efc55c7cdc84099da2ce957cca3e0e78589f9a0ff8e6173db6378431', true);
-    assert.deepEqual(readFileSync(save), before);
+    // The first two exits leave the original 05:00 position intact.
+    // On the third launch, Cross must resume at the 440 Hz part.
+    if (play) {
+        await press('cross');
+        for (let i = 0; i < 80 && outputs().length < 20; ++i) await delay(50);
+        await checkTone();
+        await press('square');
+        await capture('pausedRows', 'e5c6711a478e293b398ca022570296272352558a216f8758392c88781086f247', true);
+    }
+    assert.deepEqual(readFileSync(importing ? old : save), before);
+    if (importing) assert.ok(!existsSync(save));
     await request('input.buttons.send', {buttons: {select: true}});
     for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
     assert.match(log(), /sceKernelExitGame\(/);
-    const after = readFileSync(save);
-    assert.equal(after.toString('ascii', 0, 4), 'PS1B');
-    assert.deepEqual(after.subarray(8), before.subarray(8));
-    const played = Math.floor(outputs().length * 1152 / 44100);
-    assert.ok(Math.abs(after.readUInt32LE(4) - 300 - played) <= 1);
-    console.log('PASS: Silent restore, current row, resumed PCM and exit-only bookmark');
+    const after = readFileSync(save, 'utf8');
+    assert.ok(!existsSync(old));
+    if (play) {
+        assert.ok(after.startsWith(prefix));
+        const time = after.slice(prefix.length);
+        assert.match(time, /^[0-9]+\n$/);
+        const played = Math.floor(outputs().length * 1152 / 44100);
+        assert.ok(Math.abs(Number(time) - 300 - played) <= 1);
+    } else {
+        assert.equal(after, prefix + '300\n');
+        if (!importing) assert.equal(statSync(save, {bigint: true}).mtimeNs, stamp);
+    }
+    console.log('PASS', process.argv[3], 'silent restore, row and exit bookmark');
 }
 ```
 
 </details>
 
-### [`checkFormats`](../tests/ppsspp-navigation.mjs#L638)
+### [`checkFormats`](../tests/ppsspp-navigation.mjs#L1069)
 
 Run `bash scripts/ppsspp-test.sh --formats` for one FLAC module start
 across both sample rates and an unload before WAV. Repeat with
@@ -919,7 +1298,7 @@ A firmware rejection in the emulator is reported separately from sound.
 
 ```js
 async function checkFormats() {
-    await capture('formatRows', 'fca64e76db5598664a5324fbb2db64956020a6c137128f6c5eab05e12c395f6a');
+    await capture('formatRows', '31256776c937197630f76d8190e1cd876bdab2457166206896b8357195a802de');
     // Merely reading both FLAC headers must leave the decoder on disk.
     const missing = process.argv[3] === 'missing-flac';
     assert.doesNotMatch(log(), /sceKernelLoadModule\(.*codecs\/flac\.prx/);
@@ -974,13 +1353,13 @@ async function checkFormats() {
                 assert.ok(Math.abs(cycles - 440 * pairs / hz) < 1.2 && Math.max(...left) > 1000);
             }
             await press('square');
-            await press('rtrigger');
+            await openPlayerFromBrowse();
             await capture(codec + hz, null, 'progress');
-            const atlas = await request('memory.read', {address: pageB + 64 * 1024, size: 8192});
+            const atlas = await request('memory.read', {address: pageB + 64 * 1024, size: 16384});
             assert.ok(Buffer.from(atlas.base64, 'base64').equals(readFileSync(theme + 'formats.rgba4444')));
             played++;
             console.log('Output', codec, hz, calls.length, 'blocks, peak', Math.max(...left));
-            await press('ltrigger');
+            await press('circle');
             await press('down');
         }
     }
@@ -992,14 +1371,18 @@ async function checkFormats() {
 
 </details>
 
-### [`checkFolders`](../tests/ppsspp-navigation.mjs#L715)
+### [`checkFolders`](../tests/ppsspp-navigation.mjs#L1146)
 
-Count the displayed frames as well as checking their contents. Browse
-should be the first frame and the album the second. An extra menu at
-startup would fail even if the final list looked right. Circle at the root,
-Up at the first row and a blocked skip must leave the picture alone.
+Each test folder fits one group of badges. Expect two frames per folder,
+first the names and then the rates. Circle and Left at the root, Up at
+the first row and a blocked skip must leave the picture alone. Right on
+the first song leaves the output count at zero until Cross. At the end,
+insert an empty folder named AAA before Album and verify the selection
+follows Album to its new row. Leave song two stopped and highlight
+song three. Reopening the album must show the exact earlier picture,
+including the highlight on song three. No decoder should start.
 
-Follow the cursor as it leaves the original album. Next and Previous must still use the original playback list until a different file is selected.
+Follow the cursor as Left leaves the original album. In Now Playing, Next and Previous must still use the original playback list until a different file is selected.
 
 <details>
 <summary>Read the full function</summary>
@@ -1012,20 +1395,27 @@ async function checkFolders() {
     // left the C string's terminating zero out of the editable file.
     assert.equal(readFileSync(process.argv[2] + '/store/settings.ini', 'utf8'),
                  '[theme]\nactive=default\n');
-    // Exactly one frame should have reached the LCD. Circle at the music
+    // Names arrive first, followed by one batch of rates. Circle at the music
     // root and Up on its first row must both leave the list untouched.
     const root = displayStats();
-    assert.equal(root.frames, 1);
-    await press('start');
+    assert.equal(root.frames, 2);
+    // START has stayed down since launch. It must leave Browse untouched.
     await press('circle');
+    await press('left');
     await press('up');
     assert.deepEqual(displayStats(), root, 'Blocked navigation redrew Browse');
-    await press('cross');
+    // Right enters a folder. The first song must wait for Cross.
+    await press('right');
     await capture('album', albumView);
     const album = displayStats();
-    assert.equal(album.frames, 2);
-    assert.equal(album.lists, root.lists + 1);
-    assert.notEqual(album.address, root.address);
+    // The first upload must be usable before rate badges arrive.
+    // Two presentations bring the LCD back to the original buffer.
+    assert.equal(album.frames, root.frames + 2);
+    assert.equal(album.lists, root.lists + 2);
+    assert.equal(album.address, root.address);
+    await press('right');
+    assert.deepEqual(displayStats(), album, 'Right activated a song');
+    assert.equal(outputs().length, 0);
     await press('cross');
     // A short stereo excerpt should play before the stereo tone.
     await capture('playing', null, true);
@@ -1045,18 +1435,27 @@ async function checkFolders() {
     await press('square');
     await capture('resumed', null, true);
     assert.ok(outputs().length > before, 'Playback failed to resume');
-    await press('circle');
-    await capture('browsing', browsing, true);
-    // Skip must wake a paused worker and start the next song.
-    await press('square');
+    // Right on a song cannot replace the tone. Left returns to the
+    // parent while the queue continues to play the same recording.
     await press('right');
-    await capture('finished', finished, true);
+    await press('left');
+    await capture('browsing', browsing, true);
+    assert.equal(releases(), 1, 'Browse navigation interrupted the tone');
+    // Only Now Playing may skip. A paused worker must wake for Next.
+    await press('square');
+    await openPlayerFromBrowse();
+    await press('right');
+    const finalSong = await capture('lastTrack', null);
     const last = displayStats();
     await press('right');
-    await capture('boundary', finished, true);
+    await capture('boundary', finalSong);
     assert.deepEqual(displayStats(), last, 'Blocked skip requested another frame');
     assert.equal(releases(), 3, 'Next at the end should not wrap');
+    await press('circle');
+    await capture('finished', finished, true);
+    await openPlayerFromBrowse();
     await press('left');
+    await press('circle');
     await capture('previous', browsing, true);
     await checkTone();
     // Stay at the music root during playback. The timer can advance,
@@ -1086,25 +1485,39 @@ async function checkFolders() {
     await press('square');
     await press('triangle');
     await capture('stopped');
+    // Highlight song three while song two remains the stopped selection.
+    // Restoring the playback row here would hide a lost Browse cursor.
+    await press('down');
+    const stoppedAlbum = await capture('highlightedThird');
     await press('circle');
     // Stop keeps the queue for replay. The root now shows the L/R shortcut.
-    await capture('parent', '3f571e347311be7f2cf30d286ad4b446f16989b5d803939476d4e9b820d34d3d');
+    await capture('parent', 'f43fcecaaf7df59f23fbf672f3ab39ec2933c939a7ae30ad702582452dfc342c');
     // No parent exists here. Keep the selection available for replay.
     const stoppedRoot = displayStats();
     await press('circle');
     assert.deepEqual(displayStats(), stoppedRoot, 'Circle left the music root');
+    // Insert an earlier folder while inside Album. Left must find Album
+    // at its new position. Right would open an empty list if it chose row 0.
+    await press('right');
+    await capture('beforeReorder', stoppedAlbum);
+    const card = process.argv[2] + '/.ppsspp/';
+    mkdirSync(card + (existsSync(card + 'MUSIC/Album') ? 'MUSIC' : 'PSP/MUSIC') + '/AAA');
+    await press('left');
+    await capture('afterReorder', 'c0212b467a1a45007a69a9494d0a3b0667caa6df52bbd04716c2b15e62c12c34');
+    await press('right');
+    await capture('sameAlbum', stoppedAlbum);
     assert.equal(releases(), 6, 'Expected six clean output releases');
     // Resume, Skip and Stop each wake one actual sleeping pause.
     // Audio waits for RUN or STOP (mask 3). File waits use a separate flag.
     assert.equal(log().match(/sceKernelWaitEventFlag\(\d+, 00000003, .*: wait/g)?.length, 3);
     checkDecoder(6);
-    console.log('PASS: Folder order, MP3 PCM, pause, resume, browse, skip, stop, finish, invalid file, direct Browse');
+    console.log('PASS: Folder order, MP3 PCM, pause, resume, browse, skip, stop, finish, invalid file, Circle to Browse');
 }
 ```
 
 </details>
 
-### [`checkTone`](../tests/ppsspp-navigation.mjs#L211)
+### [`checkTone`](../tests/ppsspp-navigation.mjs#L214)
 
 At 44,100 samples per second a 1,152-frame buffer contains about 11.5 cycles of a 440 Hz tone. Counting upward zero crossings checks the left channel for that known signal.
 
@@ -1303,22 +1716,25 @@ async function capture(name, expected, dynamic = false) {
 
 </details>
 
-### [`press`](../tests/ppsspp-navigation.mjs#L179)
+### [`press`](../tests/ppsspp-navigation.mjs#L182)
 
-Send both edges of a button press. A finally block attempts release even when the delay is interrupted.
+A tap includes both the press and the release. The `finally` block
+releases the button even when the wait is interrupted. Two quick R taps
+take the same 280 ms as one regular tap. This keeps a fast emulator
+from reaching the next song before we measure the first one's pitch.
 
 <details>
 <summary>Read the full function</summary>
 
 ```js
-async function press(button) {
+async function press(button, quick = false) {
     await request('input.buttons.send', { buttons: { [button]: true } });
     try {
-        await delay(130);
+        await delay(quick ? 65 : 130);
     } finally {
         await request('input.buttons.send', { buttons: { [button]: false } });
     }
-    await delay(150);
+    await delay(quick ? 75 : 150);
 }
 ```
 
@@ -1337,7 +1753,7 @@ const log = () => readFileSync(process.argv[2] + '/ppsspp.log', 'utf8');
 
 </details>
 
-### [`outputs`](../tests/ppsspp-navigation.mjs#L196)
+### [`outputs`](../tests/ppsspp-navigation.mjs#L199)
 
 The first pass checks the gain argument of every logged submission in the
 snapshot. A quieter block would otherwise disappear from the second pass,
@@ -1371,6 +1787,209 @@ Count successful channel releases. A failed call or SDK import line must not cou
 
 ```js
 const releases = () => log().match(/00000000=sceAudioSRCChRelease/g)?.length ?? 0;
+```
+
+</details>
+
+### [`openPlayerFromBrowse`](../tests/ppsspp-navigation.mjs#L1336)
+
+Press R while a song is playing in Browse. The first tap opens Settings.
+The controller must see a release before the second tap can wrap around
+to Now Playing. Each call to [press](#press) sends both halves of a tap.
+If a tap is lost, the next screen comparison catches the wrong tab.
+
+<details>
+<summary>Read the full function</summary>
+
+```js
+async function openPlayerFromBrowse() {
+    await press('rtrigger', true);
+    await press('rtrigger', true);
+}
+```
+
+</details>
+
+### [`waitForIdleReturn`](../tests/ppsspp-navigation.mjs#L1349)
+
+While checking a row, the debugger holds START to keep the view still.
+Releasing it makes the simulated PSP idle. An instant switch would only
+present one frame. The check waits for several, then the caller compares
+the player and checks that the song or cursor survived.
+
+<details>
+<summary>Read the full function</summary>
+
+```js
+async function waitForIdleReturn() {
+    const first = displayStats().frames;
+    await request('input.buttons.send', {buttons: {start: false}});
+    // Allow eight wall-clock seconds even at normal emulator speed.
+    // At 60 Hz a 300 ms transition normally presents about 18 frames.
+    for (let attempt = 0; attempt < 160; ++attempt) {
+        await delay(50);
+        if (displayStats().frames - first >= 10) break;
+    }
+    assert.ok(displayStats().frames - first >= 10, 'No idle fade');
+    await delay(350);
+    await request('input.buttons.send', {buttons: {start: true}});
+}
+```
+
+</details>
+
+### [`checkSettings`](../tests/ppsspp-navigation.mjs#L1369)
+
+Three launches share the same private application folder. Choose Off
+on the first, 15 on the second and cancel a preview on the third. The
+reader sees the previous value until SELECT. Comparing the actual
+screens checks the cursor and Current label in addition to the file.
+
+<details>
+<summary>Read the full function</summary>
+
+```js
+async function checkSettings() {
+    const path = process.argv[2] + '/store/display.ini';
+    const before = existsSync(path) ? readFileSync(path, 'utf8') : null;
+    const initial = {settings: 5, 'settings-off': 0, 'settings-15': 15}[process.argv[3]];
+    await press('ltrigger');
+    // Check both the category summary and the Current mark at startup.
+    const categories = {
+        0: 'b3151a9e85d7f6414cde49822e40482c771aa3638f594d22cd57feea1a10375b',
+        5: 'ec2200baf6b7efe6c00f23d6b41d50abf33ffd49bd1513096bb798fa273c23dc',
+        15: 'c40ec709eafe166b654dc0934bbeb0a26d0f700750107c1dd6f497d05e2a37b1',
+    };
+    const choices = {
+        0: '38892e1f7754dee0806933aa4a78f06d37ad732e6778720c22819ee93bcb83de',
+        5: '23d5defdb7982b1b3b017de3b7d6cf38e69955ce2a61283f79063a300392bcef',
+        15: '5f60a5875de80853ecd253047899ba118879f29df2c7273c1fafd8daf8b3c595',
+    };
+    const category = await capture('categories' + initial, categories[initial]);
+    await press('right');
+    const list = await capture('current' + initial, choices[initial]);
+    let chosen = initial;
+    if (initial === 5) {
+        assert.equal(before, null);
+        await press('down');
+        await capture('preview10', '194cf1f6075cc4dc0016f928ac02080825001eaf318220f233fb347ab8411a96');
+        await press('circle');
+        await capture('cancelled', category);
+        await press('down');
+        const reserved = await capture('futureCategory', '5561fdda5f4fe2f225ee6e28c0c65fd865c0aae549aedb210fe869ba8ef0eb44');
+        assert.notEqual(reserved, category);
+        await press('cross');
+        await capture('stillReserved', reserved);
+        await press('up');
+        await press('cross');
+        await capture('reopened', list);
+        await press('up');
+        await press('cross');
+        chosen = 0;
+    } else if (initial === 0) {
+        // Off was restored. Move past 5 and 10 and confirm 15 with Right.
+        for (let i = 0; i < 3; ++i) await press('down');
+        await press('right');
+        chosen = 15;
+    } else {
+        // The last launch keeps 15 even after previewing another value.
+        await press('down');
+        await press('left');
+        await capture('kept15', category);
+    }
+    await capture('applied' + chosen, categories[chosen]);
+    assert.equal(existsSync(path) ? readFileSync(path, 'utf8') : null, before);
+    assert.equal(outputs().length, 0);
+    await request('input.buttons.send', {buttons: {select: true}});
+    // Wait for the actual exit. The file may still be buffered just after SELECT.
+    for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
+    assert.match(log(), /sceKernelExitGame\(/);
+    assert.equal(readFileSync(path, 'utf8'), '[display]\nreturn_seconds=' + chosen + '\n');
+    console.log('PASS Settings', initial, 'to', chosen);
+}
+```
+
+</details>
+
+### [`checkLanguage`](../tests/ppsspp-navigation.mjs#L1437)
+
+Keep the 15-second delay from the previous test. Cancel a highlighted
+Español row and compare the original English menu. Confirm it, exit and
+restart. Spanish should appear before the first button press and stay
+visible through play and pause. Returning to System must survive exit
+without changing the delay.
+
+<details>
+<summary>Read the full function</summary>
+
+```js
+async function checkLanguage() {
+    const folder = process.argv[2] + '/store/';
+    const path = folder + 'language.ini';
+    const restored = process.argv[3] === 'settings-spanish';
+    const before = restored ? '[language]\nchoice=es\n' : null;
+    assert.equal(existsSync(path) ? readFileSync(path, 'utf8') : null, before);
+    if (restored) {
+        await capture('spanishStart', 'd126a697142d33a4fc651fe0b71c25cb5df28bb51c177b01471612ae65ad9a8e');
+        await press('rtrigger');
+        await capture('spanishPlaylist', 'a755ae531564fa6b8f1b16513938e33507bfc71a5e0792d2df8fcd1ccc2c6215');
+        await press('rtrigger');
+        await capture('spanishBrowse', '9ac8ca6c740ed3fbc6e12c0f4ada3eeba1bae20bbd6660f62db7a2d51538fff1');
+        // The second track is a ten-minute tone. Confirm both the
+        // translated controls and the unchanged ASCII song name.
+        await press('right');
+        await press('down');
+        await press('cross');
+        await checkTone();
+        await openPlayerFromBrowse();
+        await capture('spanishPlaying', 'a2aed51c81e171bf7ece019bf80bc3ed08e28a71fc062e48e3931af9c0134b06', 'progress');
+        await press('cross');
+        await capture('spanishPaused', 'f43750a3927dc885f3273f514ca71b57364d3dccedf07ccf26e079d5c92be471', 'progress');
+        await press('ltrigger');
+        await capture('spanishRoot', '89173c8ddeec9f43643a30ef1984c6059f71c06f19102ea4e0aa6959a598cfc1');
+        await press('right');
+        await capture('spanishDelay', 'a28f6b5fbeb2157f346c7878fec5bf840d0261572927463dc5d0f9980b1e83b6');
+        await press('circle');
+    } else {
+        await press('ltrigger');
+    }
+    // Language is the fifth category. Either direction into the menu
+    // should put the cursor on the currently applied preference.
+    for (let i = 0; i < 4; ++i) await press('down');
+    const row = await capture(restored ? 'idioma' : 'language', restored
+        ? 'af878deab63bb8c4a5c207a2c9242a345d7f8df12d393e4977d98e69b77bfbce'
+        : '635dd0d595ba897d8f72451d69c2755dc42095c78adda50aaa0c79346b809018');
+    await press('right');
+    if (!restored) {
+        await capture('systemDefault', '4ee54bf440b52b39dc8025cda0a99461de45b5e50b26d804c506f609905836d6');
+        await press('down');
+        await press('down');
+        await capture('previewSpanish', '86141c2208ac9677446ee6c9dc939f107a6c401024992f912919ae3576e7879e');
+        await press('left');
+        await capture('cancelSpanish', row);
+        await press('cross');
+        await press('down');
+        await press('down');
+        await press('cross');
+        await capture('appliedSpanish', 'af878deab63bb8c4a5c207a2c9242a345d7f8df12d393e4977d98e69b77bfbce');
+    } else {
+        await capture('currentSpanish', 'a857f748dfbb9140b15c3a74d6d350147760387a0c907f76191d291b8edf4558');
+        await press('up');
+        await press('right');
+        await capture('explicitEnglish', '2b4a4caac78caf574a479a24eca317b4d46653a82d6df3847a9e0c6d3a0dbd49');
+        await press('right');
+        await press('up');
+        await press('cross');
+        await capture('systemAgain', '635dd0d595ba897d8f72451d69c2755dc42095c78adda50aaa0c79346b809018');
+    }
+    assert.equal(existsSync(path) ? readFileSync(path, 'utf8') : null, before);
+    await request('input.buttons.send', {buttons: {select: true}});
+    for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
+    assert.match(log(), /sceKernelExitGame\(/);
+    assert.equal(readFileSync(path, 'utf8'), '[language]\nchoice=' + (restored ? 'system' : 'es') + '\n');
+    assert.equal(readFileSync(folder + 'display.ini', 'utf8'), '[display]\nreturn_seconds=15\n');
+    console.log('PASS', process.argv[3], 'applied on screen and saved on exit');
+}
 ```
 
 </details>

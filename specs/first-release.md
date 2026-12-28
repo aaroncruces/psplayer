@@ -1,4 +1,4 @@
-# PSPlayer first release
+# YAPMP first release
 
 The first release should let someone find a song, play it, and see what
 album it belongs to. Prioritize reliable playback and broader format support.
@@ -11,7 +11,8 @@ Target all PSP models using the [PSP-1000 hardware baseline](architecture.md).
 - Find and select music through a music library.
 - Play the selected song from either view and provide basic playback controls.
 - Keep the player at full channel gain. Use the physical +/− buttons for
-  system volume and show the current system level when available.
+  system volume and show the [real volume and mute state](volume-startup.md) on supported devices.
+  Verify this from the PSP Game menu as well as in PSPLink.
 - Show album information and cover artwork when available.
 
 ## Music library
@@ -44,39 +45,42 @@ Editing tags and reorganizing files are outside the first release.
    cover independently. Skip image comparisons and deduplication.
 3. Show the active theme's default cover if neither source works.
 
-The current build [caches folder art on selection](006-artwork.md).
-Embedded pictures and discovery are later steps. During discovery, prepare [PSP-ready textures](architecture.md#album-artwork-cache)
+The current build [prepares folder art during startup](006-artwork.md).
+Embedded pictures and manual refresh are later steps. During discovery, prepare [PSP-ready textures](architecture.md#album-artwork-cache)
 for later launches within a fixed disk budget. Start with 64 MiB, adjustable
 at build time only. A valid cache hit avoids decoding the source again.
 Refresh Library updates changed artwork. Clearing the cache must leave
 music and the library index intact. Treat the source music tree as read-only.
 All generated artwork, temporary files and cache bookkeeping belong in
-PSPlayer's own application directory. Never put them beside the albums.
+YAPMP's own application directory. Never put them beside the albums.
 
 ## Navigation and design
 
-Arrange the tabs from left to right as **Files**, **Library**, **Now Playing**,
-and **Settings**. Button names below describe the default controls. Users can
+Arrange the tabs from left to right as **Now Playing**, **Playlist**,
+**Browse** and **Settings**. Playlist is a placeholder. Settings opens a list of categories.
+Where the planned library lists will open is still undecided. Button names below describe the default controls. Users can
 edit the single [button mapping](controls.md) manually in `store/controls.ini`
-and restart PSPlayer to apply changes. On-screen prompts should reflect the
+and restart YAPMP to apply changes. On-screen prompts should reflect the
 active bindings.
 
-Press L to move to the previous tab and R to move to the next tab.
+Press L for the previous tab and R for the next. Wrap at both ends.
+Circle in Now Playing jumps straight to Browse.
 
 Restore the previous listening session when available.
 
-- With no saved song, open **Browse** directly. Use the first music folder
+- With no saved song, show **No song selected** in **Now Playing**.
+  Prepare Browse using the first music folder
   that opens, trying `ms0:/MUSIC/`, `ms0:/PSP/MUSIC/` and local `MUSIC/`
   in order. Circle stops at the music root.
-- With a valid saved selection, return to the last screen with the last
+- With a valid saved selection, open Now Playing with the last
   playing album, track and playback position. Preserve the browsed folder
   and highlight independently of the playing album. Restore playback paused
-  until the user presses Play. If the song is missing, fall back to Browse.
+  until the user presses Play. If the song is missing, show the empty player.
 - The [current bookmark](003-now-playing.md#return-to-the-last-song)
   restores the playing album and song as the Browse selection on restart.
   A second independent saved browsing location remains future work.
   Only a clean exit writes the bookmark. A stopped or finished song starts
-  at zero. Both tabs stay available with no selection.
+  at zero. All four tabs stay available with no selection.
 
 ### Playback while browsing
 
@@ -84,7 +88,7 @@ Pressing ✕ on a song in Files or Library starts playback in the current
 view. Keep the selection and scroll position intact. Show a compact playback
 status bar at the bottom of both browsing tabs. As the user browses other
 entries, the bar continues to show the playing song and its playback state.
-The user can switch to Now Playing with L or R for the full player view.
+From Browse, two taps of L or two taps of R reach Now Playing.
 
 ### Playback order
 
@@ -101,7 +105,14 @@ Selecting a song there starts playback from that new list.
 ### Global settings
 
 The rightmost **Settings** tab holds app-wide preferences, including the
-active theme.
+active theme. The first working category is [Display](functions/settings.md#return-to-now-playing).
+Its idle delay applies immediately to Browse and Playlist and saves on exit.
+
+[Language](functions/language.md) offers System, English and Español.
+Default to Spanish when the PSP uses Spanish and English otherwise.
+Confirmation changes all four tabs at once. Cancel keeps the previous
+language. Save a changed preference on clean exit beside the bookmark.
+Preserve music metadata, filenames and theme artwork in either language.
 
 Reserve START for a future contextual menu.
 
@@ -113,7 +124,7 @@ and side-by-side Now Playing layout across themes.
 
 Authors edit PNG or BMP assets and run a desktop converter to produce a
 single installable folder of PSP-ready textures. They can replace individual
-elements without rebuilding PSPlayer.
+elements without rebuilding YAPMP.
 
 Users select an installed theme in Settings. Save the selection, explain that
 it takes effect on the next launch, and keep the current theme active until

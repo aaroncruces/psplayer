@@ -9,13 +9,14 @@
  * are reachable. UTF-16 names are converted for the current font.
  * The picture comes from cover.c, which checks the song's folder.
  *
- * For M4A, WAV, WMA and FLAC, read the speed, duration and list of credits.
+ * For M4A, WAV, WMA, Opus, Vorbis and FLAC, read the speed, duration and list of credits.
  * The worker opens each song separately from the sound decoder. Each open file
  * keeps its own place. Reading the title at the beginning here cannot send
  * the music back to the start.
  */
 #include "track_info.h"
 #include "m4a.h"
+#include "matroska.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -193,9 +194,9 @@ static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled)
 }
 
 /**
- * @brief Read credits from a FLAC comment or a WAV list of labels.
+ * @brief Read credits from a Vorbis or FLAC comment or a WAV list of labels.
  *
- * FLAC stores a four-byte length then text such as ARTIST=Eve. WAV
+ * Vorbis and FLAC store a four-byte length then text such as ARTIST=Eve. WAV
  * puts the name IART before the length and stores Eve after it. In both
  * cases the size arrives low byte first. Keep only the bytes needed to
  * draw the text, giving decode_label its usual UTF-8 marker.
@@ -270,6 +271,95 @@ static void read_credits(TrackInfo *info, FILE *file, unsigned int left) {
             break;
         }
     }
+}
+
+/**
+ * @brief Find the selected recording's length near the end of an Ogg file.
+ *
+ * Ogg stores a sample position on the last music page. At 48 kHz a count of
+ * 144,000 means three seconds. Look backwards by 4 KiB at a time so
+ * even a large final page fits on the file worker's stack. Browse
+ * never needs this search for unselected songs.
+ *
+ * @param file Private file worker stream, repositioned during the search.
+ * @param serial Stream number from the music identification page.
+ * @return Total pairs, or zero if the last page cannot be identified.
+ */
+static uint64_t ogg_length(FILE *file, unsigned int serial) {
+    /* The fixed header is 27 bytes. At most 255 entries describe up
+     * to 255 bytes apiece, so a page cannot exceed 65,307 bytes.
+     *
+     * [start, end) candidates   [end, end + 26) overlap
+     *  |<----- up to 4096 ---->|<-- rest of a split header -->|
+     * A header beginning at end - 1 still fits in this window. */
+    unsigned char window[4096 + 26];
+    /* No reliable end means no safe place to start the search. */
+    if (fseek(file, 0, SEEK_END)) return 0;
+    long size = ftell(file);
+    /* Reject a failed tell and files shorter than one page header. */
+    if (size < 27) return 0;
+    /* A video page may follow the music. Search up to four maximum
+     * pages from the end, reading just one window at a time. A longer
+     * video tail leaves the duration unknown instead of scanning it all. */
+    long tail = 4 * 65307;
+    long first = size > tail ? size - tail : 0;
+    long end = size - 26; /* First excluded header position. */
+    /* Each pass moves end to the start of the preceding window.
+     * Stop once every possible final header position has been tried. */
+    while (end > first) {
+        long start = end - first > 4096 ? end - 4096 : first;
+        size_t bytes = end - start + 26;
+        /* Card removal must never turn leftover bytes into a length. */
+        if (fseek(file, start, SEEK_SET) || fread(window, 1, bytes, file) != bytes) return 0;
+        /* Walk candidate starts from right to left. Index zero is the
+         * last check before fetching the previous window. */
+        for (int i = end - start - 1; i >= 0; --i) {
+            const unsigned char *h = window + i;
+            /* Require an Ogg page of version zero, the end flag (4)
+             * and the same recording. Skip unrelated compressed bytes. */
+            if (memcmp(h, "OggS", 4) || h[4] || !(h[5] & 4) ||
+                audio_little_word(h + 14) != serial) continue;
+            /* Bytes 6..13 hold a low word followed by a high word.
+             * The top bit marks a negative or unknown position. */
+            if (h[13] & 128) return 0;
+            return audio_little_word(h + 6) | ((uint64_t)audio_little_word(h + 10) << 32);
+        }
+        end = start;
+    }
+    /* A truncated recording may lack a final page. Keep the clock blank. */
+    return 0;
+}
+
+/**
+ * @brief Read the selected Ogg song's credits and length without a decoder.
+ *
+ * A video and its music have separate clocks. Use the stream number
+ * from the music header for the end search, even when there are no
+ * usable comments. Limit credits to complete fields in the first page
+ * of the packet so a following video page cannot become part of a title.
+ *
+ * @param info Pending details owned by the file worker until DONE.
+ * @param file Borrowed stream at the comment packet if bytes is nonzero.
+ * @param comments Music stream number and bytes available on this page.
+ * @return Total pairs for the clock, or zero for an unavailable duration.
+ */
+static uint64_t ogg_details(TrackInfo *info, FILE *file, OggComments comments) {
+    /* OpusTags takes eight bytes. Vorbis uses type 3 plus six letters.
+     * After either signature the FLAC comment reader can use the same
+     * length-prefixed fields. Never read into a following video page. */
+    unsigned char signature[8];
+    int opus = info->format == AUDIO_OPUS;
+    size_t prefix = opus ? 8 : 7;
+    /* A missing or damaged comment leaves the filename visible. The
+     * final audio page can still tell us how long the recording lasts. */
+    if (comments.bytes >= prefix && fread(signature, 1, prefix, file) == prefix &&
+        !memcmp(signature, opus ? "OpusTags" : "\3vorbis", prefix)) {
+        read_credits(info, file, comments.bytes - prefix);
+    }
+    /* For Opus, position 48,312 with a lead-in of 312 means exactly
+     * one audible second. Guard against a missing or shorter end. */
+    uint64_t end = ogg_length(file, comments.serial);
+    return end > comments.skip ? end - comments.skip : 0;
 }
 
 /**
@@ -365,25 +455,45 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     /* Read speed from the actual file. A duration of 96,000 pairs at
      * 48,000 per second is two seconds. Unknown rates must skip division. */
     info->format = audio_format(path);
-    /* Only the selected M4A or WMA needs the text fields. Read them alongside
+    /* Matroska keeps its credits apart from the audio packets. Only
+     * Ogg needs the separate comment and final-page search below. */
+    int movie = info->format == AUDIO_CONTAINER && matroska_candidate(file);
+    /* Only a selected track needs the text fields. Read them alongside
      * speed and duration so a single pass through the header suffices. */
     AudioTags tags;
-    int tagged = info->format == AUDIO_WMA || info->format == AUDIO_AAC;
+    int tagged = movie || info->format == AUDIO_WMA || info->format == AUDIO_AAC;
     /* The file suffix cannot tell us which Sony format to draw. */
     AtracLayout layout;
     int atrac = info->format == AUDIO_AT3 || info->format == AUDIO_AT1;
+    /* Browse needs the codec and speed. Here we also need to follow the
+     * same stream past any video pages to its credits and last sample. */
+    OggComments comments;
+    int ogg = !movie && info->format == AUDIO_CONTAINER;
     AudioHeader header = atrac ? audio_atrac(file, &layout) :
                          info->format == AUDIO_AAC ? m4a_header(file, &tags, NULL) :
                          info->format == AUDIO_WMA ? audio_wma(file, &tags) :
+                         movie ? matroska_header(file, &tags, NULL) :
+                         ogg ? audio_ogg(file, &comments) :
                          audio_probe(file, info->format);
     /* Only a complete probe initializes the packet description. */
     if (header.rate && atrac) info->format = layout.format;
-    info->rate = header.rate;
+    /* Use the verified profile for the badge. For example, an M4A
+     * carrying HE v2 must show the same mono warning as Browse.
+     * Unknown Ogg and Matroska tracks keep no badge. */
+    if (movie || ogg || header.codec) info->format = header.codec;
+    /* An identified Ogg stream supplies its own stream number and prefix. */
+    if (ogg && header.rate) header.frames = ogg_details(info, file, comments);
+    /* A 44.1k Opus badge describes the recording. Its 48,000 decoded
+     * pairs still last one second. Use header.rate below for the clock. */
+    info->rate = audio_badge_rate(header);
+    /* Next can play a song before Browse has probed its row. The
+     * selected song owns its own answer even after a folder change. */
+    info->mono = header.mono;
     /* Preserve zero for a missing rate. A missing count also yields zero. */
     if (header.rate) {
-        /* M4A, ATRAC and ASF durations include fractions of a second. Show 58.8 as
+        /* M4A, Ogg, ATRAC and ASF durations include fractions of a second. Show 58.8 as
          * 00:59, matching the listening test and the nearest clock tick. */
-        unsigned int rounding = (tagged || atrac) ? header.rate / 2 : 0;
+        unsigned int rounding = (tagged || atrac || ogg) ? header.rate / 2 : 0;
         info->duration = (header.frames + rounding) / header.rate;
     }
     /* OMA can use lowercase ea3 in place of the ID3 signature. The other readers can look up
@@ -400,16 +510,16 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
         if (tags.artist[0]) strcpy(info->artist, tags.artist);
         /* Without an album tag the folder name still identifies this record. */
         if (tags.album[0]) strcpy(info->album, tags.album);
-    } else if (header.rate && !atrac) {
+    } else if (header.rate && !atrac && !ogg) {
         /* MiniDisc keeps the filename. Some encoders put a generic
          * test label in every AEA file, hiding the real title. */
         /* A recognized WAV or FLAC can still have no credits at all. */
         find_credits(info, file);
     }
     fclose(file);
-    /* A new selection can arrive during tag parsing. Pass the same
-     * cancellation word into the decoder so it can also stop between
-     * rows. Main discards the entire result when that flag is set. */
+    /* A skip during tag parsing cancels this cache read too. A miss
+     * still leaves the title usable. The independent startup walk can
+     * supply the picture later without reading these tags again. */
     info->cover = cover_load(folder, cancelled);
     /* Opening the track is enough for success even when artwork is missing. */
     return 1;

@@ -8,11 +8,12 @@
  * file_browser_ready() is true, the drawing function can use the list.
  *
  * The Browse tab opens MUSIC on the Memory Stick, then PSP/MUSIC or the
- * local MUSIC folder if the previous location cannot be opened. Circle
+ * local MUSIC folder if the previous location cannot be opened. Left or Circle
  * at any of these roots stays there. Inside an album it goes up one level.
- * The browser remembers its own folder and highlight. Leave them alone when
- * showing Now Playing so that coming back can return the listener to the
- * same row.
+ * Go up from Jazz with song seven highlighted. The browser remembers
+ * that path in RAM, highlights Jazz in its parent and finds song seven
+ * by name on reentry. A different path can replace that memory. Opening
+ * Now Playing leaves both the folder and cursor alone.
  */
 #pragma once
 
@@ -32,7 +33,9 @@ void file_browser_open(void);
  *
  * Pass the completed folder from the worker reply. The browser reads the
  * rows where they already live. Keep that memory intact until
- * file_browser_open() gives it up.
+ * file_browser_open() gives it up. A name along the last path takes
+ * precedence over the default first row. A missing name leaves the
+ * supplied row alone. Badge updates never call here.
  *
  * @param row Valid restored row or zero for a fresh or empty folder.
  * @param result Static worker result, valid until the next scan.
@@ -66,6 +69,7 @@ void file_browser_resume(void);
  * request a new picture. Moving the cursor alone does not change the playing
  * order. Cross on the playing row pauses it and a second press resumes.
  * Cross on another song starts that file and selects its folder for skips.
+ * Right opens folders only. On a song it leaves playback unchanged.
  *
  * @param actions InputAction bits for this turn, supplied by controls_read().
  * @return 1 if navigation, selection or a notice needs a frame, otherwise 0.

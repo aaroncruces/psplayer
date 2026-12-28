@@ -1,27 +1,32 @@
 /**
  * @file pcm_reader.c
- * @brief Read WAV directly and load a decoder for ATRAC, AAC, FLAC and WMA.
+ * @brief Read WAV directly and load the selected hardware or software reader.
  *
- * Open an album and nothing loads here. Press Play on a FLAC and the audio
- * worker loads codecs/flac.prx beside the player. A PRX is a PSP module,
+ * Open an album and nothing loads here. Press Play on an ALAC recording and the audio
+ * worker loads codecs/ffmpeg.prx beside the player. A PRX is a PSP module,
  * code the system can add to a running program and later remove from RAM.
  * AAC feeds a native decoder one packet at a time. It writes directly
- * into the same two output banks used for WAV and FLAC.
+ * into two 8 KiB banks inside the loaded module. A high-efficiency
+ * packet takes twice the space of an ordinary 4 KiB AAC-LC block.
  * WMA and ATRAC lend their own output rows for one song. ATRAC3plus
- * fills 2,048 pairs at once, twice the capacity of an AAC bank.
+ * fills 2,048 pairs at once, the same count as a full HE packet.
  * MiniDisc ATRAC1 lends 512 pairs from a separate software module.
- * The first WMA selected on a Memory Stick starts Sony's file reader
+ * The first WMA v2 selected on a Memory Stick starts Sony's file reader
  * and the player's audio mode helper. Those services last until sleep
  * or exit. Each song still returns its own decoder and two output rows.
- * WAV needs only a file. MP3 uses a separate firmware path in decoder.c.
+ * A stereo 16-bit WAV goes straight into the output bank. For mono
+ * or 24-bit WAV, read_wave converts a small part at a time on the
+ * audio thread. Its temporary storage lasts only for that call.
+ * MP3 uses a separate firmware path in decoder.c.
  *
  * Closing the song and unloading the module are different operations.
- * Close releases the file after the last sound drains. A second FLAC can
- * use the same code. Switching formats or returning to idle gives the code
+ * Close releases the file after the last sound drains. AC-3 and ALAC
+ * can reuse the same code. Switching modules or returning to idle gives the code
  * back too. Only one worker uses this state. Main may release it after
  * the kernel confirms that the worker is gone.
  */
 #include "pcm_reader.h"
+#include "lib/psp_service.h"
 #include "codec.h"
 #include "m4a.h"
 #include <pspkernel.h>
@@ -39,12 +44,13 @@
 static int16_t output[2][CODEC_PAIRS * 2] __attribute__((aligned(64)));
 static unsigned int bank;  /* Index of the next writable bank, initially zero. */
 static FILE *wave;         /* Owned only while reading a WAV. */
+static unsigned int wave_bytes; /* File bytes per instant of sound, valid only with an open WAV. */
 static uint64_t remaining; /* WAV pairs before the end of its data section. */
 
 /* Main resolves the application folder once. Never load code from the
  * selected music folder. Only a successful module start publishes entry. */
 static char module_path[1024];
-static char *module_name; /* Last component in module_path, room for flac.prx and zero. */
+static char *module_name; /* Last component in module_path, room for ffmpeg.prx and zero. */
 /* Three services outlive a single WMA decoder. Negative IDs mean this
  * player owns nothing, including when PSPLink supplies both services.
  *
@@ -52,16 +58,9 @@ static char *module_name; /* Last component in module_path, room for flac.prx an
  *    next WMA     reuse     reuse         reuse          new decoder and rows
  *    shutdown     last      third         second         drain and unload first
  */
-typedef struct wma_service {
-    SceUID id;    /* Handle assigned by the PSP loader. */
-    int running;  /* A running module must stop before it can unload. */
-} WmaService;
-/* The two loaders have the same signature. Only wml.prx imports ARK's
- * entry point, so MP3 and other formats work without custom imports. */
-typedef SceUID (*WmaLoad)(const char *, int, SceKernelLMOption *);
-static WmaLoad card_load; /* Borrowed from the adapter until its stop. */
-static WmaService loader_service = {-1, 0};
-static WmaService asf_service = {-1, 0}, boot_service = {-1, 0};
+static PspLoad card_load; /* Borrowed while the WMA loader stays active. */
+static PspService loader_service = PSP_SERVICE_EMPTY;
+static PspService asf_service = PSP_SERVICE_EMPTY, boot_service = PSP_SERVICE_EMPTY;
 static WmaRead wma_read;  /* Borrowed from wma.prx until the audio channel drains. */
 static int av_loaded;     /* We must return the base audio library after playback. */
 static int atrac_loaded;  /* Release Sony's ATRAC service before the base library. */
@@ -70,7 +69,7 @@ static AtracDecoder atrac; /* Owned by at1.prx or at3.prx, valid until a success
 static FILE *lengths, *music; /* Shared music cursor and additional M4A table cursor. */
 static unsigned int adts_hz; /* Zero for M4A. Standalone AAC fixes this on open. */
 static M4aStream stream;  /* Packet counts for the one song the worker owns. */
-static AacDecoder aac;    /* Two borrowed addresses valid until module stop. */
+static AacDecoder aac;    /* Input, decoder and output addresses expire at module stop. */
 static SceUID module_id = -1; /* Negative means the PSP owns no module for us. */
 static int started;           /* A stopped module still needs an unload. */
 static CodecEntry entry;      /* Valid only until the module is stopped. */
@@ -79,13 +78,13 @@ static CodecEntry entry;      /* Valid only until the module is stopped. */
  * @brief Remember where the executable lives before creating audio threads.
  *
  * A new PSP thread does not inherit the starting directory. Main still
- * knows it. For instance, host0:/ becomes host0:/codecs/flac.prx while
+ * knows it. For instance, host0:/ becomes host0:/codecs/ffmpeg.prx while
  * a Memory Stick launch uses the same relative name below the game folder.
  * No file is opened here. An unavailable folder leaves WAV and MP3 usable.
  */
 void pcm_init(void) {
     /* Leave room for a separator and the final zero even for a long path. */
-    const char suffix[] = "codecs/flac.prx";
+    const char suffix[] = "codecs/ffmpeg.prx";
     if (!getcwd(module_path, sizeof(module_path) - sizeof(suffix))) {
         /* Without the app folder, external decoders cannot load. */
         module_path[0] = 0;
@@ -98,7 +97,7 @@ void pcm_init(void) {
     if (module_path[length - 1] != '/') module_path[length++] = '/';
     memcpy(module_path + length, suffix, sizeof(suffix));
     /* Keep the installation folder fixed. Only the worker changes the
-     * final eight characters, choosing flac.prx or a shorter codec name. */
+     * final ten characters, choosing ffmpeg.prx or a shorter codec name. */
     module_name = module_path + length + sizeof("codecs/") - 1;
 }
 
@@ -137,22 +136,33 @@ void pcm_release(void) {
 }
 
 /**
- * @brief Load the FLAC reader on first use or reuse it for the next song.
+ * @brief Load the requested software reader, reusing a matching module.
  *
  * The PSP copies a CodecLink into the startup thread. The entry pointer
  * in that copy tells the module where to put its function address. Check
  * both the PSP result and the returned function before trying to play.
  *
+ * Switching from FLAC to Vorbis must release the first module before
+ * changing its filename. Otherwise the old function could open the new song.
+ *
+ * @param format Software format from the audio worker.
  * @return One for a callable decoder, zero for a missing or incompatible PRX.
  */
-static int load_flac(void) {
-    /* A second song in the same format avoids another Memory Stick read. */
-    if (entry) return 1;
+static int load_software(AudioFormat format) {
+    /* All module names fit the ten characters reserved by pcm_init.
+     * Always replace the old module before using a different decoder. */
+    const char *name = format == AUDIO_OPUS ? "opus.prx" :
+                       format == AUDIO_VORBIS ? "ogg.prx" : "flac.prx";
+    /* One library handles the whole fallback group. A change of format
+     * inside that group keeps the module but starts a fresh decoder. */
+    if (audio_uses_ffmpeg(format)) name = "ffmpeg.prx";
+    /* A second song using the same reader avoids another Memory Stick read. */
+    if (entry && !strcmp(module_name, name)) return 1;
     /* Finish any pending cleanup before asking for another copy. */
     if (module_id >= 0) pcm_release();
     /* No safe file location or a module still waiting for disposal. */
     if (!module_path[0] || module_id >= 0) return 0;
-    strcpy(module_name, "flac.prx"); /* A previous WMA may have changed it. */
+    strcpy(module_name, name);
     module_id = sceKernelLoadModule(module_path, 0, NULL);
     /* A missing file must leave the selection in Error, never Finished. */
     if (module_id < 0) return 0;
@@ -169,69 +179,6 @@ static int load_flac(void) {
     }
     /* The worker now owns one resident module and can open the file. */
     return 1;
-}
-
-/**
- * @brief Return one WMA service that this copy of the player started.
- *
- * Stopping lets the service finish. Unloading frees the memory holding
- * its code. If only the first step succeeds, remember that distinction
- * so cleanup can try again without calling a stopped service.
- *
- * @param service Player-owned record. A negative ID means nothing is loaded.
- */
-static void release_service(WmaService *service) {
-    /* A failed startup or a previous successful stop needs only unload. */
-    if (service->running) {
-        /* Sony's reader returns a successful stop without writing status.
-         * Start at zero so a missing optional result means success. */
-        int status = 0;
-        /* A refusal means its code may still be in use. Keep both flags. */
-        if (sceKernelStopModule(service->id, 0, NULL, &status, NULL) < 0 || status) return;
-        service->running = 0;
-        /* No future song may call a stopped module's import address. */
-        if (service == &loader_service) card_load = NULL;
-    }
-    /* Forget our ID only when the PSP has taken back that allocation. */
-    if (service->id >= 0 && sceKernelUnloadModule(service->id) >= 0) service->id = -1;
-}
-
-/**
- * @brief Start a WMA service once and keep its ID for shutdown.
- *
- * A second WMA on the same album needs the same service. Reuse a running
- * copy. If the last attempt left a stopped module behind, dispose of it
- * before asking for another ID. We never adopt a module loaded by someone
- * else. Each ID here comes from our own successful load.
- *
- * @param service Persistent record owned by the audio worker.
- * @param path Fixed firmware path or helper beside the installed player.
- * @param load The ordinary PSP loader for the adapter, then ARK for its two clients.
- * @return One when startup succeeded, zero with no callable service otherwise.
- */
-static int start_service(WmaService *service, const char *path, WmaLoad load) {
-    /* Changing songs must not issue another request for audio mode 3. */
-    if (service->running) return 1;
-    release_service(service);
-    /* Keep a failed unload visible instead of losing its ID. */
-    if (service->id >= 0) return 0;
-    /* A missing import must never become a call through address zero. */
-    if (!load) return 0;
-    service->id = load(path, 0, NULL);
-    /* A missing file or denied permission leaves all other codecs usable. */
-    if (service->id < 0) return 0;
-    /* Only the adapter needs a reply slot. The kernel copies its address
-     * during startup. Sony's reader and the mode helper take no arguments. */
-    WmaLoad *slot = service == &loader_service ? &card_load : NULL;
-    int status = 0; /* Modules without a startup function can leave this alone. */
-    int result = sceKernelStartModule(service->id, slot ? sizeof(slot) : 0,
-                                      slot ? &slot : NULL, &status, NULL);
-    /* A zero return means the PSP already removed a nonresident module.
-     * A failed start can leave a loaded image for the caller to release. */
-    if (!result) service->id = -1;
-    service->running = result > 0 && status == 0;
-    /* The WMA decoder still checks the helper's audio mode result. */
-    return service->running;
 }
 
 /**
@@ -256,18 +203,20 @@ static int prepare_wma(void) {
     strcpy(module_name, "wml.prx");
     /* A failed start can leave a loaded image behind. Release it before
      * returning the error so even a failed first song has a clean retry. */
-    if (!start_service(&loader_service, module_path, sceKernelLoadModule)) {
-        release_service(&loader_service);
+    if (!psp_service_start(&loader_service, module_path, sceKernelLoadModule, &card_load) || !card_load) {
+        card_load = NULL; /* A rejected startup cannot lend a callable address. */
+        psp_service_release(&loader_service);
         return 0;
     }
     strcpy(module_name, "wmb.prx"); /* Fixed name beside the player. */
     /* If the reader is absent, skip the kernel request entirely. */
-    if (start_service(&asf_service, "flash0:/kd/libasfparser.prx", card_load) &&
-        start_service(&boot_service, module_path, card_load)) return 1;
+    if (psp_service_start(&asf_service, "flash0:/kd/libasfparser.prx", card_load, NULL) &&
+        psp_service_start(&boot_service, module_path, card_load, NULL)) return 1;
     /* A partial launch cannot supply the two imports. Undo only our work. */
-    release_service(&boot_service);
-    release_service(&asf_service);
-    release_service(&loader_service);
+    psp_service_release(&boot_service);
+    psp_service_release(&asf_service);
+    card_load = NULL; /* Nothing may call the adapter once it stops. */
+    psp_service_release(&loader_service);
     return 0;
 }
 
@@ -282,9 +231,10 @@ void pcm_shutdown(void) {
     pcm_release();
     /* A stuck decoder can still call both services. Leave them intact. */
     if (module_id >= 0) return;
-    release_service(&boot_service);
-    release_service(&asf_service);
-    release_service(&loader_service);
+    psp_service_release(&boot_service);
+    psp_service_release(&asf_service);
+    card_load = NULL; /* Nothing may call the adapter once it stops. */
+    psp_service_release(&loader_service);
 }
 
 /**
@@ -310,7 +260,7 @@ static int open_wma(const char *path, unsigned int second) {
     AudioHeader header = audio_wma(file, NULL);
     fclose(file);
     /* Reject an unsupported stream or a position beyond its last sample. */
-    if (!header.rate || second > INT32_MAX / 1000 ||
+    if (audio_uses_ffmpeg(header.codec) || !header.rate || second > INT32_MAX / 1000 ||
         (uint64_t)second * header.rate >= header.frames) return -1;
     /* Browsing, unsupported files and invalid bookmarks stop before
      * this point. Only an actual WMA open can start the two services. */
@@ -319,7 +269,7 @@ static int open_wma(const char *path, unsigned int second) {
      * alive until after the decoder has returned its private memory. */
     if (sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC) < 0) return -1;
     av_loaded = 1;
-    strcpy(module_name, "wma.prx"); /* Fits the eight-character FLAC slot. */
+    strcpy(module_name, "wma.prx"); /* Fits the space reserved by pcm_init. */
     module_id = sceKernelLoadModule(module_path, 0, NULL);
     /* Loading can fail if the native ASF reader is absent. The common
      * cleanup below still releases the base audio library. */
@@ -393,14 +343,15 @@ failed:
 }
 
 /**
- * @brief Position an M4A or standalone AAC song and load the AAC module on demand.
+ * @brief Find the start or bookmark in M4A, audio MP4 or standalone AAC.
  *
  * A resume at 10 seconds and 44,100 pairs per second starts at packet
- * 430. M4A has a size table. ADTS needs a sequential walk over 430
- * packets. Neither route sends earlier music to the speaker.
+ * 430 for AAC-LC or 215 for HE. Each HE packet covers twice as many
+ * output samples. M4A and MP4 keep a size table. Standalone ADTS
+ * still accepts only LC and walks the earlier headers in order.
  *
  * @param path Borrowed full path from the audio worker.
- * @param format AUDIO_ADTS for a standalone stream, AUDIO_AAC for M4A.
+ * @param format AUDIO_ADTS for a standalone stream, AUDIO_AAC for M4A or MP4.
  * @param second Saved playback position, or zero for the beginning.
  * @return Rate in Hz on success, -1 after closing partial resources.
  */
@@ -411,6 +362,7 @@ static int open_aac(const char *path, AudioFormat format, unsigned int second) {
     /* Without compressed music there is no reason to load a module. */
     if (!music) return -1;
     AudioHeader header;
+    AudioFormat profile = AUDIO_AAC; /* ADTS accepts only the LC layout. */
     /* Standalone files carry one size in front of each packet. */
     if (format == AUDIO_ADTS) {
         header = audio_probe(music, format);
@@ -425,15 +377,19 @@ static int open_aac(const char *path, AudioFormat format, unsigned int second) {
             if (adts_packet(music, adts_hz, NULL) <= 0) goto failed;
         }
     } else {
-        /* M4A stores sizes elsewhere, so it needs an independent cursor. */
+        /* M4A and MP4 store sizes elsewhere. This second cursor
+         * can read a length without losing our place in the music. */
         lengths = fopen(path, "rb");
         /* A failed second open still owes the first handle a close. */
         if (!lengths) goto failed;
         header = m4a_header(lengths, NULL, &stream);
+        profile = header.codec;
+        unsigned int pairs = profile == AUDIO_AAC ? CODEC_PAIRS : AAC_HE_PAIRS;
         uint64_t skip = (uint64_t)second * header.rate;
-        /* Check the bookmark against the declared duration and table. */
+        /* Count complete packets at the full rate. A near-end bookmark
+         * would overshoot by a factor of two using the LC divisor for HE. */
         if (!header.rate || skip >= header.frames ||
-            !m4a_position(lengths, music, &stream, skip / CODEC_PAIRS)) goto failed;
+            !m4a_position(lengths, music, &stream, skip / pairs)) goto failed;
     }
     /* The module imports the native decoder. Its library must load first. */
     if (sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC) < 0) goto failed;
@@ -442,12 +398,12 @@ static int open_aac(const char *path, AudioFormat format, unsigned int second) {
     module_id = sceKernelLoadModule(module_path, 0, NULL);
     /* Missing decoder files leave the selected song visible in error. */
     if (module_id < 0) goto failed;
-    AacLink link = {CODEC_VERSION, header.rate, &aac};
-    int status = -1; /* Startup must succeed and publish both addresses. */
+    AacLink link = {AAC_LINK_VERSION, header.rate, &aac, profile};
+    int status = -1; /* Require the input, output and decoder addresses. */
     int result = sceKernelStartModule(module_id, sizeof(link), &link, &status, NULL);
     started = result >= 0 && status == 0;
     /* The worker can now submit the first packet without another open. */
-    if (started && aac.packet && aac.decode) return header.rate;
+    if (started && aac.packet && aac.decode && aac.banks) return header.rate;
 failed:
     /* Both files and any partial module reservation belong to this open.
      * No speaker block has been submitted, so immediate close is safe. */
@@ -462,14 +418,15 @@ failed:
  * same output bank free during that warm-up. Only a positive result
  * lets pcm_read hand this address to the speaker.
  *
- * @param out One aligned output bank borrowed from pcm_read.
+ * @param out One aligned 8 KiB bank borrowed from the loaded AAC module.
  * @return Stereo pairs for playback, zero at end or -1 on failure.
  */
 static int read_aac(int16_t *out) {
     /* Each attempt consumes one packet. Eight silent packets in a row
      * indicate a bad stream. Return control instead of waiting forever. */
     for (int attempt = 0; attempt < 8; ++attempt) {
-        /* Both layouts give the decoder one raw block, without headers. */
+        /* Both readers supply one raw block. The module adds a fresh
+         * seven-byte header only when the HE decoder needs one. */
         int bytes = adts_hz ? adts_packet(music, adts_hz, aac.packet) :
                               m4a_packet(lengths, music, &stream, aac.packet);
         /* A clean end before any result on this call is normal. An
@@ -484,7 +441,7 @@ static int read_aac(int16_t *out) {
 }
 
 /**
- * @brief Close this song and keep only an idle FLAC reader for reuse.
+ * @brief Close this song and retain a software reader for reuse.
  *
  * A WAV file belongs to us. For a FLAC the module owns both the decoder
  * and its file. A failed open follows the same path and can be retried.
@@ -497,23 +454,23 @@ void pcm_close(void) {
     if (music) fclose(music);
     lengths = music = NULL;
     adts_hz = 0; /* A following M4A must use its own size table. */
-    /* Only a successful WAV open gives us a file handle. */
+    /* Even a malformed WAV can have an open file. Release it before retrying. */
     if (wave) fclose(wave);
     wave = NULL;
     /* A module can close even a partially initialized decoder. */
     if (entry) entry(CODEC_CLOSE, NULL, 0, NULL);
     /* Drain first, then unload all one-song modules, including AT1.
      * Even a failed startup with no callback can leave a module ID.
-     * Only FLAC keeps its entry for reuse on the next track. */
+     * A software module keeps its entry for reuse on the next track. */
     if (av_loaded || (module_id >= 0 && !entry)) pcm_release();
 }
 
 /**
  * @brief Open one recording at the listener's saved second.
  *
- * A WAV stores four bytes per stereo pair. At 48 kHz a five-second
- * bookmark skips 240,000 pairs, or 960,000 bytes after the data header.
- * A compressed file needs its own reader to find that same pair.
+ * At 48 kHz a five-second bookmark skips 240,000 frames. A mono
+ * 24-bit WAV uses three bytes per frame, so we move 720,000 bytes
+ * past the data header. Its stereo equivalent needs twice that distance.
  *
  * @param path Full filename borrowed only while opening.
  * @param format Reader selected by decoder_open.
@@ -528,12 +485,15 @@ int pcm_open(const char *path, AudioFormat format, unsigned int second) {
     if (format == AUDIO_AT1 || format == AUDIO_AT3 || format == AUDIO_AT3PLUS) return open_atrac(path, second);
     /* AAC and WMA own the hardware for one recording at a time. */
     if (format == AUDIO_AAC || format == AUDIO_ADTS) return open_aac(path, format, second);
-    /* WMA delivers its own blocks, so it never uses the WAV/FLAC banks. */
+    /* Native WMA v2 delivers its own blocks, so it never uses the WAV/FLAC banks. */
     if (format == AUDIO_WMA) return open_wma(path, second);
-    /* A following FLAC may reuse the previous FLAC reader. */
-    if (format == AUDIO_FLAC) {
+    int software = format == AUDIO_FLAC || format == AUDIO_VORBIS || format == AUDIO_OPUS;
+    /* All fallback formats fill the same pair of speaker banks. */
+    software = software || audio_uses_ffmpeg(format);
+    /* Only software decoders expose the common Open, Read and Close calls. */
+    if (software) {
         /* A missing module affects only this format. */
-        if (!load_flac()) return -1;
+        if (!load_software(format)) return -1;
         int rate = entry(CODEC_OPEN, path, second, NULL);
         /* Only the two supported stereo rates may reach the PSP channel. */
         if (rate == 44100 || rate == 48000) return rate;
@@ -546,17 +506,70 @@ int pcm_open(const char *path, AudioFormat format, unsigned int second) {
     wave = fopen(path, "rb");
     /* No handle means there is nothing to close. */
     if (!wave) return -1;
-    AudioHeader header = audio_probe(wave, format);
+    AudioHeader header = audio_wave(wave, &wave_bytes);
+    /* Count time in frames first. Widen before multiplying so an
+     * out-of-range bookmark cannot wrap to the start of the song. */
     uint64_t skip = (uint64_t)second * header.rate;
-    /* Reject invalid headers, positions beyond the end, offsets too big
-     * for fseek and failed seeks. Leave no open file on any of them. */
-    if ((header.rate != 44100 && header.rate != 48000) || skip >= header.frames ||
-        skip > INT32_MAX / 4 || (skip && fseek(wave, (long)(skip * 4), SEEK_CUR))) {
+    /* Only a valid header sets wave_bytes. Check it first, then keep
+     * the byte offset within the PSP's signed seek range. A failed
+     * seek closes the file so the normal bookmark recovery can retry. */
+    if (!header.rate || skip >= header.frames || skip > INT32_MAX / wave_bytes ||
+        (skip && fseek(wave, (long)(skip * wave_bytes), SEEK_CUR))) {
         pcm_close();
         return -1;
     }
     remaining = header.frames - skip;
     return header.rate;
+}
+
+/**
+ * @brief Fill a PSP bank from mono or packed 24-bit WAV samples.
+ *
+ * The caller reads 16-bit stereo directly. Every other accepted layout
+ * needs a conversion. WAV stores its least significant byte first, so
+ * the 24-bit bytes 80 00 20 become 00 20, or 8,192. Copying bytes
+ * preserves the sign and avoids unaligned loads from three-byte samples.
+ *
+ * @param out Writable bank borrowed from pcm_read for this call.
+ * @param count Whole source frames left in this request, at most 1,024.
+ * @return One for a complete bank or final short block, zero on a short read.
+ */
+static int read_wave(int16_t *out, unsigned int count) {
+    /* Reuse 1,536 bytes of audio thread stack for each group. Only
+     * the finished bank survives this call. Byte ranges exclude the end.
+     *
+     * input [0,256 × wave_bytes)    output [0,256 × 4) per group
+     * mono16   A B              -> A B A B
+     * mono24   x A B            -> A B A B
+     * stereo24 x A B y C D      -> A B C D
+     */
+    enum { GROUP = 256 };
+    unsigned char input[GROUP * 6];
+    unsigned char *dest = (unsigned char *)out;
+    /* Skip the low byte only for 24-bit samples. Mono reads the same
+     * two bytes twice. Stereo finds the second sample three bytes later. */
+    unsigned int low = wave_bytes == 2 ? 0 : 1;
+    unsigned int right = wave_bytes == 6 ? 3 : 0;
+    /* Consume one group at a time, shortening the last read to stop
+     * exactly before any pad byte or trailing album information. */
+    while (count) {
+        unsigned int take = count < GROUP ? count : GROUP;
+        /* Reject the entire bank on damage. A partial frame must never
+         * reach the speakers or trigger an automatic skip to the next song. */
+        if (fread(input, wave_bytes, take, wave) != take) return 0;
+        /* Each frame advances by its stored width. The destination
+         * always advances by four bytes for one left/right pair. */
+        for (unsigned int i = 0; i < take; ++i) {
+            const unsigned char *p = input + i * wave_bytes + low;
+            dest[0] = p[0];
+            dest[1] = p[1];
+            dest[2] = p[right];
+            dest[3] = p[right + 1];
+            dest += 4;
+        }
+        count -= take;
+    }
+    return 1;
 }
 
 /**
@@ -575,7 +588,7 @@ int pcm_read(int16_t **samples) {
      * would undo the two-buffer handoff verified in the WMA test. */
     if (wma_read) return wma_read(samples);
     /* Both ATRAC modules lend their own rows. A plus block would overrun the
-     * smaller AAC banks, so hand the address straight to the channel. */
+     * smaller WAV banks, so hand the address straight to the channel. */
     if (atrac.decode) {
         /* Only reaching the declared end between blocks advances the queue. */
         if (!track.packets) return 0;
@@ -593,25 +606,35 @@ int pcm_read(int16_t **samples) {
         /* A file containing only a warm-up packet never played. */
         return -1;
     }
-    int16_t *out = output[bank];
+    /* Each row holds two values per instant. The same index picks
+     * either the module's 8 KiB AAC bank or the player's 4 KiB row.
+     * Only a successful read below swaps their roles. */
+    int16_t *out = aac.decode ? aac.banks[bank] : output[bank];
     unsigned int count;
-    /* WAV stores the same left/right layout that the PSP expects. */
+    /* Every supported WAV frame yields one pair, even for mono. */
     if (wave) {
         /* Do not play any tags following the data section. */
         if (!remaining) return 0;
         count = remaining < CODEC_PAIRS ? remaining : CODEC_PAIRS;
-        /* A short read before the promised end means the WAV is damaged. */
-        if (fread(out, 4, count, wave) != count) return -1;
+        /* Only 16-bit stereo has the PSP's exact four-byte layout.
+         * Keep its single direct read and avoid the conversion buffer. */
+        if (wave_bytes == 4) {
+            /* The header promised this many complete pairs. */
+            if (fread(out, 4, count, wave) != count) return -1;
+        } else if (!read_wave(out, count)) {
+            /* The conversion stopped early. Discard the incomplete bank. */
+            return -1;
+        }
         remaining -= count;
     } else {
-        /* AAC fills this bank through the Media Engine. FLAC fills
-         * the same bank in software. Both require a live module. */
+        /* AAC fills this bank through the Media Engine. A CPU decoder fills
+         * the player's smaller bank in software. Both require a live module. */
         if (!entry && !aac.decode) return -1;
         int pairs = aac.decode ? read_aac(out) : entry(CODEC_READ, NULL, 0, out);
         /* Preserve the distinction between a clean end and corruption. */
         if (pairs <= 0) return pairs;
         /* Never submit more than one bank to the PSP. */
-        if (pairs > CODEC_PAIRS) return -1;
+        if (pairs > (aac.decode ? AAC_HE_PAIRS : CODEC_PAIRS)) return -1;
         count = pairs;
     }
     /* A tiny last block needs at least 17 stereo pairs for the PSP. */

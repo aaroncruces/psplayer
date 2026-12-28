@@ -13,7 +13,10 @@ checking buttons while it waits for an answer.
 1. Main remembers the last folder the listener asked to see and the
    last song they selected. These can be in different folders.
 2. [file_worker_poll](#file_worker_poll) chooses one request and sends
-   WORK (1). If both are waiting, the folder goes first.
+   WORK (1). Folder names go first, then selected song details, then
+   the labels for the list. During startup an otherwise free turn goes
+   to [album pictures](006-artwork.md#cover_step). A decoder opening a
+   track gets first use of memory.
 3. [file_thread](#file_thread) wakes up, reads the requested information
    and sends DONE (2). Even a cancelled job sends DONE. It means the
    worker has stopped writing and main can safely look at the answer.
@@ -22,6 +25,11 @@ checking buttons while it waits for an answer.
    call to file_worker_poll() can give the same space to another job.
 5. At exit, QUIT (4) wakes a sleeping worker. Main gives it up to half
    a second to close.
+
+A new song or folder interrupts the startup reader. It can resume the
+walk later from that same folder. An art_only reply contains just a
+cover address. Main can receive it while playing and keep the title,
+elapsed time and highlighted row. Once the walk ends, idle turns sleep.
 
 ### Why an old cover cannot replace a new one
 
@@ -50,10 +58,10 @@ songs. Files can let the worker replace the other list.
 
 ## Functions
 
-### [`file_worker_start`](../src/files/file_worker.c#L296)
+### [`file_worker_start`](../src/files/file_worker.c#L365)
 
 Set up a place for the WORK, DONE and QUIT signals before running the new
-thread. Then give it the directory where PSPlayer started. Otherwise a
+thread. Then give it the directory where YAPMP started. Otherwise a
 relative filename like demo/track.mp3 might work on the main thread and fail
 on the file thread.
 
@@ -94,7 +102,7 @@ int file_worker_start(void) {
 
 </details>
 
-### [`file_worker_scan`](../src/files/file_worker.c#L353)
+### [`file_worker_scan`](../src/files/file_worker.c#L424)
 
 Press Back twice quickly and two directories might be requested before the
 first read finishes. Only the latest directory needs to reach the screen.
@@ -112,6 +120,8 @@ int file_worker_scan(MusicFolder *target, const char *path) {
     if (thread < 0 || strlen(path) >= sizeof(scan_path)) return 0;
     /* On rapid Back presses the next destination may equal the current
      * one. Only the main thread's waiting path is safe to change at this point. */
+    /* Let a slow image yield at the next row. Its folder stays pending. */
+    if (active == FILE_ART) atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
     pending_folder = target;
     strcpy(scan_path, path);
     /* This confirms that a request is waiting. Only a later poll can
@@ -122,33 +132,39 @@ int file_worker_scan(MusicFolder *target, const char *path) {
 
 </details>
 
-### [`file_worker_cancel_scan`](../src/files/file_worker.c#L334)
+### [`file_worker_cancel_scan`](../src/files/file_worker.c#L402)
 
-There are two possible places for the request. If it is waiting in
-pending_folder, removing the address is enough. If it is already running,
-set cancelled so the worker will leave the directory loop after its current
-read. A request for a song title is unrelated and can continue.
+Leave an album while its rates are loading. Main drops any remaining
+groups and asks the worker to stop after its current file. The next scan
+waits for DONE. A request for the playing song's title can continue.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 void file_worker_cancel_scan(void) {
-    /* A track result belongs to the selection even after leaving Files. */
-    pending_folder = NULL;
-    /* Cancelling navigation must leave an unrelated metadata job alone. */
-    if (active == FILE_SCAN) atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
+    /* Stop scheduling headers for the old list. An active reader
+     * still owns its separate result.folder pointer until DONE. */
+    pending_folder = badge_folder = NULL;
+    /* Cancel both phases of a listing. A selected song still needs
+     * its cover and title even when the listener browses elsewhere. */
+    if (active == FILE_SCAN || active == FILE_BADGES)
+        atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
 }
 ```
 
 </details>
 
-### [`file_worker_track`](../src/files/file_worker.c#L378)
+### [`file_worker_track`](../src/files/file_worker.c#L451)
 
 Suppose a slow cover for the previous song arrives just after a skip. Cancel
 that job even if the new path is invalid. Otherwise the previous artist
 could appear beside the new filename. Only the newest valid path should be
 left waiting.
+
+For `demo/track.mp3`, subtracting the beginning of the path from the
+address of the slash gives 4. Save that count with the path. A bare
+`track.mp3` has no slash, so the check returns zero before subtracting.
 
 A return of 1 means the path has a place in line. The worker cannot
 start that job until main calls [file_worker_poll](#file_worker_poll).
@@ -161,16 +177,21 @@ because no later reply can replace the old title.
 
 ```c
 int file_worker_track(const char *path) {
-    /* A rejected path must also prevent stale tags from reappearing. */
-    if (active == FILE_TRACK) atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
+    /* Replace stale tags and let the new title go ahead of optional
+     * header reads. The interrupted group can restart at next_badge. */
+    if (active == FILE_TRACK || active == FILE_BADGES || active == FILE_ART)
+        atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
     track_path[0] = 0;
     const char *slash = strrchr(path, '/');
-    /* The worker later splits the name at the last slash. Check there is
-     * a slash, the folder part fits its own array, and the whole path
-     * fits track_path. Without a worker or a usable path the queue
-     * must retire the previous song's title on its own. */
+    /* C checks these conditions from left to right. A missing slash
+     * stops the test before we subtract the two addresses. Both arrays
+     * need one byte for a final zero. A rejected request leaves
+     * track_path empty so the worker cannot use an old length. */
     if (thread < 0 || !slash || slash - path >= (int)MUSIC_PATH_SIZE ||
         strlen(path) >= sizeof(track_path)) return 0;
+    /* The distance in bytes stays valid when we copy the path. A
+     * pointer to the slash would still refer to the caller's string. */
+    pending_folder_bytes = slash - path;
     strcpy(track_path, path);
     /* Only the path is ready. Even an unreadable song will produce a
      * reply with its filename once the worker tries to open it. */
@@ -180,7 +201,22 @@ int file_worker_track(const char *path) {
 
 </details>
 
-### [`file_worker_poll`](../src/files/file_worker.c#L410)
+### [`file_worker_poll`](../src/files/file_worker.c#L490)
+
+When the group is ready, main copies MONO with the matching rate and
+format. If the listener left the folder during the read, discard that
+group so no pending badge lands on another album.
+
+The first reply for an album lets Browse choose a row. Later replies
+marked `badges_only` just need a redraw. If you moved to song six in the
+meantime, accepting the whole list again would send you back to song one.
+
+When starting a song, leave its details queued while the decoder opens.
+If you skip from `demo/a.ogg` to `Live/Paris/b.ogg` during that time,
+the next poll can send the newer name with its own folder length of 10.
+If the first request had already started, its copy of 4 stays valid
+until DONE. Each slot already has a path. Adding one four-byte count
+to each costs eight bytes in total on the PSP.
 
 This function serves both sides of a request. On the first call it hands
 work to the reader and returns NULL. Later calls check DONE without waiting.
@@ -220,11 +256,43 @@ const FileResult *file_worker_poll(void) {
          * check may we read what the worker wrote. */
         if (sceKernelPollEventFlag(events, FILE_DONE,
                 PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR, NULL) < 0) return NULL;
+        /* Save which job ended before releasing the single reply slot.
+         * A cancelled group may be incomplete. Skip the entire answer
+         * and schedule the newer request below in that case. */
+        enum file_job finished = active;
         active = FILE_IDLE;
-        /* With cancelled at zero, main can use this answer until it calls
-         * us again. If the listener already chose another song, skip the
-         * return and look for that new request below. */
-        if (!atomic_load_explicit(&cancelled, memory_order_relaxed)) return &result;
+        /* A walk step may finish without producing any screen update. */
+        if (finished == FILE_ART) {
+            /* Time only a memory shortage. Ordinary steps can continue now. */
+            if (progress == COVER_WAIT) waited_at = sceKernelGetSystemTimeLow();
+            /* Browsing elsewhere keeps the playing song. A queued track,
+             * however, needs its own picture, so discard this late reply. */
+            /* An unreadable song skipped its cache lookup. In that case
+             * the worker may still remember the last readable album. */
+            if (result.track.cover && result.opened && !track_path[0]) return &result;
+        } else if (!atomic_load_explicit(&cancelled, memory_order_relaxed)) {
+            /* Main owns all visible rows again. Copy the small answers
+             * only now so a frame cannot see half a label. */
+            if (finished == FILE_BADGES) {
+                /* Advance one song per slot. A short final group ends
+                 * at count, before any unused slot could be copied. */
+                for (int i = 0; i < BADGE_GROUP && next_badge < badge_folder->count; ++i) {
+                    MusicEntry *entry = &badge_folder->entries[next_badge++];
+                    entry->format = badges[i].format;
+                    entry->rate = badges[i].rate;
+                    entry->mono = badges[i].mono; /* Publish with the matching codec. */
+                }
+            } else if (finished == FILE_SCAN) {
+                /* Publish the sorted names immediately. Subfolders
+                 * come first and never need an audio header. */
+                badge_folder = result.folder;
+                next_badge = badge_folder->directories;
+            }
+            /* A badge reply updates existing rows. Main must keep the
+             * highlight and scroll position where the listener put them. */
+            result.badges_only = finished == FILE_BADGES;
+            return &result;
+        }
     }
 
     /* When both requests are waiting, show the folder first so the
@@ -236,16 +304,39 @@ const FileResult *file_worker_poll(void) {
         pending_folder = NULL;
         strcpy(active_path, scan_path);
     } else if (track_path[0]) {
-        /* With no directory waiting, consume the saved track path. Its first
-         * byte becomes zero to prevent scheduling the same request twice. */
+        /* Give a new decoder the first turn. In PPSSPP, starting the
+         * Vorbis module while the file thread split the song path
+         * caused invalid memory accesses. Leave the request intact
+         * until playback starts, fails or stops. Main keeps reading
+         * buttons and a newer selection can still replace this one. */
+        if (mp3_state() == PLAYBACK_LOADING) return NULL;
+        /* Consume the path once. Clearing its first byte after copying
+         * tells the next poll that no song is waiting. */
         active = FILE_TRACK;
         result.folder = NULL;
+        /* Publish both parts of this song before sending WORK. They
+         * remain together until DONE, even if another song is queued. */
+        active_folder_bytes = pending_folder_bytes;
         strcpy(active_path, track_path);
         track_path[0] = 0;
+    } else if (badge_folder && next_badge < badge_folder->count) {
+        /* A selected track and a new directory both take priority.
+         * Borrow this list for reading until the next DONE. */
+        active = FILE_BADGES;
+        result.folder = badge_folder;
+    } else if (progress != COVER_DONE && mp3_state() != PLAYBACK_LOADING) {
+        /* Give sound first use of memory. A shortage costs one check per
+         * second. Unsigned subtraction works across a clock wrap too. */
+        if (progress == COVER_WAIT && sceKernelGetSystemTimeLow() - waited_at < 1000000u)
+            return NULL;
+        active = FILE_ART;
+        result.folder = NULL;
     } else {
         /* There is no file to read. Let the reader stay asleep. */
         return NULL;
     }
+    /* A picture arriving later must never replace the playing title. */
+    result.art_only = active == FILE_ART;
     /* The worker is free. Reset the cancellation flag
      * before waking the worker, otherwise it would immediately abandon
      * this new job too. */
@@ -259,7 +350,14 @@ const FileResult *file_worker_poll(void) {
 
 </details>
 
-### [`file_thread`](../src/files/file_worker.c#L243)
+### [`file_thread`](../src/files/file_worker.c#L301)
+
+The worker uses the checked length to copy just the folder name. In a
+PPSSPP run switching to 48 kHz, the second slash search returned zero
+even though the path still contained slashes. Subtracting the start
+address led to an invalid copy. Reusing the validated count prevents
+that copy. Waiting for the decoder to finish opening also avoided
+invalid reads during the module start in the repeat test.
 
 The PSP calls this function once when the thread starts. Each trip around
 the loop handles one job. The thread spends the time between jobs asleep
@@ -286,26 +384,37 @@ static int file_thread(SceSize args, void *argp) {
          * same job. If the PSP reports a failed wait, return -1 instead
          * of reading an unknown value. */
         if (sceKernelWaitEventFlag(events, FILE_WORK | FILE_QUIT,
-                PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR, &bits, NULL) < 0) return -1;
-        /* An exit request takes precedence over any job waiting on the
-         * same event. */
-        if (bits & FILE_QUIT) return 0;
+                PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR, &bits, NULL) < 0) {
+            cover_scan_close();
+            return -1;
+        }
+        /* Exit wins over waiting jobs. Release even a paused directory
+         * walk before main deletes this thread. */
+        if (bits & FILE_QUIT) {
+            cover_scan_close();
+            return 0;
+        }
 
-        /* A folder address tells us where main wants the new rows. A NULL
-         * address selects the metadata job instead. */
-        if (result.folder) {
+        /* Each job owns different fields of the reply until DONE.
+         * Artwork preparation never needs a writable Browse list. */
+        if (active == FILE_ART) {
+            /* Only the picture field can change on this turn. */
+            progress = cover_step(&cancelled, &result.track.cover);
+        } else if (active == FILE_BADGES) {
+            /* The list itself stays available for navigation. */
+            read_badges(result.folder);
+        } else if (result.folder) {
+            /* Only a fresh directory request owns a writable list. */
             scan_folder(result.folder);
         } else {
-            /* A track request always ends in /filename. Copy the prefix
-             * to local storage so the full path stays intact for fopen. */
+            /* For demo/track.mp3, main already checked that the slash
+             * is at byte 4. Copy "demo" and add a zero for the cover
+             * search. Leave the full path intact for the song itself.
+             * Searching again and subtracting a missing slash from a
+             * pointer could give memcpy a huge, invalid byte count. */
             char folder[MUSIC_PATH_SIZE];
-            /* Subtracting two addresses in this character array counts
-             * the bytes between them. For demo/track.mp3 the slash is
-             * four bytes from the start. Copy those four letters and add
-             * a zero so folder contains just "demo". */
-            size_t length = strrchr(active_path, '/') - active_path;
-            memcpy(folder, active_path, length);
-            folder[length] = 0;
+            memcpy(folder, active_path, active_folder_bytes);
+            folder[active_folder_bytes] = 0;
             result.opened = track_info_load(&result.track, folder, active_path, &cancelled);
         }
         /* Even a cancelled job returns ownership before another starts. */
@@ -316,7 +425,11 @@ static int file_thread(SceSize args, void *argp) {
 
 </details>
 
-### [`scan_folder`](../src/files/file_worker.c#L102)
+### [`scan_folder`](../src/files/file_worker.c#L129)
+
+Reuse a row where Aisai used to show MONO. Clear the mono bit
+when the next name arrives. Its folder bit still tells the sorter
+whether to put this row before the songs.
 
 If opening `ms0:/MUSIC` fails, try `ms0:/PSP/MUSIC` and then the local
 `MUSIC`. The first successful open gives us a directory handle and the
@@ -324,7 +437,8 @@ path to keep. Use both together so the names we show lead to the same
 files on Cross. A missing album never starts another search for a root.
 
 Read one name at a time. A folder becomes a row you can open. Each
-candidate song gets a [header check](playback-review.md#audio_probe).
+candidate song gets a [header check](playback-review.md#audio_probe)
+in a later job, after Browse has received the list.
 For .oma, .aa3 and .at3, [read the actual codec](playback-review.md#audio_atrac)
 to choose the right symbol. If that fails, both rate and ATRAC badge
 stay blank. A 48 kHz rate fits in two bytes. The folder flag and format
@@ -338,6 +452,10 @@ them. That lets us sort them in the same memory. When the directory is empty
 a count of zero is enough, even if the array still contains names from an
 earlier scan.
 
+If opening the directory fails, the worker returns FOLDER_OPEN_ERROR.
+The main thread decides how to say that in the current language.
+The worker never reads text while the main thread replaces it.
+
 <details>
 <summary>Read the full function</summary>
 
@@ -347,7 +465,7 @@ static void scan_folder(MusicFolder *folder) {
      * the previous names at once. We overwrite just the rows needed for
      * this folder. */
     folder->count = folder->directories = folder->truncated = 0;
-    folder->notice = NULL;
+    folder->notice = FOLDER_OK;
     strcpy(folder->path, active_path);
 
     /* Ask the PSP to open the directory. The returned number goes into
@@ -373,9 +491,9 @@ static void scan_folder(MusicFolder *folder) {
         }
     }
     /* We could not open the directory. Return an empty list
-     * with a notice and skip the close because there is no valid handle. */
+     * with an error code that Browse can translate. Skip the close because there is no valid handle. */
     if (dir < 0) {
-        folder->notice = "Cannot open this folder.";
+        folder->notice = FOLDER_OPEN_ERROR;
         return;
     }
 
@@ -390,7 +508,7 @@ static void scan_folder(MusicFolder *folder) {
         int read = sceIoDread(dir, &item);
         /* A negative read reports a failure. Zero means a normal end. Both
          * stop iteration, but only the error needs a notice. */
-        if (read < 0) folder->notice = "Folder read failed.";
+        if (read < 0) folder->notice = FOLDER_READ_ERROR;
         /* Neither end of directory nor an error provides another row. Break
          * to the common close operation before inspecting item. */
         if (read <= 0) break;
@@ -425,34 +543,12 @@ static void scan_folder(MusicFolder *folder) {
         MusicEntry *entry = &folder->entries[folder->count++];
         entry->folder = directory;
         /* Reusing this row must never inherit the last album's speed.
-         * The two flags and 16-bit rate still occupy four bytes together. */
+         * The folder and mono bits share one byte beside the format and rate. */
         entry->format = directory ? AUDIO_UNKNOWN : format;
         entry->rate = 0;
-        /* Only songs need a rate. Keep the directory visible even when
-         * a particular song is unreadable or its full name is too long. */
-        if (!directory) {
-            char song[MP3_PATH_SIZE];
-            int length = snprintf(song, sizeof(song), "%s/%s", folder->path, item.d_name);
-            /* A shortened path could accidentally open another recording. */
-            if (length > 0 && length < (int)sizeof(song)) {
-                FILE *file = fopen(song, "rb");
-                /* Each probe closes before we advance to another entry.
-                 * Playback owns a separate stream and keeps its position. */
-                if (file) {
-                    /* The same .oma extension may need either drawing.
-                     * Remember the answer once for all later repaints. */
-                    AtracLayout layout;
-                    int atrac = format == AUDIO_AT3 || format == AUDIO_AT1;
-                    unsigned int hz = atrac ? audio_atrac(file, &layout).rate :
-                                              audio_probe(file, format).rate;
-                    /* An invalid header leaves the speed and badge blank. */
-                    if (hz && atrac) entry->format = layout.format;
-                    /* Only the two supported rates have a drawing. */
-                    if (hz == 44100 || hz == 48000) entry->rate = hz;
-                    fclose(file);
-                }
-            }
-        }
+        entry->mono = 0; /* No header yet, even if this row used to be mono. */
+        /* Publish the names first. Opening even one song here would
+         * delay the whole list on a slow Memory Stick. */
         folder->directories += directory;
         memcpy(entry->name, item.d_name, sizeof(entry->name));
         entry->name[sizeof(entry->name) - 1] = 0;
@@ -473,7 +569,92 @@ static void scan_folder(MusicFolder *folder) {
 
 </details>
 
-### [`compare_entries`](../src/files/file_worker.c#L73)
+### [`read_badges`](../src/files/file_worker.c#L244)
+
+On the ninth song the worker reuses slot zero. Reset its mono flag
+before opening the file. If the open fails, the ninth song cannot
+inherit MONO from the first. An Opus header can identify one channel
+even if the original recording rate is unknown.
+
+Choose song ten while the reader is checking song three. The main
+thread can already start playback. It asks the file worker to finish
+the current header, read the chosen song's details, then retry the
+interrupted group. Leaving the folder drops unfinished groups entirely.
+
+Compare the last two Opus test rows. Shinkai and Kotonoha need the same
+decoder, but [their recorded rates](opus-playback.md#audio_badge_rate)
+choose different pictures. Check the full number before copying it into
+the two-byte row field. A value such as 96,000 would overflow that field.
+
+The reader borrows names without modifying the visible list. It writes
+up to eight small answers in 32 bytes. Only main copies those answers
+to the rows after DONE. An unreadable file keeps a zero rate, even if
+the previous group had a good song at the same position.
+
+```mermaid
+sequenceDiagram
+    participant B as Browse
+    participant W as File worker
+    B->>W: List Album
+    W->>B: Sorted names
+    B->>B: Show the list and accept buttons
+    B->>W: Read headers for songs 1 to 8
+    W->>B: Rates and formats
+    B->>B: Update the labels and keep the cursor
+```
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static void read_badges(const MusicFolder *folder) {
+    /* Each slot belongs to the next song. Stop at the group boundary
+     * or the last real row, whichever comes first. */
+    for (int i = 0; i < BADGE_GROUP && next_badge + i < folder->count; ++i) {
+        /* The caller discards an interrupted group. Return before
+         * opening another file so a new request can use this thread. */
+        if (atomic_load_explicit(&cancelled, memory_order_relaxed)) return;
+        const MusicEntry *entry = &folder->entries[next_badge + i];
+        /* A missing or damaged song keeps its suffix and no speed.
+         * Clear the last group's answer even if this open fails. */
+        badges[i].format = entry->format;
+        badges[i].rate = 0;
+        badges[i].mono = 0; /* Failure must clear the last group's MONO label. */
+        char song[MP3_PATH_SIZE];
+        int length = snprintf(song, sizeof(song), "%s/%s", folder->path, entry->name);
+        /* Skip an incomplete path rather than probe a different song. */
+        if (length <= 0 || length >= (int)sizeof(song)) continue;
+        FILE *file = fopen(song, "rb");
+        /* A missing file cannot tell us its rate. Try the next name. */
+        if (!file) continue;
+        /* An OMA suffix alone cannot distinguish AT3 from AT3+.
+         * Inspect its header and close our own stream after the probe.
+         * The audio thread keeps its independent playback position. */
+        AtracLayout layout;
+        int atrac = entry->format == AUDIO_AT3 || entry->format == AUDIO_AT1;
+        AudioHeader header = atrac ? audio_atrac(file, &layout) :
+                                     audio_probe(file, entry->format);
+        /* Use the recording's rate even before playback. For an Opus
+         * song this can be 44,100 while its decoder runs at 48,000. */
+        unsigned int hz = audio_badge_rate(header);
+        fclose(file);
+        /* Only a successful ATRAC probe supplied a usable layout. */
+        if (hz && atrac) badges[i].format = layout.format;
+        /* Two songs with identical .ogg endings can use different
+         * decoders. Copy only a verified Opus or Vorbis choice. */
+        if (header.codec) badges[i].format = header.codec;
+        /* An Opus song can have a known channel count with no recorded
+         * source rate. Keep MONO independent of the two speed pictures. */
+        badges[i].mono = header.mono;
+        /* Classic has speed symbols for these two rates. */
+        if (hz == 44100 || hz == 48000) badges[i].rate = hz;
+    }
+}
+```
+
+</details>
+
+### [`compare_entries`](../src/files/file_worker.c#L100)
 
 C provides qsort() to move rows into order. It knows how to move bytes but
 has no idea what a music folder is. It calls this function with two row
@@ -501,7 +682,7 @@ static int compare_entries(const void *a, const void *b) {
 
 </details>
 
-### [`file_worker_shutdown`](../src/files/file_worker.c#L480)
+### [`file_worker_shutdown`](../src/files/file_worker.c#L615)
 
 A busy worker needs to see cancellation. A sleeping worker needs a signal to
 wake up. Send both, then give the PSP up to half a second to confirm the

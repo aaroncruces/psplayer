@@ -1,9 +1,9 @@
 /**
  * @file volume_reader.h
- * @brief Let the test player read the system volume without changing it.
+ * @brief Let the player read the system volume without changing it.
  *
- * Only the hardware test player linked to the separate reader uses this
- * call. The result can be a number between 0 and 30 or a special value for
+ * The PSPLink player and the standalone volume adapter share this call.
+ * The result can be a number between 0 and 30 or a special value for
  * Muted or Unknown. Check those two cases before calculating a width for the
  * bar.
  */

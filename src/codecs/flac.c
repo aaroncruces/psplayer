@@ -4,14 +4,17 @@
  *
  * The PSP starts this user module when the audio worker opens a FLAC.
  * module_start gives the worker one function, flac_command. Each read
- * fills the player's next output buffer. libFLAC supplies left and right
- * channels separately, so flac_frame pairs them before its arrays expire.
+ * fills the player's next output buffer. libFLAC lends one array per
+ * channel. flac_frame copies mono into both ears, preserves stereo and
+ * keeps the high 16 bits of a 24-bit sample for the PSP speaker channel.
+ * A layout rejected by the folder scanner fails the same check here.
  *
  * Closing a song deletes the decoder and its file. Another FLAC can reuse
  * the loaded code. Stopping the module also releases its private C heap.
  * No callback points at the player and no decoding thread survives close.
  */
 #include "audio/codec.h"
+#include "audio/flac_format.h"
 #include <pspkernel.h>
 #include <FLAC/stream_decoder.h>
 #include <string.h>
@@ -33,19 +36,20 @@ extern void __libcglue_deinit(void);
  *  L R L R ...            --> L R L R ...
  *       first..ready          each stereo pair uses four bytes
  */
-enum { MAX_PAIRS = 4608 };
-static int16_t decoded[MAX_PAIRS * 2];
+static int16_t decoded[FLAC_MAX_PAIRS * 2];
 static FLAC__StreamDecoder *flac;  /* One file at a time on the audio worker. */
 static unsigned int first, ready;  /* Unread pairs occupy [first, ready). */
 static unsigned int rate;          /* Zero until the header passes the checks. */
+static unsigned int channel_count, depth; /* Source layout for this open song only. */
 static uint64_t remaining;         /* Known pairs still owed to the listener. */
 static int known_length, failed;   /* Unknown totals need the decoder's end marker. */
 
 /**
  * @brief Check the recording before accepting any decompressed samples.
  *
- * The first metadata record describes the largest frame. Refuse a recording
- * that would exceed our scratch space or need a different sample conversion.
+ * The first metadata record describes the largest frame, the number of
+ * channels and how many bits each sample uses. Save these values before
+ * seeking, because seeking can immediately hand a frame to flac_frame.
  *
  * @param decoder Library handle for this call, owned by flac_open.
  * @param block Borrowed metadata valid during the callback.
@@ -58,23 +62,30 @@ static void flac_header(const FLAC__StreamDecoder *decoder, const FLAC__StreamMe
     /* Other tags, including pictures, cannot change the playback format. */
     if (block->type != FLAC__METADATA_TYPE_STREAMINFO) return;
     const FLAC__StreamMetadata_StreamInfo *info = &block->data.stream_info;
-    /* Leaving rate at zero makes flac_open reject unsupported recordings. */
-    if (info->channels != 2 || info->bits_per_sample != 16 ||
-        info->max_blocksize > MAX_PAIRS) return;
+    /* Cross can arrive before the badge scan. Check the file ourselves.
+     * Leaving rate at zero makes flac_open reject an unsupported song. */
+    if (!flac_format_supported(info->sample_rate, info->channels, info->bits_per_sample,
+                               info->min_blocksize, info->max_blocksize)) return;
     rate = info->sample_rate;
+    channel_count = info->channels;
+    depth = info->bits_per_sample;
+    /* FLAC counts samples per channel. A mono sample also makes one
+     * stereo pair, so duplicating it does not change the song length. */
     remaining = info->total_samples;
     known_length = remaining != 0;
 }
 
 /**
- * @brief Copy one unpacked frame while libFLAC still owns both channels.
+ * @brief Convert a borrowed FLAC frame to the PSP's signed 16-bit stereo pairs.
  *
- * Pair 3 needs slots 6 and 7. The 16-bit check ensures narrowing each
- * library value loses no bits. Seeking can deliver a shorter first frame.
+ * libFLAC puts a signed value in each 32-bit slot, with its lowest
+ * bit at the right. Copying a 24-bit value straight to a 16-bit slot
+ * would discard the loudest bits and cause distortion. Keep the top
+ * 16 instead. A 16-bit source already has exactly the range we need.
  *
  * @param decoder Borrowed library handle.
  * @param frame Description of the sound delivered this time.
- * @param channels Temporary arrays of left and right values.
+ * @param channels One or two arrays valid only until this callback returns.
  * @param context Unused per-reader pointer.
  * @return Continue after copying, or abort on a changed or oversized frame.
  */
@@ -83,14 +94,30 @@ static FLAC__StreamDecoderWriteStatus flac_frame(const FLAC__StreamDecoder *deco
     (void)decoder;
     (void)context;
     const FLAC__FrameHeader *h = &frame->header;
-    /* Check each actual frame too. A bad file could contradict its header. */
-    if (h->channels != 2 || h->bits_per_sample != 16 || h->sample_rate != rate ||
-        !h->blocksize || h->blocksize > MAX_PAIRS) return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
-    /* Advance one pair at a time and stop before the first missing sample. */
+    /* Reject a changed layout before taking a channel address. A short
+     * frame after seeking or at the end is safe if it fits our buffer. */
+    if (!rate || h->channels != channel_count || h->bits_per_sample != depth ||
+        h->sample_rate != rate || !h->blocksize || h->blocksize > FLAC_MAX_PAIRS)
+        return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+    /* Mono has only array 0, so both pointers read it. For stereo the
+     * last array is 1. Neither pointer survives this callback.
+     *
+     * mono    [A B C]         -> [A A B B C C]
+     * stereo  [A B C] [a b c] -> [A a B b C c]
+     */
+    const FLAC__int32 *left = channels[0];
+    const FLAC__int32 *right = channels[channel_count - 1];
+    /* PSP GCC preserves the sign on a signed right shift. Dropping
+     * eight bits maps -8,388,608 to -32,768 and 8,388,607 to 32,767.
+     * A shift of zero preserves every bit of 16-bit input. */
+    unsigned int shift = depth - 16;
+    /* Each instant fills two slots, up to the last sample of this frame.
+     * Pair 3 occupies slots 6 and 7, even when the source is mono. */
     for (unsigned int i = 0; i < h->blocksize; ++i) {
-        decoded[2 * i] = channels[0][i];
-        decoded[2 * i + 1] = channels[1][i];
+        decoded[2 * i] = (int16_t)(left[i] >> shift);
+        decoded[2 * i + 1] = (int16_t)(right[i] >> shift);
     }
+    /* Give flac_read the whole converted range, starting at pair zero. */
     first = 0;
     ready = h->blocksize;
     return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
@@ -126,7 +153,9 @@ static void flac_error(const FLAC__StreamDecoder *decoder, FLAC__StreamDecoderEr
  * @return Sample rate in Hz or -1 for a bad file, allocation or seek.
  */
 static int flac_open(const char *path, unsigned int second) {
-    first = ready = rate = 0;
+    /* A second FLAC reuses the module. Until its own header succeeds
+     * it must have no samples, channel pointers or settings to reuse. */
+    first = ready = rate = channel_count = depth = 0;
     failed = known_length = 0;
     remaining = 0;
     flac = FLAC__stream_decoder_new();
@@ -137,8 +166,9 @@ static int flac_open(const char *path, unsigned int second) {
         !FLAC__stream_decoder_process_until_end_of_metadata(flac) || failed) return -1;
     /* Widen before multiplying so a long recording cannot wrap to zero. */
     uint64_t skip = (uint64_t)second * rate;
-    /* Reject unsupported recordings and positions beyond the final pair. */
-    if ((rate != 44100 && rate != 48000) || (known_length && skip >= remaining)) return -1;
+    /* The shared format check publishes a nonzero rate only on success.
+     * A bookmark at or beyond the end also leaves nothing playable. */
+    if (!rate || (known_length && skip >= remaining)) return -1;
     /* At zero we are already at the start. An unsuccessful seek must
      * reach the player's normal bookmark recovery instead of restarting. */
     if (skip && (!FLAC__stream_decoder_seek_absolute(flac, skip) || failed)) return -1;

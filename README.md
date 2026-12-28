@@ -1,9 +1,34 @@
-# PSPlayer
+# Yet Another PSP Media Player (YAPMP)
+
+Look for **Yet Another PSP Media Player** in the PSP Game menu. On the
+smaller Now Playing cover panel, **YAPMP** appears when artwork is missing.
+The development tools still use `psplayer` for the module and build filenames.
 
 A PSP music player written in C. Browse folders and play MP3, FLAC, WAV
-and [AAC-LC in .m4a and .aac files](specs/aac-playback.md) in order. Include
-`codecs/aac.prx` for hardware AAC playback at 44.1 and 48 kHz. An M4A
-file containing Apple Lossless cannot use this decoder.
+and [AAC-LC in .m4a, music-only .mp4 and .aac files](specs/aac-playback.md) in order. Include
+`codecs/aac.prx` for hardware AAC playback in mono or stereo at 44.1 and 48 kHz. An M4A
+file containing Apple Lossless uses the [shared FFmpeg fallback](specs/ffmpeg-08.md).
+Keep `codecs/ffmpeg.prx` and its licenses with the player. Use trusted local
+files only with this historical library. Check the
+[FFmpeg compatibility table](specs/ffmpeg-08.md#ffmpeg-fallback-compatibility)
+for known limitations. **Avoid APE files** because the current decoder
+can produce loud noise.
+[Explicit HE-AAC](specs/aac-playback.md#he-aac-music) also plays from M4A
+and music-only MP4 at those rates. The PSP plays v1 in stereo and v2
+in mono. Both tabs mark that limitation with MONO.
+
+[Ogg Vorbis](specs/vorbis-playback.md) uses the on-demand `codecs/ogg.prx`
+reader for stereo Vorbis at 44.1 and 48 kHz in `.ogg`, `.oga`, `.ogv` and
+`.ogx`. The same module plays [Vorbis in Matroska and WebM](specs/matroska.md)
+(`.mka`, `.mkv`, `.webm`). A video file plays its audio only. The VORBIS
+badge names the codec. The chip indicates CPU decoding. Include the matching Classic theme
+and `licenses/` folder. Test with `bash scripts/ppsspp-test.sh --vorbis`.
+
+[Opus](specs/opus-playback.md) uses the on-demand CPU decoder
+`codecs/opus.prx` for mono or stereo Ogg (.opus or .ogg), Matroska and
+WebM music. The rate beside OPUS comes from the file. Two .ogg files can
+use different decoders. Run `bash scripts/ppsspp-test.sh --opus` with
+`opusenc` from opus-tools on your PATH to test both.
 
 [Original MiniDisc ATRAC1](specs/minidisc.md) uses `codecs/at1.prx` on
 the CPU for 44.1 kHz mono or stereo .aea. Copy the current Classic theme
@@ -20,8 +45,10 @@ The first WMA starts a temporary kernel helper. Use trusted builds.
 For the PSPLink volume test, use `./pspdev.sh make volume-test` and
 `PSP_APP_NAME=psplayer-volume ./scripts/psplink-run.sh` in a fresh session.
 
-The [format comparison](specs/007-formats.md) covers 16-bit stereo WAV and
-FLAC at 44.1 and 48 kHz. A chip with an exclamation point identifies
+[Native FLAC](specs/007-formats.md#flac-recordings) and
+[integer PCM in WAV](specs/007-formats.md#wav-recordings) support mono
+and stereo, 16 or 24 bits per sample, at 44.1 and 48 kHz. The PSP plays
+16-bit stereo. A chip with an exclamation point identifies
 software decoding, which may use more battery. MP3 uses the PSP decoder.
 
 The [function index](specs/functions/README.md) links each function to its
@@ -43,23 +70,51 @@ its file through the crop and into a reusable PSP texture.
 ## Try it in PPSSPP
 
 1. Put a supported song in `MUSIC/` at the root of PPSSPP's Memory Stick. Subfolders work.
-2. In VS Code, choose **Run and Debug → PPSSPP: Run psplayer**. Alternatively,
+2. In VS Code, choose **Run and Debug → PPSSPP: Run YAPMP**. Alternatively,
    run `./pspdev.sh make` and open `release/EBOOT.PBP` in PPSSPP.
-3. On first use, Browse opens directly. Press **×** on a folder to open it or on a song to play it.
+3. YAPMP opens **Now Playing**. Press **○** to jump to Browse, then
+   **×** on a folder to open it or on a song to play it.
 
-Press **L** or **R** to switch tabs at any time. An empty Now Playing
-shows **No song selected**. Stop keeps the song and resets its clock.
-Exit with **SELECT** to save the active tab, album, track and whole second
-in `store/session.bin`. Reopening is silent. Press **×** on the restored
-row or in Now Playing to resume. A missing track returns you to Browse.
+Use **L** and **R** to move one tab at a time, wrapping at either end.
+
+**Now Playing → Playlist → Browse → Settings**
+
+Playlist shows **Coming soon**. From Browse, press **R** twice
+to see Now Playing. By default, after five seconds without a button press, Browse and
+Playlist [fade back to Now Playing](specs/003-now-playing.md#idle-return).
+Circle brings back your highlighted row. Settings stays open.
+
+Open [Settings → Language](specs/functions/language.md) with **×** or
+Right. Choose **System**, **English** or **Español**. System follows
+a Spanish PSP and uses English otherwise. Confirm to switch immediately
+or press **○** to cancel. A normal exit saves a changed preference in
+`store/language.ini`. Edit [English](src/languages/en.ini) and
+[Spanish](src/languages/es.ini) wording in the corresponding files under
+`languages/` beside the game.
+
+In [Settings → Display](specs/functions/settings.md#return-to-now-playing),
+choose **Off**, **5**, **10**, **15**, **30** or **60 seconds**. Navigate
+with Up and Down. **×** or Right opens Display and applies a highlighted
+delay. **○** or Left backs out without applying a preview. The Current
+label identifies the applied choice. Playback, Controls and Library are
+reserved for later.
+
+Press **SELECT** to save the album, song and whole second
+in [`store/session.ini`](specs/003-now-playing.md#return-to-the-last-song) on exit.
+The first run can import an existing `session.bin`. Reopening is silent.
+Press **×** to resume. Just looking around leaves an unchanged INI alone.
+Stop keeps the song and resets its clock. A missing or absent selection
+leaves Now Playing on **No song selected**.
 [Follow one bookmark](specs/003-now-playing.md#return-to-the-last-song).
 
-PSPlayer sends audio at 100% channel gain. Use the PSP's physical **+/−**
+YAPMP sends audio at 100% channel gain. Use the PSP's physical **+/−**
 buttons to set the listening volume.
-Now Playing checks the headphone jack and HOLD switch. The
-[PSPLink volume build](specs/003-device-status.md) also reads the actual
-system volume and mute state. The standard EBOOT and USB input build
-still lack that reader and omit the bar.
+Now Playing checks the headphone jack and HOLD switch. The [standalone meter](specs/volume-startup.md) and the PSPLink listening
+build use the same read-only helper. Install the entire `codecs/` folder,
+including `wml.prx`, `volume-reader.prx` and `volume.prx`. On supported
+custom firmware the player loads its own reader at launch. Only install
+trusted builds. The reader runs with kernel permissions until exit.
+If it cannot start, the player hides the bar and keeps playing.
 
 [HOLD](specs/003-device-status.md#listening-with-hold) locks app controls
 and dims the picture for ten seconds before it goes black. Music continues.
@@ -71,27 +126,31 @@ the track artist and falls back to the album artist. The current font
 shows a question mark for characters outside printable ASCII.
 See [how labels are decoded](specs/003-now-playing.md#decode_label).
 
-Place `cover.jpg` or `cover.jpeg` beside the songs. PSPlayer also tries
+Place `cover.jpg` or `cover.jpeg` beside the songs. YAPMP also tries
 `cover.png` as a fallback. JPEGs can be up to 4096 pixels per side,
 with an [extra memory check](specs/006-artwork.md#large-folder-jpegs)
 for progressive files. PNGs can be up to 512 pixels per side.
-The current album's thumbnail stays in RAM. Nothing is written to
-the music folders.
+At launch YAPMP checks albums in the background. The small **Art** spinner
+appears while a missing or damaged picture is being prepared. You can play
+music during this check. Low RAM postpones conversion. Choosing a song uses
+only the current picture or a saved thumbnail. Restart to discover new
+images. The [64 MiB cache](specs/006-artwork.md) holds up to 769 covers.
+Nothing is written to the music folders.
 
 To try the [one-song demo](tests/fixtures/README.md) in an interactive
 emulator, place a copy of `tests/fixtures/demo/` beside the EBOOT as
 `demo/`. Open that EBOOT and press **×** on Now Playing. The demo starts
-silent. Without the demo file Browse opens directly.
+silent. Without the demo, Now Playing shows your saved selection or the empty message.
 
 | Button | Browse | Now Playing |
 | --- | --- | --- |
 | ↑ / ↓ | Move the file selection | Unused |
-| ← / → | Previous or next track | Previous or next track |
+| ← / → | Go up one folder or open the highlighted folder. Right on a song does nothing. | Previous or next track |
 | × | Open a folder, play a different song or pause/resume the current song | Play, pause, resume or replay |
 | □ | Pause or resume | Stop and keep the selection |
 | △ | Stop | Unused |
-| ○ | Up one folder, stay at the music root | Return to Files |
-| L or R | Open Now Playing, even before choosing music | Return to Files |
+| ○ | Up one folder, stay at the music root | Jump to Browse |
+| L / R | Playlist / Settings | Settings / Playlist |
 | SELECT | Exit this build | Exit this build |
 | START | Reserved for the context menu | Reserved for playback options |
 
@@ -103,8 +162,10 @@ and stops at the end. Browsing leaves that order intact. Selecting another
 file replaces the list. The browser shows the song, position and elapsed
 time. See the [folder playback review](specs/002-folder-playback.md).
 
-On a homebrew-enabled PSP, install the EBOOT, `codecs/`, `store/` and `themes/`
-together under `PSP/GAME/PSPlayer/`. Keep the matching build's
+On a homebrew-enabled PSP, install the EBOOT, `licenses/`, `codecs/`, `languages/`, `store/` and `themes/`
+together under `PSP/GAME/YAPMP/` for a new installation. When updating,
+keep your existing install folder and its `store/` directory so your
+bookmark and controls stay in place. Keep the matching build's
 `codecs/flac.prx` there for [on-demand FLAC playback](specs/007-formats.md#what-stays-in-ram-during-an-mp3).
 MP3 and WAV work without it. Include `codecs/artwork.prx` for new JPEG
 and PNG covers. The [thumbnail cache](specs/006-artwork.md) lives under
@@ -124,7 +185,7 @@ the matching EBOOT. PSPLink gets the same files under `tmp/themes/classic/`.
 | --- | ---: | --- |
 | `buttons.rgba4444` | 32 × 256 | Hidden columns in framebuffer A |
 | `symbols.rgba4444` | 32 × 256 | Hidden columns in framebuffer B |
-| `formats.rgba4444` | 64 × 64 | Permanent badges after the tab backgrounds |
+| `formats.rgba4444` | 64 × 128 | Permanent badges after the tab backgrounds |
 | `browse_a.rgb565` | 512 × 152 | Main RAM → page A for Browse |
 | `now_playing_a.rgb565` | 512 × 256 | Main RAM → same page A for Now Playing |
 | `now_playing_b.rgb565` | 512 × 61 | Main RAM → page B for Now Playing |
@@ -166,7 +227,7 @@ for planned features.
 
 On NixOS, open this folder normally with `code .`. C/C++ is a
 [local workspace extension](https://code.visualstudio.com/updates/v1_89#_local-workspace-extensions).
-Set it up once in the window you use for PSPlayer.
+Set it up once in the window you use for YAPMP.
 
 1. Run **Terminal → Run Task → PSP: prepare workspace C/C++**.
    The terminal equivalent is `./scripts/project-code.sh --prepare`.
@@ -218,6 +279,24 @@ and check that ignored input and a hidden clock cause no redraw.
 Screen comparisons ignore the running clock. Update the expected frames
 when the layout changes. Check audible sound separately.
 
+### FFmpeg source and credits
+
+Thank you to **RNB_PSP**, author of [PSP Music Center](https://code.google.com/archive/p/pmc/),
+for the PSP port and to **Fabrice Bellard and the [FFmpeg contributors](https://github.com/FFmpeg/FFmpeg)**
+for the library. YAPMP uses the two byte-order header changes from
+RNB_PSP’s 2011 patch. See the [packaged notice](src/codecs/licenses/ffmpeg.txt)
+and [individual credits](src/third_party/ffmpeg-0.8.2/CREDITS).
+
+For comparison, read [RNB_PSP’s original ffmpeg.c](src/third_party/psp-music-center/src/decoders/ffmpeg.c#L11)
+and the [walkthrough of the original player](src/third_party/psp-music-center/README.md).
+These reference files stay outside the build.
+
+The [FFmpeg 0.8.2 source](src/third_party/ffmpeg-0.8.2/) builds offline with
+the SDK. The [build rules](src/codecs/ffmpeg.mk) link just the audio fallback
+into [one on-demand module](src/codecs/ffmpeg.c). Run
+`bash scripts/ppsspp-test.sh --ffmpeg` for the [playback and memory checks](specs/ffmpeg-08.md#verification).
+The PSP RAM readings require separate hardware testing.
+
 ### Manual PSP-3000 testing
 
 Check the host with `lsusb -d 054c:01c9` before each session. A Sony PSP
@@ -225,9 +304,21 @@ Type B entry indicates a USB connection. The launcher checks for a PSPLink
 prompt. Stop the project session when done so the PSP can disconnect.
 
 After the emulator test, open PSPLink on the PSP, connect USB, and select
-**PSPLink: Run psplayer**. Use the physical controls. The launcher manages
+**PSPLink: Run YAPMP**. Use the physical controls. The launcher manages
 `pspsh` for you. If another project owns the USB bridge, close it from
 that project before starting a new run here.
+
+To check the full title in **Game → TOOLS**, return to the PSP menu.
+Exit the player with SELECT and stop its VS Code session first. If the
+PS logo button does nothing at the PSPLink screen, leave USB connected
+and run these commands from the project folder. The first two open this
+checkout's bridge and check for a reply. The last command closes the
+computer side after the PSP leaves PSPLink.
+
+```sh
+./scripts/psplink-host.sh start && ./scripts/psplink-wait-ready.sh && ./scripts/psplink-send.sh exit
+./scripts/psplink-host.sh stop
+```
 
 ### USB button testing
 
@@ -258,19 +349,19 @@ tap on port 10004. This method has no device receipt.
 
 Use the VS Code Run and Debug panel:
 
-- `PPSSPP: Run psplayer` builds the project, starts the `psplayer-ppsspp` wrapper window if needed, and launches `release/EBOOT.PBP` inside it.
-- `PPSSPP: reload psplayer` rebuilds the project, keeps the wrapper window alive, and restarts PPSSPP inside it.
-- `PSPLink: Run psplayer` starts one managed PSPLink session, builds the project, and launches `tmp/psplayer.prx` on the PSP.
-- `PSPLink: reload psplayer` rebuilds and launches the regular PRX through the current PSPLink shell.
+- `PPSSPP: Run YAPMP` builds the project, starts the `psplayer-ppsspp` wrapper window if needed, and launches `release/EBOOT.PBP` inside it.
+- `PPSSPP: reload YAPMP` rebuilds the project, keeps the wrapper window alive, and restarts PPSSPP inside it.
+- `PSPLink: Run YAPMP` starts one managed PSPLink session, builds the project, and launches `tmp/psplayer.prx` on the PSP.
+- `PSPLink: reload YAPMP` rebuilds and launches the regular PRX through the current PSPLink shell.
 - `PSPLink: reload USB input` does the same for the USB test PRX.
-- `PSPLink: Debug psplayer` builds the project, starts PSPLink's GDB stub with `debug ./psplayer.prx`, and connects Dockerized `psp-gdb` to `localhost:10001`.
+- `PSPLink: Debug YAPMP` builds the project, starts PSPLink's GDB stub with `debug ./psplayer.prx`, and connects Dockerized `psp-gdb` to `localhost:10001`.
 
 When debugger preparation fails or the debug session ends, the cleanup task
 closes the USB bridge started for debugging. A separately started bridge
 stays open. Use **PSPLink: stop** for manual cleanup.
 
 For a first hardware breakpoint, open `src/main.c` and click the gutter next
-to `psp_setup_callbacks();`. Select **PSPLink: Debug psplayer**. The first
+to `psp_setup_callbacks();`. Select **PSPLink: Debug YAPMP**. The first
 stop can be inside the SDK's startup code. Press F5 to continue to your
 breakpoint. To finish, continue into the app and press SELECT before closing
 the debugger.
@@ -315,7 +406,7 @@ Python 3 opens the command pipe without waiting. A missing pipe or one
 without a reader fails immediately. A second reload cannot interrupt one
 already in progress. The build runs before any command goes to the PSP.
 
-If PSPlayer is running, the task resets the PSP-side PSPLink session and
+If YAPMP is running, the task resets the PSP-side PSPLink session and
 waits for its prompt. This clears in-memory player state and unloads optional
 modules such as RemoteJoy. If you've already pressed Start, wait for the
 prompt before reloading. The task launches the selected PRX once and checks
@@ -323,7 +414,7 @@ for a fresh confirmation from PSPLink.
 
 The device steps share a **12-second timeout** after the build. Override
 it with `PSPLINK_RELOAD_TIMEOUT` in seconds. On failure, check USB, stop the
-old run and restart **PSPLink: Run psplayer** or **PSPLink: Run with USB input**.
+old run and restart **PSPLink: Run YAPMP** or **PSPLink: Run with USB input**.
 See the [reload walkthrough](specs/001-development-tools/reload-review.md)
 for command-line options and tests.
 
@@ -344,7 +435,7 @@ Apply it:
 sudo nixos-rebuild switch
 ```
 
-Then use the VS Code Run and Debug option `PPSSPP: Run psplayer`, or run:
+Then use the VS Code Run and Debug option `PPSSPP: Run YAPMP`, or run:
 
 ```shell
 ./scripts/ppsspp-run.sh
@@ -352,7 +443,7 @@ Then use the VS Code Run and Debug option `PPSSPP: Run psplayer`, or run:
 
 The script builds incrementally through `./pspdev.sh make all`, starts a stable Xephyr wrapper window, and launches PPSSPP inside it. Xephyr is a nested X server, so Hyprland sees one normal fixed-size XWayland window while PPSSPP can be killed and relaunched inside it. The wrapper id defaults to `psplayer-ppsspp` and is written to `.ppsspp/window-id`.
 
-The VS Code `PPSSPP: Run psplayer` launch uses a hold mode so VS Code can restart the app without destroying the wrapper window. If VS Code terminates that held runner, it stops the current PPSSPP process but leaves the Xephyr wrapper alive. Use the `PPSSPP: stop` task when you want to close both PPSSPP and the wrapper window. Running `./scripts/ppsspp-run.sh` manually starts or reloads PPSSPP and then returns control to your shell.
+The VS Code `PPSSPP: Run YAPMP` launch uses a hold mode so VS Code can restart the app without destroying the wrapper window. If VS Code terminates that held runner, it stops the current PPSSPP process but leaves the Xephyr wrapper alive. Use the `PPSSPP: stop` task when you want to close both PPSSPP and the wrapper window. Running `./scripts/ppsspp-run.sh` manually starts or reloads PPSSPP and then returns control to your shell.
 
 When the app exits back to PPSSPP's frontend, reload keeps the wrapper window alive and restarts PPSSPP inside it:
 
@@ -475,8 +566,8 @@ The easiest path is VS Code's Run and Debug panel:
 
 1. Launch PSPLink on the PSP.
 2. Connect USB, but do not enter normal USB storage mode.
-3. Select `PSPLink: Run psplayer` and press Play.
-4. When you want to test changes, run `Terminal: Run Task` -> `PSPLink: reload psplayer`.
+3. Select `PSPLink: Run YAPMP` and press Play.
+4. When you want to test changes, run `Terminal: Run Task` -> `PSPLink: reload YAPMP`.
 5. Press Stop, or run `Terminal: Run Task` -> `PSPLink: stop`, to close `pspsh`, stop `usbhostfs_pc`, and remove this repo's PSPLink state files.
 
 The managed session writes logs and pid files under `.psplink/`. If Play waits too long, check:

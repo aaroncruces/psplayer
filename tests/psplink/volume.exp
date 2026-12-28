@@ -6,7 +6,7 @@ PSP_EXPORT_FUNC_HASH(module_stop)
 PSP_EXPORT_VAR_HASH(module_info)
 PSP_EXPORT_END
 
-# Export just one user-callable function from the test reader.
+# Export just one user-callable function from the reader shared by both launches.
 PSP_EXPORT_START(PSPlayerVolume, 0, 0x4001)
 PSP_EXPORT_FUNC_HASH(psplayer_system_volume)
 PSP_EXPORT_END

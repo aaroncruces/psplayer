@@ -7,8 +7,8 @@
  * went down. Pass the HOLD position to now_playing_poll() and the single
  * action chosen by controls_read() to now_playing_update().
  *
- * L and R also work before choosing a song. The empty view accepts
- * Back and leaves playback alone. Stop keeps the last song available.
+ * Main handles L and R before calling this screen. Circle opens Browse
+ * directly even when there is no song. Stop keeps the last song available.
  * Main combines requests from both calls with changes to the song or clock.
  * It can then draw once, even if several things happened together.
  */

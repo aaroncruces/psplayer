@@ -1,4 +1,4 @@
-# Working on PSPlayer
+# Working on YAPMP (Yet Another PSP Media Player)
 
 ## Document and review every increment
 
@@ -73,19 +73,34 @@ bridge running and wait for the user to finish. Do not send buttons, take
 screenshots, reset, reload or close the session during their turn. Give
 them as much time as they need. Silence never counts as acceptance.
 
+Between personal tests, the user authorizes opening and closing YAPMP,
+moving through screens with USB input and taking screenshots. Verify
+saves, restarts and navigation yourself before asking about the look or
+feel. When an exit needs to save a preference, use the player's normal
+shutdown path and verify the resulting file before relaunching. Do not
+ask the user to drive these checks. Keep the listening session separate.
+
 After the user gives their verdict, check the USB device, bridge,
-PSPLink prompt and loaded modules yourself before asking about exit.
-SELECT can briefly disconnect USB. If the first check still sees the
-player or misses the device, allow time for the USB reconnect and repeat
-the checks before asking. Do not turn a single reading into an exit
-question. If the player has unloaded, continue without a separate confirmation.
-If they say they are still listening, keep the debugger idle. Never
-reset or close a running hands-on test to make room for the next build.
+PSPLink prompt and loaded modules yourself. SELECT can briefly disconnect
+USB. Allow time for reconnection and repeat the checks if needed.
+When a new test is ready, the user authorizes closing the previous
+player yourself, including a PSPLink reset if needed. Do not ask them
+to press SELECT between tests. A reset skips the usual exit bookmark.
+If they say they are still listening or testing, keep the debugger idle.
 
 Record their feedback separately from automated checks. If the PSP is
 unavailable, mark the hands-on check pending. Offer the next build for
 another hands-on check after any fix. Only move on when the user accepts
 the result or explicitly asks to defer the check.
+
+## Keep approved features in the standalone player
+
+PSPLink is a development tool for the installable player. Keep approved
+features in both the development player and the installed player. Never
+remove or omit a feature from another release without the user's explicit
+agreement. Include required modules in the normal build and test the
+installed package. A working PSPLink demo alone does not establish that
+a feature is ready for release.
 
 ## Development environment
 

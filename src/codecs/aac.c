@@ -1,10 +1,13 @@
 /**
  * @file aac.c
- * @brief Ask the PSP Media Engine to turn one AAC packet into stereo sound.
+ * @brief Ask the PSP Media Engine to turn one AAC packet into speaker samples.
  *
  * Selecting an AAC song starts this user module. The audio worker strips M4A or ADTS framing and writes
  * one compressed packet into the input row, then calls the function we
- * give it. The PSP writes directly into the player's next free sound bank.
+ * give it. For HE, this module supplies a seven-byte header identifying
+ * the half-rate core. The PSP reconstructs the treble. Its HE v2 output
+ * is mono on the tested PSP-3000. Each decoded block goes straight into
+ * one of this module's two rows, which disappear on unload.
  * No second copy of the output or separate decoder thread is necessary.
  *
  * The caller loads Sony's audio library before us. Once the last speaker
@@ -19,16 +22,22 @@
 /* Ordinary application privileges suffice for the SDK audio interface. */
 PSP_MODULE_INFO("PSPlayerAAC", PSP_MODULE_USER, 1, 0);
 
-/* Use 64-byte cache lines. The firmware reads a full input window even
- * for short packets. The audio worker pads unused input bytes with zero.
+/* Keep the firmware windows aligned to 64-byte cache lines. A raw LC
+ * packet starts at zero. For HE the worker writes after seven reserved
+ * bytes. Round 1,543 bytes up to the next whole cache line (1,600).
  *
- *   input [0,1536) -> context[6] -> Media Engine -> context[8]
- *                                               -> output [0,4096)
- *                                                  1024 pairs × 4 bytes
+ * input LC [0,1536)    or HE [0,7) header | [7,1543) payload | zeros
+ *       -> context[6] -> Media Engine -> context[8] -> banks[0] or [1]
+ * each row [0,4096) LC   | [4096,8192) additional HE samples
  *
- * The firmware also uses private words beyond the fields we set. */
+ * Keep both rows large even for LC. A mislabeled packet can produce a
+ * larger block before we see the output size. No other codec pays for
+ * these 16 KiB once the song closes and this module unloads. */
+enum { ADTS_BYTES = 7 };
 static unsigned long context[65] __attribute__((aligned(64)));
-static unsigned char input[AAC_PACKET_BYTES] __attribute__((aligned(64)));
+static unsigned char input[AAC_PACKET_BYTES + 64] __attribute__((aligned(64)));
+static int16_t banks[2][AAC_HE_PAIRS * 2] __attribute__((aligned(64)));
+static unsigned int pairs; /* Fixed at startup, 1,024 for LC or 2,048 for HE. */
 
 /**
  * @brief Decode one prepared packet into the free speaker bank.
@@ -38,26 +47,34 @@ static unsigned char input[AAC_PACKET_BYTES] __attribute__((aligned(64)));
  * A first call can succeed with zero output. The caller then feeds a new
  * packet into the same bank until the decoder has warmed up.
  *
- * @param output Player-owned aligned row of 2,048 signed shorts.
+ * @param output Free row of 4,096 signed shorts, lent to the worker.
  * @param bytes Compressed byte count validated by the packet reader.
- * @return 1,024 pairs for a full bank, zero during warm-up or -1 on error.
+ * @return 1,024 LC or 2,048 HE pairs, zero during warm-up or -1 on error.
  */
 static int aac_decode(int16_t *output, unsigned int bytes) {
     void *previous; /* Saved player global pointer, valid for this call. */
     __asm__ volatile("move %0, $gp\n\tla $gp, _gp" : "=r"(previous) : : "memory");
+    /* The table gives the raw length. For HE, include the header
+     * itself in the 13-bit ADTS length. The longest total is 1,543,
+     * so the top two bits in byte 3 always stay zero. For example,
+     * 300 + 7 = 307 stores 38 in byte 4 and 3 in the top of byte 5. */
+    if (pairs == AAC_HE_PAIRS) {
+        bytes += ADTS_BYTES;
+        input[4] = bytes >> 3;
+        input[5] = ((bytes & 7) << 5) | 31; /* Start of the all-ones fullness field. */
+    }
     context[6] = (unsigned long)input;
-    context[7] = bytes; /* Also lets older emulators see the exact length. */
+    context[7] = bytes;
     context[8] = (unsigned long)output;
-    context[9] = CODEC_PAIRS * 4; /* Available bytes in, actual bytes out. */
+    context[9] = pairs * 4; /* Available bytes in, actual bytes out. */
     int result = -1;
-    /* AAC-LC always fills one 1,024-pair block after warm-up. Firmware
-     * reports 4,096 bytes. PPSSPP 1.20.4 reports 1,024 pairs in the same
-     * field. Accept only those complete-frame values or an empty result. */
+    /* The console counts bytes. PPSSPP 1.20.4 counts stereo pairs.
+     * A 4 KiB core-only result cannot qualify as full HE output. */
     if (sceAudiocodecDecode(context, PSP_CODEC_AAC) >= 0) {
         /* An empty output keeps the same bank available for another try. */
         if (!context[9]) result = 0;
-        /* Both conventions describe exactly 2,048 signed short values. */
-        else if (context[9] == CODEC_PAIRS * 4 || context[9] == CODEC_PAIRS) result = CODEC_PAIRS;
+        /* Both units must describe exactly one packet at the expected rate. */
+        else if (context[9] == pairs * 4 || context[9] == pairs) result = pairs;
     }
     __asm__ volatile("move $gp, %0" : : "r"(previous) : "memory");
     /* A negative result keeps the failed song selected for inspection. */
@@ -67,9 +84,10 @@ static int aac_decode(int16_t *output, unsigned int bytes) {
 /**
  * @brief Reserve the firmware's AAC workspace for the selected song.
  *
- * A 48 kHz file supplies 48,000 in word 10. The adjacent option bytes
- * stay zero for raw low-complexity frames with 1,024 pairs. Publish
- * neither pointer until the firmware has accepted this configuration.
+ * A 48 kHz LC file supplies 48,000 in word 10. The same output rate
+ * for HE starts at 24,000 and doubles inside the Media Engine. The
+ * speaker still receives 48,000 pairs per second. Publish the borrowed
+ * addresses only after the firmware accepts the setup.
  *
  * @param args Number of bytes in the startup message.
  * @param argp Borrowed copy of AacLink, discarded on return.
@@ -78,9 +96,32 @@ static int aac_decode(int16_t *output, unsigned int bytes) {
 int module_start(SceSize args, void *argp) {
     AacLink *link = argp;
     /* Reject an incompatible caller before following the result pointer. */
-    if (!link || args != sizeof(*link) || link->version != CODEC_VERSION || !link->decoder ||
+    if (!link || args != sizeof(*link) || link->version != AAC_LINK_VERSION || !link->decoder ||
         (link->rate != 44100 && link->rate != 48000)) return 1;
-    context[10] = link->rate;
+    unsigned int profile = link->profile;
+    /* A stale or unknown profile must not select a firmware mode. */
+    if (profile != AUDIO_AAC && profile != AUDIO_HE1 && profile != AUDIO_HE2) return 1;
+    int he = profile != AUDIO_AAC;
+    pairs = he ? AAC_HE_PAIRS : CODEC_PAIRS;
+    context[10] = he ? link->rate / 2 : link->rate;
+    /* The two bytes at offsets 0x2c and 0x2d request a framed input
+     * and a double-length output. Zero keeps LC on its raw path. */
+    context[11] = he ? 0x0101 : 0;
+    /* Both the PSP and PPSSPP accept HE in ADTS framing. Synthesize
+     * the fixed fields once from the verified music description.
+     *
+     *   ff f1 | LC + rate | channels | length | fullness | one block
+     *    0  1       2          3        4..5      5..6        6
+     */
+    if (he) {
+        unsigned int index = link->rate == 44100 ? 7 : 6; /* 22,050 or 24,000 Hz. */
+        unsigned int channels = profile == AUDIO_HE2 ? 1 : 2; /* v2 has a mono core. */
+        input[0] = 0xff;
+        input[1] = 0xf1; /* End of sync, MPEG-4, layer zero, no checksum. */
+        input[2] = 0x40 | (index << 2); /* LC core with the chosen frequency index. */
+        input[3] = channels << 6; /* Low two bits of the channel count. */
+        input[6] = 0xfc; /* End of fullness and zero additional blocks. */
+    }
     /* Query the workspace before requesting it. An unavailable decoder
      * leaves both the input row and function address unpublished. */
     if (sceAudiocodecCheckNeedMem(context, PSP_CODEC_AAC) < 0 ||
@@ -90,7 +131,8 @@ int module_start(SceSize args, void *argp) {
         sceAudiocodecReleaseEDRAM(context);
         return 1;
     }
-    link->decoder->packet = input;
+    link->decoder->packet = input + (he ? ADTS_BYTES : 0);
+    link->decoder->banks = banks;
     link->decoder->decode = aac_decode;
     /* The module must remain resident while these addresses are in use. */
     return 0;

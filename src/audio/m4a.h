@@ -1,6 +1,6 @@
 /**
  * @file m4a.h
- * @brief Read an AAC song's labels or find the next packet to play.
+ * @brief Read AAC or Apple Lossless labels or find the next packet in M4A or MP4.
  *
  * Browse asks m4a_header for the speed with both optional outputs NULL.
  * Now Playing also supplies a place for the credits. Only the audio worker
@@ -25,15 +25,22 @@ typedef struct m4a_stream {
 } M4aStream;
 
 /**
- * @brief Check a single continuous AAC-LC stream at 44.1 or 48 kHz.
+ * @brief Check a single AAC or ALAC stream at 44.1 or 48 kHz.
  *
- * A file named Song.m4a may contain Apple Lossless. Only a verified
- * stereo AAC description provides a speed or usable packet positions.
+ * Pass either a .m4a or .mp4 opened in binary mode. The reader
+ * requires exactly one sound track. It may contain Apple Lossless,
+ * so the track name alone cannot choose the decoder. Only a verified
+ * AAC-LC or explicit HE-AAC description provides packet positions.
+ * For ALAC, pass NULL for stream and send the path to FFmpeg.
+ * The mono flag describes audible output. A one-channel LC recording
+ * and the mono core played by the PSP for HE v2 both set it.
+ * Use the returned codec to choose 1,024 pairs for LC or 2,048 for HE.
+ * At 48 kHz a ten-second bookmark skips 468 LC packets or 234 HE packets.
  *
  * @param file Borrowed seekable input. Its position changes.
  * @param tags Optional text fields for the selected song.
  * @param stream Optional packet layout for the audio worker.
- * @return Rate and approximate stereo pairs, or zeroes for unsupported input.
+ * @return Full rate, pair count and codec, or zeroes for unsupported input.
  */
 AudioHeader m4a_header(FILE *file, AudioTags *tags, M4aStream *stream);
 

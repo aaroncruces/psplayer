@@ -1,13 +1,20 @@
 /**
  * @file m4a.c
- * @brief Open a music-only M4A without loading the whole song into RAM.
+ * @brief Play one AAC song from M4A or MP4 without loading it all into RAM.
  *
+ * When Yuseiboushi contains Apple Lossless, report ALAC to both tabs.
+ * Its packets belong to FFmpeg. Only AAC can receive a hardware cursor.
  * For Kaizin, the folder list needs the rate, Now Playing needs the
  * credits and the decoder needs the compressed packets. The file stores
  * them in sections called boxes. Each box begins with its size and name.
  * Look inside only the named parents, skipping pictures and audio by size.
  * The two workers keep independent files. Nothing here outlives a call.
+ * A mono song still plays for the same length of time as its stereo
+ * copy. Each AAC-LC packet describes 1,024 instants for either layout.
+ * High-efficiency AAC uses a half-speed recording plus extra information
+ * for the treble. Report the full rate and count 2,048 instants instead.
  *
+ *    moov / trak / mdia / hdlr           track type (soun for audio)
  *    moov / trak / mdia / minf / stbl    description and length table
  *    moov / udta / meta / ilst           title, artist and album
  *    mdat                                adjacent compressed packets
@@ -89,18 +96,97 @@ static int prefix(FILE *file, Box box, unsigned char *out, unsigned int size) {
 }
 
 /**
+ * @brief Identify AAC-LC or an explicitly declared high-efficiency song.
+ *
+ * A 24 kHz AAC core alone cannot tell us whether to play 24,000
+ * or 48,000 samples per second. Require the recording to declare its
+ * extension. In both forms below, the same 48 kHz HE v2 song contains
+ * a mono core and extra stereo instructions. The PSP plays that core
+ * with reconstructed treble and sends the same signal to both ears.
+ *
+ * @verbatim
+ * First form, bit positions counted from the left, end excluded
+ * [0,5)  [5,9)    [9,13)   [13,17)   [17,22)   [22,25)
+ * type   core Hz  channels full Hz   LC type   flags
+ * 29     6        1        3         2         0
+ * Second form, byte positions
+ * [0,2) LC core | [2,5) treble marker and rate
+ * The stereo marker shares byte 4 and finishes in bytes 5 and 6.
+ * @endverbatim
+ *
+ * @param p Borrowed decoder description beginning at its first type bit.
+ * @param size Readable bytes in this description, at least two.
+ * @param rate Full output rate from the sound entry, in Hz.
+ * @param mono Receives the one-channel flag. Use it only on a valid result.
+ * @return Verified profile, or AUDIO_UNKNOWN for unsupported settings.
+ */
+static AudioFormat aac_profile(const unsigned char *p, unsigned int size, unsigned int rate,
+                               unsigned int *mono) {
+    /* Only these two clocks have a tested speaker path and rate artwork. */
+    if (rate != 44100 && rate != 48000) return AUDIO_UNKNOWN;
+    unsigned int full = rate == 44100 ? 4 : 3; /* MPEG frequency indices. */
+    unsigned int core = full + 3; /* 7 means 22,050 Hz and 6 means 24,000 Hz. */
+    unsigned int bits = p[0] * 256u + p[1]; /* First 16 bits, high byte first. */
+    unsigned int type = bits >> 11; /* 2 for LC, 5 for HE v1, 29 for HE v2. */
+    unsigned int speed = (bits >> 7) & 15;
+    unsigned int channels = (bits >> 3) & 15; /* One or two channels in the core. */
+    /* Reject an external channel map and any layout needing a surround mix. */
+    if (channels != 1 && channels != 2) return AUDIO_UNKNOWN;
+    /* In LC this is the channel count of the song. In HE v2 the
+     * file also describes a stereo image, but the PSP plays the
+     * single core channel in both ears. Rejecting the profile below
+     * discards this tentative flag along with the rest of the header. */
+    *mono = channels == 1;
+    /* An HE type comes first in the explicit, hierarchical description.
+     * Four bytes are needed because the last required flag is bit 25. */
+    if (type == 5 || type == 29) {
+        /* Reject a short setting, the wrong core speed or an unexpected
+         * channel count before reading the extension. */
+        if (size < 4 || speed != core || channels != (type == 5 ? 2u : 1u)) return AUDIO_UNKNOWN;
+        unsigned int config = big_word(p);
+        /* The extension names the full rate and a normal LC core. The
+         * three flags after type 2 must all be zero for 1,024 core samples. */
+        if (((config >> 15) & 15) != full || ((config >> 7) & 255) != (2u << 3)) return AUDIO_UNKNOWN;
+        return type == 5 ? AUDIO_HE1 : AUDIO_HE2;
+    }
+    /* The remaining descriptions start with ordinary LC. A nonzero
+     * flag can request shorter frames or additional parsing. */
+    if (type != 2 || (bits & 7)) return AUDIO_UNKNOWN;
+    /* Some writers put a sync extension after those two bytes. The
+     * 11-bit marker 0x2b7, type 5 and the presence bit make 56 e5 8x.
+     * AAC-LC encoders can also write the marker with that bit clear. */
+    int sbr = size >= 5 && p[2] == 0x56 && p[3] == 0xe5 && (p[4] & 0x80);
+    /* Ordinary stereo or mono AAC has no rate doubling. A bare
+     * half-rate header gives us too little information to choose HE. */
+    if (!sbr) return speed == full ? AUDIO_AAC : AUDIO_UNKNOWN;
+    /* Confirm the extension doubles precisely the core speed we expect. */
+    if (speed != core || ((p[4] >> 3) & 15) != full) return AUDIO_UNKNOWN;
+    /* A second marker, 0x548 followed by a one, signals parametric
+     * stereo. It starts in the last three bits of byte 4. */
+    int ps = size >= 7 && (p[4] & 7) == 5 && p[5] == 0x48 && (p[6] & 0x80);
+    /* Only HE v2 combines a mono core with this stereo instruction. */
+    if (ps) return channels == 1 ? AUDIO_HE2 : AUDIO_UNKNOWN;
+    /* A mono core with no explicit stereo flag might be implicit v2.
+     * Accept only a clearly identified two-channel v1 recording here. */
+    return channels == 2 ? AUDIO_HE1 : AUDIO_UNKNOWN;
+}
+
+/**
  * @brief Check the actual AAC settings before showing a speed badge.
  *
- * The esds box describes the stream, then the decoder, then the two
+ * The esds box describes the stream, then the decoder, then the
  * configuration bytes. Read the nested lengths instead of searching
- * for a matching byte in arbitrary data. A 12 10 configuration means
- * low complexity AAC, rate index 4 (44.1 kHz) and two channels.
+ * for a matching byte in arbitrary data. At 44.1 kHz the two bytes
+ * 12 08 describe mono and 12 10 describe stereo, written in hexadecimal.
+ * The mp4a box alone cannot tell us whether the encoder chose AAC-LC
+ * or another profile. The inner description supplies both answers.
  *
  * @param file Borrowed M4A file.
  * @param description Sample descriptions from the stsd box.
- * @return Stereo rate in Hz or zero for an unsupported description.
+ * @param song Borrowed result. A nonzero rate confirms its profile and mono flag.
+ * @return Recording rate in Hz or zero for an unsupported description.
  */
-static unsigned int aac_rate(FILE *file, Box description) {
+static unsigned int aac_rate(FILE *file, Box description, AudioHeader *song) {
     unsigned char h[128]; /* Bound the work for unusual private descriptors. */
     /* The first eight bytes contain flags and the number of descriptions. */
     if (!prefix(file, description, h, 8) || big_word(h + 4) != 1) return 0;
@@ -139,11 +225,12 @@ static unsigned int aac_rate(FILE *file, Box description) {
         if (tag == 4 && h[pos] != 0x40) return 0;
         pos += fixed;
     }
-    /* LC stereo with 1,024 pairs per frame. Reject explicit HE-AAC,
-     * mono and descriptions that disagree with the declared rate. */
-    unsigned int bits = h[pos - 2] * 256u + h[pos - 1];
-    /* Index 3 encodes 48 kHz. Index 4 encodes 44.1 kHz. */
-    return (rate == 44100 && bits == 0x1210) || (rate == 48000 && bits == 0x1190) ? rate : 0;
+    /* The loop consumed the first two settings bytes. Step back to
+     * include both and stop at the innermost record's exclusive end.
+     * No following metadata may supply a missing profile flag. */
+    song->codec = aac_profile(h + pos - 2, end - (pos - 2), rate, &song->mono);
+    /* Both screens and the audio worker need the full playback clock. */
+    return song->codec == AUDIO_UNKNOWN ? 0 : rate;
 }
 
 /**
@@ -182,10 +269,12 @@ static void credit(FILE *file, Box list, const char *name, char *out) {
 /**
  * @brief Connect one song's labels and packet table to its audio bytes.
  *
- * Walk the named boxes to stbl, the sample table. A long song
- * may have several adjacent chunks. Keep the next boundary so a packet
- * cannot straddle it. Skip all text
- * when the caller needs just the speed or the audio positions.
+ * An MP4 can have two tracks even when its first track is music.
+ * We read consecutive packets from one track, so a second track
+ * could put unrelated bytes between them. Check the track count
+ * and the sound label before walking to stbl, the sample table.
+ * A long song may span several chunks. Keep the next boundary so
+ * a packet cannot straddle it. Read text only for Now Playing.
  *
  * @param file Borrowed song. Absolute seeks work with moov at either end.
  * @param tags Optional selected-song credits, cleared before filling.
@@ -204,11 +293,36 @@ AudioHeader m4a_header(FILE *file, AudioTags *tags, M4aStream *stream) {
     Box movie = child(file, root, 0, "moov");
     Box data = child(file, root, 0, "mdat");
     Box track = child(file, movie, 0, "trak");
+    /* Search again starting just past the first track. The search
+     * expects an offset from the start of moov. A missing first
+     * track stops us before that subtraction could go below zero. */
+    if (!track.begin || child(file, movie, track.end - movie.begin, "trak").begin) return bad;
     Box media = child(file, track, 0, "mdia");
+    /* The track's handler describes what its packets carry. In hdlr,
+     * bytes [0,4) are version and flags, [4,8) are reserved and
+     * [8,12) must spell soun. A missing or different label leaves
+     * the row without a badge and stops playback before module load. */
+    if (!prefix(file, child(file, media, 0, "hdlr"), h, 12) || memcmp(h + 8, "soun", 4)) return bad;
     Box table = child(file, child(file, media, 0, "minf"), 0, "stbl");
-    unsigned int rate = aac_rate(file, child(file, table, 0, "stsd"));
-    /* A second track, including video, would need separate indexing. */
-    if (!rate || child(file, movie, track.end - movie.begin, "trak").begin) return bad;
+    /* Keep the profile and MONO together until every size and rate
+     * passes. Failure always returns the separate empty header. */
+    AudioHeader result = {0};
+    Box description = child(file, table, 0, "stsd");
+    unsigned int rate = aac_rate(file, description, &result);
+    /* A second kind of M4A contains Apple Lossless. Its sample entry
+     * stores channel count at byte 16 and a 16.16 Hz value at byte 24.
+     * Only the probe may report ALAC. Never feed it to the AAC worker. */
+    if (!rate) {
+        unsigned char entry[28];
+        /* A missing or short ALAC description leaves both routes unavailable. */
+        if (stream || !prefix(file, child(file, description, 8, "alac"), entry, sizeof(entry))) return bad;
+        rate = big_word(entry + 24) >> 16;
+        unsigned int channels = entry[16] * 256u + entry[17];
+        /* The player accepts one or two channels at its two output rates. */
+        if ((rate != 44100 && rate != 48000) || !channels || channels > 2) return bad;
+        result.codec = AUDIO_ALAC;
+        result.mono = channels == 1;
+    }
     /* A long recording can have a new chunk every MiB. Read only the
      * first two offsets here, leaving the rest on the card until needed. */
     Box offsets = child(file, table, 0, "stco");
@@ -239,7 +353,8 @@ AudioHeader m4a_header(FILE *file, AudioTags *tags, M4aStream *stream) {
      * Use the actual duration since the final packet can include padding. */
     if (!prefix(file, child(file, media, 0, "mdhd"), h, 20) || h[0] ||
         big_word(h + 12) != rate || !big_word(h + 16)) return bad;
-    AudioHeader result = {rate, big_word(h + 16)};
+    result.rate = rate;
+    result.frames = big_word(h + 16);
     /* Only playback needs the two starting positions. */
     if (stream) *stream = (M4aStream){sizes.begin + 12, start, count, data.end - start,
                                       chunks, offsets.begin + 16, next - start};

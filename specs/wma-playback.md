@@ -1,6 +1,6 @@
 # WMA through Browse
 
-Open **Kaizin Formats → WMA 44100**. Choose a song with ×, then use L or R
+Open **Kaizin Formats → WMA 44100**. Choose a song with ×, then press R twice
 to see its credits and the folder cover. Press × to pause and resume.
 Left and Right in Now Playing change songs. The [original experiment](wma-probe.md)
 read a list made on the PC. In the player you can rename a song or put a

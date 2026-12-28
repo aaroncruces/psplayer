@@ -50,7 +50,7 @@ class ReloadTests(unittest.TestCase):
     def check_failure(self):
         result = subprocess.run([self.script], env=self.env, capture_output=True, timeout=3)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b"PSPLink: Run psplayer", result.stderr)
+        self.assertIn(b"PSPLink: Run YAPMP", result.stderr)
 
     # Compare an absent pipe with an existing pipe that has no reader. Both require
     # starting a shell before a reload can succeed.

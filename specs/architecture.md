@@ -1,4 +1,4 @@
-# PSPlayer technical architecture
+# YAPMP technical architecture
 
 ## Selective redesign
 
@@ -72,9 +72,12 @@ needs to fill a record. Avoid copying application state between screens.
 | `app_state.playback` and `.elapsed` | Main after input and automatic advance | Main compares the last sample. All screens read status. Files and Now Playing read the clock. |
 | `app_state.resume_seconds` | Main during restore and confirmed playback, queue on track change and controls on Stop | Idle Now Playing clock and the next start of the restored song |
 
-The [exit bookmark](003-now-playing.md#session_save) stores one filename,
-a tab and a whole second. Main keeps a 1,289-byte record including one byte
-to detect oversized input. A scan reuses the existing folder lists. The
+The [exit bookmark](003-now-playing.md#session_save) keeps the song path
+and whole seconds in `store/session.ini`. Main holds a 1,280-byte name
+buffer for the life of the player. Each startup lookup borrows 1,312 bytes
+of stack for a line, so even the longest path fits with its key. Rewinding
+one open file lets either key come first. Only normal shutdown saves the
+bookmark. A scan reuses the existing folder lists. The
 decoder reads packet headers in its 16 KiB buffer only on a saved start.
 
 Keep the browser cursor independent of the selected song. The browser and
@@ -89,6 +92,16 @@ Global storage gives no synchronization guarantee. Only the main thread
 accesses this record. When adding workers, use bounded handoffs across
 thread boundaries and let the main thread apply results in place. Avoid a
 second copy of the whole state or a message per UI field.
+
+## Interface language
+
+Main owns [one table of labels](functions/language.md). Each field keeps
+the same address when the words change. A tab can keep a pointer to
+`ui.settings` and see either Settings or Ajustes at draw time. Folder
+requests return error codes so the worker never reads a changing label.
+Read the selected UTF-8 dictionary on startup or a confirmed language
+change. Convert Spanish accents to the existing font once. The render
+loop needs neither a filesystem lookup nor another texture.
 
 ## Threading
 
@@ -193,17 +206,18 @@ copy ordinary MP3s and covers directly to the PSP.
 #### Large folder covers
 
 The worker [decodes smaller JPEG rows](006-artwork.md#large-folder-jpegs)
-while loading the selected song. It keeps a single reusable texture in
-RAM. It opens album files for reading only. The album directory and its
+during a single background walk at launch. A temporary 128 KiB scratch
+page keeps the current album's texture intact until the walk finishes. It opens album files for reading only. The album directory and its
 parents must stay free of generated textures, hidden files, temporary
 writes and cache indexes. Keep the artwork cache entirely under
 `cache/artwork/` in the application folder. If that location is unavailable,
-continue with the in-memory texture alone.
+a conversion can still update the currently selected album in RAM.
 
 The [current reader](006-artwork.md#when-do-we-decode-again) checks the
 cache on song selection. The worker loads `codecs/artwork.prx` only for
-a miss with a source to try. Checking and rebuilding entries during a
-library refresh remains future work.
+a miss found by the startup walk with a source to try and enough free
+memory. Choosing a song alone cannot start the reader. A manual refresh
+remains future work.
 
 #### Discovery and embedded artwork
 

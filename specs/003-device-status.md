@@ -151,7 +151,7 @@ The later [guard trials](hold-guard.md#test-record) included one
 successful resume under PSPLink and another failed deliberate suspend.
 The listener chose to defer further sleep diagnosis in the debugger.
 
-## Why the separate test build exists
+## How both launches read volume
 
 In the project SDK, `sceImposeGetParam` is in `libpspkernel`. The
 [user interface to Impose](https://pspdev.github.io/pspsdk/pspimpose_8h.html)
@@ -159,8 +159,8 @@ does not expose that getter. Counting +/− presses would miss the starting
 level and changes made outside the app. The regular player therefore omits
 the bar when the reading is unavailable.
 
-The optional PSPLink module has no main loop. PSPLink loads it into memory
-for one test session. The player calls one function with no parameters and
+The [standalone launch](volume-startup.md) starts the same reader as
+PSPLink. It has no main loop. The player calls one function with no parameters and
 receives an integer. The [export list](../tests/psplink/volume.exp) supplies
 the module lifecycle entries and the single user-callable getter. The build
 generates the matching import from this list. The module opens no files,
@@ -183,8 +183,8 @@ waits for the reader to load before starting the player. Check +/−, mute,
 the headphone jack and HOLD. Release HOLD before pressing SELECT. A PSPLink
 reset unloads the reader. Keep the normal launcher for regular development.
 
-The USB button test uses `psplayer-usb.prx`. Like the normal EBOOT, it
-has no volume import and hides the bar. Use `psplayer-volume.prx` with
+The USB button test uses `psplayer-usb.prx`. It runs from host0 without
+a preloaded reader, so the bar stays hidden. Use `psplayer-volume.prx` with
 the reader and physical buttons when checking playback with the real
 system level. For a [listening run](003-playback-tests.md#decoder-retest-on-psp-3000),
 skip PSPLink screenshots until Finished.
@@ -210,43 +210,33 @@ skip PSPLink screenshots until Finished.
 
 ## Function review
 
-### [`psp_status_read`](../src/lib/psp_status.c#L34)
+### [`psp_status_read`](../src/lib/psp_status.c#L117)
 
 The system reads the headphone jack directly. The [input reader](functions/controls.md#controls_read)
 already checked the HOLD switch for this turn. Reusing that value lets
 the status display update without reading the controller twice. The
-volume build also asks the system for its current listening level.
+card build and PSPLink listening build both use the same getter. If no
+reader started, an unknown result leaves the bar blank.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 PspStatus psp_status_read(int hold) {
-    /* The jack reports a connected plug, not whether audio is playing.
-     * Preserve an error so the main thread can omit an uncertain output label. */
+    /* A failed jack query must leave the output label unknown. */
     PspStatus status;
     status.headphones = sceHprmIsHeadphoneExist();
-    /* The switch stays visible even on a turn with no new press. */
     status.hold = hold;
-#ifdef PSPLAYER_VOLUME_READER
-    /* The build script defines PSPLAYER_VOLUME_READER for the player
-     * linked to the separate PSPLink reader. Only that build can ask
-     * whether the system is muted and which level is saved. */
-    status.volume = psplayer_system_volume();
-#else
-    /* The player sends sound at full strength even when the listener
-     * turns the speakers down. We cannot infer the saved system setting
-     * from the samples, so leave the volume display blank here. */
-    status.volume = PSP_VOLUME_UNKNOWN;
-#endif
-    /* Copy all three small integers back to the caller. */
+    /* No address means no reliable number. Zero is a real volume step. */
+    status.volume = read_volume ? read_volume() : PSP_VOLUME_UNKNOWN;
+    /* No module pointer escapes into the screen or the audio worker. */
     return status;
 }
 ```
 
 </details>
 
-### [`now_playing_poll`](../src/screens/now_playing.c#L61)
+### [`now_playing_poll`](../src/screens/now_playing.c#L62)
 
 These values can change without any of the navigation buttons going down. We
 check right away, then skip five calls and check on the sixth. At about 60
@@ -289,7 +279,7 @@ int now_playing_poll(int hold) {
 
 </details>
 
-### [`draw_device_status`](../src/screens/now_playing.c#L252)
+### [`draw_device_status`](../src/screens/now_playing.c#L253)
 
 Think of a PSP muted at volume 15. The saved number is still 15, but drawing
 a half-full bar would hide the reason you hear nothing. We show Muted
@@ -302,6 +292,10 @@ separate padlock lets the listener see HOLD with either output. The
 15 fills 30 pixels. The other 30 still show the empty track from
 `volume_track.png`, or a gray fill when that page is unavailable.
 This changes only the display.
+
+The Spanish headphone caption Audífonos uses nine cells. The ó
+was converted before this draw, so it costs just one cell and the
+padlock still fits beside the caption.
 
 <details>
 <summary>Read the full function</summary>
@@ -322,26 +316,26 @@ static void draw_device_status(void) {
      * Leave unknown readings blank. HOLD is visible only while engaged. */
     if (device.headphones == 1) {
         framebuffer_icon(ICON_HEADPHONES, 216, 209);
-        framebuffer_text(230, 205, "Headphones", GRAY);
+        framebuffer_text(230, 205, ui.headphones, GRAY);
     }
     /* Only a confirmed disconnected jack implies speakers. An error code
      * must leave both labels absent. */
     else if (device.headphones == 0) {
         framebuffer_icon(ICON_SPEAKER, 216, 209);
-        framebuffer_text(230, 205, "Speakers", GRAY);
+        framebuffer_text(230, 205, ui.speakers, GRAY);
     }
     /* HOLD can accompany either output device. Test it independently of
      * the jack label. */
     if (device.hold) {
         framebuffer_icon(ICON_LOCK, 312, 209);
-        framebuffer_text(323, 205, "HOLD", ACCENT);
+        framebuffer_text(323, 205, ui.hold, ACCENT);
     }
 
     /* Mute is a system flag, distinct from a volume setting of zero.
      * Neither mute nor a missing reading should draw a misleading level. */
     if (device.volume == PSP_VOLUME_MUTED) {
         framebuffer_icon(ICON_MUTE, 410, 209);
-        framebuffer_text(423, 205, "Muted", ACCENT);
+        framebuffer_text(423, 205, ui.muted, ACCENT);
         /* Muted already describes the output. Leave before the numeric
          * meter can overwrite that message. */
         return;
@@ -355,7 +349,7 @@ static void draw_device_status(void) {
      * two digits and the final zero needs one more byte. */
     char level[3];
     snprintf(level, sizeof(level), "%2d", device.volume);
-    framebuffer_text(364, 205, "Vol", GRAY);
+    framebuffer_text(364, 205, ui.volume, GRAY);
     /* At level zero the entire 60 × 5 track is visible. Supply the
      * usual empty gray track if the page did not load. */
     if (!framebuffer_background(BACKGROUND_VOLUME_TRACK, 390, 206)) {
@@ -368,7 +362,7 @@ static void draw_device_status(void) {
 
 </details>
 
-### [`module_start`](../tests/psplink/volume_reader.c#L34)
+### [`module_start`](../tests/psplink/volume_reader.c#L35)
 
 The PSP expects a standard entry point when it loads this module. We have no
 files to open or settings to change. Returning zero makes the reader
@@ -388,7 +382,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`module_stop`](../tests/psplink/volume_reader.c#L52)
+### [`module_stop`](../tests/psplink/volume_reader.c#L53)
 
 Reading a value takes one direct call. No background thread or audio channel
 is left running between calls, so there is nothing to close when the test
@@ -408,7 +402,7 @@ int module_stop(SceSize args, void *argp) {
 
 </details>
 
-### [`psplayer_system_volume`](../tests/psplink/volume_reader.c#L69)
+### [`psplayer_system_volume`](../tests/psplink/volume_reader.c#L70)
 
 The system can remember level 25 while muted. Asking for mute first avoids
 drawing a nearly full bar while the listener hears silence. If the first

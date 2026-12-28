@@ -61,19 +61,19 @@
       "problemMatcher": "$gcc"
     },
     {
-      "label": "PSPLink: run psplayer",
+      "label": "PSPLink: run YAPMP",
       "type": "shell",
       "command": "./scripts/psplink-run.sh",
       "problemMatcher": []
     },
     {
-      "label": "PPSSPP: run psplayer",
+      "label": "PPSSPP: run YAPMP",
       "type": "shell",
       "command": "./scripts/ppsspp-run.sh",
       "problemMatcher": "$gcc"
     },
     {
-      "label": "PPSSPP: reload psplayer",
+      "label": "PPSSPP: reload YAPMP",
       "type": "shell",
       "command": "./scripts/ppsspp-reload.sh",
       "problemMatcher": "$gcc"
@@ -105,7 +105,7 @@
       "problemMatcher": []
     },
     {
-      "label": "PSPLink: reload psplayer",
+      "label": "PSPLink: reload YAPMP",
       "type": "shell",
       "command": "./scripts/psplink-rebuild-reload.sh",
       "problemMatcher": "$gcc"

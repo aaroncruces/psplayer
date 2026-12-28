@@ -1,7 +1,7 @@
 # 002 · Listen to a folder
 
 Choose an MP3, WAV or FLAC and keep listening in the [displayed order](first-release.md#playback-order).
-During playback, tap left or right to play a neighboring
+In Now Playing, tap Left or Right to play a neighboring
 track. At either boundary the button does nothing. Choosing a different song or
 skipping starts playback even if the previous track was paused.
 
@@ -16,14 +16,24 @@ See [silent restart](003-now-playing.md#return-to-the-last-song) for exit bookma
 
 ## Browse tab
 
-Browse opens directly without a demo or valid bookmark. [The worker](005-file-worker.md#scan_folder)
+From Now Playing, press Circle to open Browse. [The worker](005-file-worker.md#scan_folder)
 tries the Memory Stick's `MUSIC/`, then `PSP/MUSIC/`, then `MUSIC/` beside
 the app. An empty directory counts as a successful open. Show one root
-at a time. Circle goes up one level inside an album and stays at
-the music root. If a child cannot open, stay there and let Circle go back.
+at a time. Left or Circle goes up one level inside an album and stays at
+the music root. Both also work if a folder is empty or cannot be read.
+Up and Down move the highlight. Right opens a folder. Right on a song
+does nothing, including when that song is playing or paused.
+
+Going back highlights the folder just left. Reopening it with Right
+or Cross highlights the song or subfolder you left selected. The browser
+keeps one path in RAM for this session. Backing out of a different branch
+replaces it. A missing item falls back to the first available row.
+Playback and the exit bookmark remain independent of the cursor. Show sorted names as soon as the directory
+closes. [Reading rates](005-file-worker.md#read_badges) can take longer.
+Keep the list usable and the selected row steady as the labels arrive.
 
 The highlighted tab sits above the folder name and current row number.
-The list fits eight rows. Folder symbols and arrows mean Cross opens a
+The list fits eight rows. Folder symbols and arrows mean Right or Cross opens a
 directory. Numbers beside files indicate playback order. The note marks a song.
 A badge replaces the final .mp3, .flac or .wav extension, including mixed case. A folder with
 one directory and two songs has three rows. Highlighting the first song
@@ -31,13 +41,16 @@ shows **2/3** above the list and **01** beside the song.
 
 Selecting a song keeps Browse visible. Press Cross again to pause it and
 once more to resume. Move down a row and the hint beside Cross changes
-to Open. Square still controls the playing song wherever the cursor is. Press L or R to see Now Playing,
-then either shoulder to return to the same list and highlight. Stop keeps
+to Open. Square still controls the playing song wherever the cursor is. Press R twice to reach Now Playing,
+then Circle to return to the same list and highlight. Stop keeps
 the choice available for replay. SELECT exits. START stays free for the context menu.
-Library and Settings remain future tabs.
+Playlist displays **Coming soon**. [Settings](functions/settings.md#return-to-now-playing) changes the idle delay.
 
 ```mermaid
 flowchart TD
+    right[Right in Browse] --> folder{Folder highlighted?}
+    folder -->|Yes| scan
+    folder -->|No| stay[Leave the song alone]
     key[Press Cross in Browse] --> dir{Folder?}
     dir -->|Yes| scan[Read that folder]
     dir -->|No| active{Playing or paused?}
@@ -48,6 +61,28 @@ flowchart TD
 ```
 
 ### Browse checks
+
+**First PSP trial of the D-pad.** The listener reported that entering
+albums felt slow. Going up was quick but always selected the first
+folder. The revised emulator test adds `AAA` above `Album` while it is
+open. Left highlights `Album` at row two and Right opens it again.
+
+**PSP follow-up.** The listener reported faster opening and requested
+that returning to the album should also restore the highlighted item.
+They tried the revised path memory on their PSP-3000 and confirmed it
+worked. This was a hands-on assessment of responsiveness. We did not
+measure the time to open a folder on the device.
+
+**Cursor regression in PPSSPP.** Stop song two, highlight song three
+and leave the album. The picture on reentry matched the original
+highlight on song three both before and after adding the earlier folder.
+The audio test counted no extra decoder start.
+
+**D-pad checks in PPSSPP.** The folder tests passed with music in
+both `ms0:/MUSIC/` and `ms0:/PSP/MUSIC/`. Right opened the album and
+left the highlighted song silent until Cross. After playback began,
+Right on a song and Left to the parent folder kept the same track
+playing. In Now Playing the arrows changed tracks in the original album.
 
 **Hands-on feedback.** The user played songs on the PSP and
 reported missing artists and covers on two Eve albums. They also hit
@@ -62,13 +97,15 @@ See the [Japanese text proposal](theme-design.md#japanese-song-titles).
 On the first hardware test, automated navigation reached four folders
 and 14 songs in the first album. The user encountered the legacy Home
 screen and exited while trying to reach Browse. That build did not pass
-personal review. The replacement opens Browse directly. See the
+personal review. The replacement at that time opened Browse directly.
+The [four-tab player](003-now-playing.md#four-tab-navigation) opens Now Playing
+and keeps Circle as the shortcut to Browse. See the
 [launch checks](003-playback-tests.md#folder-playback).
 
 ## Function review
 
 Suppose you choose a song from Piano, then open Jazz while it plays.
-Pressing Right should still take you to the next song in Piano. The
+In Browse, Right on a Jazz track leaves Piano playing. Switch to Now Playing and Right advances within Piano. The
 player keeps [two lists](../src/files/music_folder.h). It leaves the
 Piano list alone and lets the [file worker](005-file-worker.md) put
 Jazz into the other list. Only choosing a song in Jazz changes which
@@ -78,7 +115,7 @@ The [shared state](functions/startup.md#shared-application-state) holds
 the song number and the total. The blue highlight in Files has its own
 row number. You can move one without changing the other.
 
-### [`file_browser_open`](../src/screens/file_browser_screen.c#L83)
+### [`file_browser_open`](../src/screens/file_browser_screen.c#L95)
 
 Forget the old rows before the background thread can reuse their memory. Set
 both the highlight and the top of the window to row zero. If we cannot even
@@ -89,20 +126,71 @@ request a scan, save a message so there is still something to draw.
 
 ```c
 void file_browser_open(void) {
-    /* While the scan is running both listing and notice are NULL. The
+    /* While the scan is running listing is NULL and notice is FOLDER_OK. The
      * question mark below chooses what to show if the request itself
-     * failed. A saved error message allows file_browser_ready() to return
+     * failed. A saved error code allows file_browser_ready() to return
      * true right away. */
     listing = NULL;
     selected = first = 0;
     notice = file_worker_scan(folder_queue_scan_target(), folder)
-        ? NULL : "Cannot open this folder.";
+        ? FOLDER_OK : FOLDER_OPEN_ERROR;
 }
 ```
 
 </details>
 
-### [`file_browser_accept`](../src/screens/file_browser_screen.c#L104)
+### [`remembered_row`](../src/screens/file_browser_screen.c#L116)
+
+Start at `MUSIC/Jazz/Live` and highlight `Dawn.mp3`. Go up twice, then
+open both folders again. One remembered path supplies all three answers.
+
+| List on screen | Part of the path used to find the row |
+| --- | --- |
+| MUSIC | Jazz |
+| MUSIC/Jazz | Live |
+| MUSIC/Jazz/Live | Dawn.mp3 |
+
+The slash after Jazz matters. JazzLive is another album. If Dawn.mp3
+has been removed, the function returns -1 so the caller can use its
+default row. The 1,280-byte path lasts in RAM only. No card writes are
+needed when browsing.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static int remembered_row(const MusicFolder *rows) {
+    /* Count the bytes in the directory, excluding its final zero. */
+    size_t prefix = strlen(rows->path);
+    /* A slash must follow the entire directory name. The first test
+     * rejects a shorter path, including the empty one at startup,
+     * before the second test can look beyond its end. */
+    if (strncmp(last_item, rows->path, prefix) || last_item[prefix] != '/') return -1;
+
+    /* Skip the slash. strcspn counts bytes to the next slash or the
+     * end of the string, so Jazz/Dawn.mp3 gives four bytes for Jazz. */
+    const char *name = last_item + prefix + 1;
+    size_t length = strcspn(name, "/");
+    /* Try the current names in order. A new album may have pushed
+     * Jazz down a row since the listener last saw the parent. */
+    for (int i = 0; i < rows->count; ++i) {
+        const char *candidate = rows->entries[i].name;
+        /* Equal lengths rule out JazzLive. An exact match is enough
+         * to restore the cursor without selecting anything for playback. */
+        if (strlen(candidate) == length && !memcmp(candidate, name, length)) return i;
+    }
+    /* A removed item or an empty directory has no row to restore. */
+    return -1;
+}
+```
+
+</details>
+
+### [`file_browser_accept`](../src/screens/file_browser_screen.c#L154)
+
+The saved path can supply row zero, so testing for a positive number
+would miss the first item. Use any nonnegative result. At launch the
+path is empty and the caller's saved song row still wins.
 
 Suppose the worker found Jazz under `ms0:/PSP/MUSIC`. Copy its actual
 parent path here. Otherwise the next press on Jazz would ask for
@@ -113,10 +201,11 @@ parent path here. Otherwise the next press on Jazz would ask for
 
 ```c
 void file_browser_accept(const MusicFolder *result, int row) {
-    /* The worker may have found the albums under a different root.
-     * Circle and later requests must use that same path. */
+    int match = remembered_row(result);
+    /* Zero is a real match on the first row. Only -1 means no match. */
+    if (match >= 0) row = match;
     /* Put a restored row back inside the eight visible slots. Row 9
-     * needs rows 2 through 9. A normal scan always starts on row 0. */
+     * needs rows 2 through 9. Empty lists keep both indices at zero. */
     selected = row;
     first = row < ROWS ? 0 : row - ROWS + 1;
     listing = result;
@@ -127,7 +216,7 @@ void file_browser_accept(const MusicFolder *result, int row) {
 
 </details>
 
-### [`file_browser_ready`](../src/screens/file_browser_screen.c#L125)
+### [`file_browser_ready`](../src/screens/file_browser_screen.c#L176)
 
 An empty directory has a real list with a count of zero. A scan still
 running has no list at all. We also want to show a message if the scan could
@@ -141,13 +230,13 @@ int file_browser_ready(void) {
     /* Either a completed list or a message is enough. The double vertical
      * bar means "or". With neither one ready, the previous picture stays
      * on the LCD. */
-    return listing != NULL || notice != NULL;
+    return listing != NULL || notice != FOLDER_OK;
 }
 ```
 
 </details>
 
-### [`file_browser_resume`](../src/screens/file_browser_screen.c#L71)
+### [`file_browser_resume`](../src/screens/file_browser_screen.c#L81)
 
 Normally the previous rows are still here, so doing nothing also preserves
 the highlight. Starting directly on the demo is different. There may never
@@ -166,7 +255,7 @@ void file_browser_resume(void) {
 
 </details>
 
-### [`can_toggle_selected`](../src/screens/file_browser_screen.c#L142)
+### [`can_toggle_selected`](../src/screens/file_browser_screen.c#L193)
 
 Pause a song and move down a row. The hint switches to Open because the row changed. Move back and Resume returns. A stopped song must open its decoder again.
 
@@ -184,30 +273,36 @@ static int can_toggle_selected(PlaybackState status) {
 
 </details>
 
-### [`file_browser_screen_update`](../src/screens/file_browser_screen.c#L164)
+### [`file_browser_screen_update`](../src/screens/file_browser_screen.c#L215)
 
 Try Circle at `ms0:/PSP/MUSIC`. The last slash has a parent called PSP,
 but this is the top of Browse. The explicit check keeps the list in place before
 the path can be shortened to `ms0:/PSP`.
 
-Read this in the order a press takes effect. Circle works even while we are
+Read this in the order a press takes effect. Left or Circle works while we are
 waiting for rows. With a list, Up and Down move the highlight first. If it
 would leave the window, move the window just enough to keep it visible.
-Cross then acts on the resulting row. The [same check](#can_toggle_selected)
+Right can enter that folder but cannot select music. Cross can do both.
+For example, press Right on track 2 while track 1 plays. The cursor and
+sound stay put. Press Cross to start track 2. The [same check](#can_toggle_selected)
 chooses the hint and the action. A paused track keeps the audio worker
 alive. A stopped track needs a new worker even on the very same row.
 
 Choosing a song leaves Files open. The bottom line changes to show what is
 playing. With or without a song, the [input reader](functions/controls.md#controls_read)
-turns either shoulder button into a request for Now Playing. Main handles
+translates L and R into a one-tab move. Main handles
 that request before the browser can move its cursor.
+
+A repeated long path is the same error in both languages. Comparing
+the error code avoids comparing translated sentences or asking the
+file worker to open a shortened name.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 int file_browser_screen_update(unsigned int actions) {
-    /* Handle Circle before looking at the rows. Even a slow or empty
+    /* Handle Back before looking at the rows. Even a slow or empty
      * folder has a path we can use to find its parent. */
     if (actions & ACTION_BACK) {
         char *slash = strrchr(folder, '/');
@@ -217,9 +312,26 @@ int file_browser_screen_update(unsigned int actions) {
         if (!slash || !strcmp(folder, MUSIC_ROOT) || !strcmp(folder, PSP_MUSIC_ROOT)) {
             return 0;
         }
-        /* Cut off only the album name. For MUSIC/Jazz, replacing the slash
-         * with zero leaves MUSIC. Stop here so a simultaneous Cross cannot
-         * open another folder before the parent list arrives. */
+        /* Save the highlighted name before the worker can reuse the
+         * rows. Leave an existing match alone. Going up twice from
+         * Jazz/Dawn.mp3 must not shorten that memory to just Jazz. */
+        if (listing && listing->count) {
+            /* A different selection replaces the last path. Both names
+             * fit by construction, including the slash and final zero. */
+            if (remembered_row(listing) != selected) {
+                snprintf(last_item, sizeof(last_item), "%s/%s",
+                         folder, listing->entries[selected].name);
+            }
+        } else {
+            /* An empty or loading list has no selected name to append. */
+            size_t length = strlen(folder);
+            /* Keep a deeper match during rapid Back presses. Otherwise
+             * remember this folder so its parent can highlight it. */
+            if (strncmp(last_item, folder, length) || last_item[length] != '/')
+                strcpy(last_item, folder);
+        }
+        /* Replacing the final slash with zero turns MUSIC/Jazz into
+         * MUSIC. Return before a simultaneous Cross can act on old rows. */
         *slash = 0;
         file_browser_open();
         return 1;
@@ -243,27 +355,29 @@ int file_browser_screen_update(unsigned int actions) {
      * row 8 should make first equal to 1. The +1 is what keeps the newly
      * selected row inside the window. */
     if (selected >= first + ROWS) first = selected - ROWS + 1;
-    /* Cross acts on the row after movement. Play a file and return before
-     * the directory path logic can run. */
-    if (actions & ACTION_CONFIRM) {
+    /* Right and Cross share the path checks and scan for a folder. */
+    if (actions & (ACTION_CONFIRM | ACTION_OPEN_FOLDER)) {
         const MusicEntry *entry = &listing->entries[selected];
         /* The folder field is zero for a song. The ! flips that to true,
          * so this branch handles music. Only directories reach the
          * path-building code below. */
         if (!entry->folder) {
+            /* Right alone must never start, pause or replace a song. If a
+             * diagonal press also moved the highlight, redraw just for that. */
+            if (!(actions & ACTION_CONFIRM)) return selected != previous;
             /* A second Cross on the same file should leave its decoder
              * and playback position intact. Stopped, finished and failed
              * selections must still be able to start normally below. */
             if (can_toggle_selected(mp3_state())) {
                 mp3_toggle_pause();
-                notice = NULL;
+                notice = FOLDER_OK;
                 /* Redraw the status and key legend without reloading tags. */
                 return 1;
             }
             /* Give the queue the whole list and the selected row. Success
              * clears any old message. Failure displays the browser's
              * existing warning. */
-            notice = folder_queue_start(listing, selected) ? NULL : "Path too long.";
+            notice = folder_queue_start(listing, selected) ? FOLDER_OK : FOLDER_LONG_PATH;
             /* Stay in Files and request a redraw of the playback summary.
              * Return here so the code below cannot mistake the song for a
              * folder. */
@@ -277,8 +391,8 @@ int file_browser_screen_update(unsigned int actions) {
         if (snprintf(path, sizeof(path), "%s/%s", folder, entry->name) >= (int)sizeof(path)) {
             /* If the warning is already on screen, the only reason to
              * draw again is that Up or Down moved the highlight. */
-            if (notice && !strcmp(notice, "Path too long.")) return selected != previous;
-            notice = "Path too long.";
+            if (notice == FOLDER_LONG_PATH) return selected != previous;
+            notice = FOLDER_LONG_PATH;
         } else {
             /* Only a complete path replaces the current one. Opening it
              * also replaces the row that entry points to. */
@@ -295,7 +409,12 @@ int file_browser_screen_update(unsigned int actions) {
 
 </details>
 
-### [`file_browser_screen_render`](../src/screens/file_browser_screen.c#L266)
+### [`file_browser_screen_render`](../src/screens/file_browser_screen.c#L336)
+
+A mono Opus filename can use 47 columns of seven pixels each.
+At x = 60 this leaves the first free column at 389. The chip begins
+at 390. A stereo song or a mono WAV keeps 49 characters. The stored
+name stays intact when the visible part becomes shorter.
 
 When first is 5, list row 5 should sit in the top slot, row 6 in the second
 and so on. Subtracting first gives the slot number starting at zero.
@@ -322,8 +441,12 @@ a white screen with a blue highlight. The folder sheet still works.
 
 The key shapes in the footer come from the [first sheet](theme-design.md#classic-icons).
 Up and Down appear beside the row count when there is a choice. The shoulder
-keys appear on both tabs at all times. Square changes from Pause to
+keys appear on all four tabs. Square changes from Pause to
 Resume when the song is paused.
+
+When Up becomes Subir, the Square group moves six pixels right.
+The same action takes its shorter label Seguir in this tight footer.
+Folder errors use the current dictionary even after a tab change.
 
 <details>
 <summary>Read the full function</summary>
@@ -334,7 +457,7 @@ void file_browser_screen_render(void) {
      * The list occupies the same space even when only one row is live.
      *
      *     0 ┌───────────────────────┬───────────────────────┐
-     *       │      Browse           │  Now Playing    L  R  │
+     *       │ L  Now Playing  Playlist  Browse  Settings  R │
      *    27 ├───────────────────────┴───────────────────────┤
      *       │  Folder                         Up Down  6/12 │
      *    51 ├───────────────────────────────────────────────┤
@@ -343,8 +466,8 @@ void file_browser_screen_render(void) {
      *       │   ...                                         │
      *   191 │  slot 7 ends at y = 210                       │
      *   213 ├───────────────────────────────────────────────┤
-     *   226 │  Current song                           00:47 │
-     *   255 │  Open    Up    Pause    Stop    Skip    Exit  │
+     *   226 │  Current song                     Art   00:47 │
+     *   255 │  Open    Up    Pause    Stop   Folders  Exit  │
      *   271 └───────────────────────────────────────────────┘
      *
      * The counter follows the highlighted row. The bottom song comes
@@ -400,8 +523,8 @@ void file_browser_screen_render(void) {
     framebuffer_text(468 - 7 * (int)strlen(line), 35, line, MUTED);
     /* An empty list has no cursor. Fill its space with instructions. */
     if (!count) {
-        framebuffer_text(24, 101, "No songs found", INK);
-        framebuffer_text(24, 121, "Add songs to MUSIC or PSP/MUSIC, then restart.", MUTED);
+        framebuffer_text(24, 101, ui.empty_folder, INK);
+        framebuffer_text(24, 121, ui.add_songs, MUTED);
     }
     /* Start at first. Stop when we either run out of entries or have
      * drawn eight rows. On each turn subtract first to turn a list index
@@ -424,7 +547,7 @@ void file_browser_screen_render(void) {
             framebuffer_icon(active ? ICON_FOLDER_SELECTED : ICON_FOLDER, 20, y + 10);
             snprintf(line, sizeof(line), "%.58s", entry->name);
             framebuffer_text(40, y + 6, line, active ? SELECTED_TEXT : INK);
-            framebuffer_text(460, y + 6, ">", active ? SELECTED_TEXT : ACCENT);
+            framebuffer_text(460, y + 6, ui.arrow, active ? SELECTED_TEXT : ACCENT);
         } else {
             /* LCD coordinates for one 20-pixel song row. The right
              * edge of each interval belongs to the gap after it.
@@ -433,6 +556,8 @@ void file_browser_screen_render(void) {
              *        128       ♫       First song       ! 48k FLAC
              *     text y+6  y..y+19    49 letters      y+5..y+14
              *
+             * A mono row has MONO [404,424), rate [426,446)
+             * and HE-AAC2 [448,478). The last two columns stay clear.
              * Remove the folder count so the first song is always 01.
              * The same space fits the last possible song, number 128. */
             snprintf(line, sizeof(line), "%02d", i - listing->directories + 1);
@@ -441,12 +566,20 @@ void file_browser_screen_render(void) {
             /* In Live.2026.FLAC only the last dot starts the suffix.
              * Keep every byte in the queue so Cross can still open it. */
             const char *dot = strrchr(entry->name, '.');
-            int limit = 49; /* 49 letters × 7 pixels stop before column 412. */
+            /* With both warnings the chip starts at 390. A title of
+             * 47 letters ends at 60 + 47 × 7 = 389, just clear of it.
+             * Other songs keep all 49 positions up to MONO at 404. */
+            int limit = entry->mono && song_uses_cpu(entry->format) ? 47 : 49;
+            /* FFmpeg moves the chip to 398, or 376 with MONO.
+             * At seven pixels per letter, 48 letters end at 396
+             * and 45 end at 375. Shorten only the displayed name. */
+            if (audio_uses_ffmpeg(entry->format)) limit = entry->mono ? 45 : 48;
+            /* A shorter stem fits in full, without its file extension. */
             if (dot && dot - entry->name < limit) {
                 /* Subtracting these two pointers counts bytes in the stem. */
                 limit = (int)(dot - entry->name);
             }
-            song_badges(entry->format, entry->rate, active, 412, y + 10);
+            song_badges(entry->format, entry->rate, entry->mono, active, 412, y + 10);
             /* The star in %.*s takes the byte limit from the next argument. */
             snprintf(line, sizeof(line), "%.*s", limit, entry->name);
             framebuffer_text(60, y + 6, line, active ? SELECTED_TEXT : INK);
@@ -457,7 +590,7 @@ void file_browser_screen_render(void) {
      * the matching word in labels. Changing the order of the enum would
      * also require changing this list. */
     PlaybackState status = app_state.playback;
-    const char *labels[] = {"Ready", "Opening", "Playing", "Paused", "Finished", "Cannot play"};
+    const char *labels[] = {ui.ready, ui.opening, ui.playing, ui.paused, ui.finished, ui.cannot_play};
     unsigned int elapsed = app_state.elapsed;
     /* Idle shows just its label. An active or completed attempt also shows
      * the saved queue position and filename, independent of the cursor. */
@@ -469,8 +602,22 @@ void file_browser_screen_render(void) {
         snprintf(line, sizeof(line), "%s  %d/%d  %.32s", labels[status],
                  app_state.queue.position, app_state.queue.count, mp3_name());
     }
-    /* A directory notice temporarily replaces the playback summary. */
-    framebuffer_text(12, 226, notice ? notice : line, INK);
+    /* Allow 56 cells from x=12 to x=404 before the clock at 416.
+     * A longer translation can otherwise push a filename into the time. */
+    line[56] = 0;
+    /* During conversion the dots start at x = 352. Ending the summary
+     * after 47 characters leaves a gap of 352 - (12 + 47 × 7) = 11
+     * pixels. Only this temporary copy loses its tail. A shorter line
+     * already has an earlier zero byte, so its visible length stays put. */
+    if (app_state.art_phase) line[47] = '\0';
+    /* A directory notice temporarily replaces the playback summary.
+     * Even the longest folder error fits in the space before Art. */
+    static const char *const errors[] = {
+        [FOLDER_OPEN_ERROR] = ui.folder_open_error,
+        [FOLDER_READ_ERROR] = ui.folder_read_error,
+        [FOLDER_LONG_PATH] = ui.long_path
+    };
+    framebuffer_text(12, 226, notice ? errors[notice] : line, INK);
     /* An error or Ready has no useful time to show. Otherwise 94 divided
      * by 60 gives 1 minute and 94 % 60 gives 34 seconds. The 02 in %02u
      * puts a zero before a single digit, giving 01:34. */
@@ -483,24 +630,28 @@ void file_browser_screen_render(void) {
      * Cross follows the selected row. Square always controls playback. */
     framebuffer_icon(ICON_CROSS, 21, 255);
     framebuffer_icon(ICON_CIRCLE, 92, 255);
-    framebuffer_icon(ICON_SQUARE, 152, 255);
+    /* Subir takes five cells instead of two for Up. Move the Square
+     * group six pixels into the spare space before Triangle. Its longest
+     * label then ends at 173 + 6 × 7 = 215, before Triangle at 233. */
+    int square_x = strlen(ui.up) > 4 ? 158 : 152;
+    framebuffer_icon(ICON_SQUARE, square_x, 255);
     framebuffer_icon(ICON_TRIANGLE, 233, 255);
     framebuffer_icon(ICON_LEFT, 306, 255);
     framebuffer_icon(ICON_RIGHT, 326, 255);
     framebuffer_icon(ICON_SELECT, 422, 255);
-    /* Keep the legend in step with the input rule. Resume is six letters
+    /* Keep the legend in step with the input rule. Resume and Seguir are six letters
      * wide, ending before the Circle key. Other rows still say Open. */
-    const char *confirm = "Open";
+    const char *confirm = ui.open;
     if (can_toggle_selected(status)) {
         /* Name the action the listener can take next. */
-        confirm = status == PLAYBACK_PLAYING ? "Pause" : "Resume";
+        confirm = status == PLAYBACK_PLAYING ? ui.pause : ui.resume_short;
     }
     framebuffer_text(36, 251, confirm, MUTED);
-    framebuffer_text(107, 251, "Up", MUTED);
-    framebuffer_text(167, 251, status == PLAYBACK_PAUSED ? "Resume" : "Pause", MUTED);
-    framebuffer_text(248, 251, "Stop", MUTED);
-    framebuffer_text(341, 251, "Skip", MUTED);
-    framebuffer_text(442, 251, "Exit", MUTED);
+    framebuffer_text(107, 251, ui.up, MUTED);
+    framebuffer_text(square_x + 15, 251, status == PLAYBACK_PAUSED ? ui.resume_short : ui.pause, MUTED);
+    framebuffer_text(248, 251, ui.stop, MUTED);
+    framebuffer_text(341, 251, ui.folders, MUTED);
+    framebuffer_text(442, 251, ui.exit, MUTED);
 }
 ```
 
@@ -658,7 +809,7 @@ Suppose rows 0 and 1 are folders. Song 1 is row 2 and song 3 is row 4. We
 add the two folders and subtract one because the display counts songs from
 one. Now we can join that row's name to the saved directory.
 
-Try Right from song 2 to song 3. The queue number changes immediately.
+In Now Playing, try Right from song 2 to song 3. The queue number changes immediately.
 The title, artist, album, duration and picture stay together until
 [main](003-now-playing.md#main) accepts the new record. On a slow read
 the previous labels may briefly remain beside the new track number.

@@ -2,10 +2,10 @@
 
 [Function index](README.md)
 
-When PSPlayer starts, [main](../003-now-playing.md#main) tells the
+When YAPMP starts, [main](../003-now-playing.md#main) tells the
 PSP how to read its buttons. It also chooses which screen to show.
-Browse is the initial screen. Press a shoulder with a song selected and
-`app_state.active_screen` changes from `FILE_BROWSER` to `AUDIO_PLAYER`.
+Now Playing opens first. Press R and `app_state.active_screen` changes
+from `AUDIO_PLAYER` to `PLAYLIST`.
 The next draw and the next button press both use the new value.
 
 ## Button sampling
@@ -27,10 +27,14 @@ At a debugger breakpoint, `print app_state` shows the current selection,
 screen and labels together.
 
 ```c
-/** Main uses the same screen choice for both buttons and drawing. */
+/** The numbers also give the left-to-right order. Main moves by one
+ * on each shoulder press. The final count is a boundary, never a screen. */
 typedef enum active_screen {
-    FILE_BROWSER, /**< Browse opens first and keeps its own cursor. */
-    AUDIO_PLAYER  /**< Now Playing, including the silent Ready state. */
+    AUDIO_PLAYER, /**< First on every launch, including an empty queue. */
+    PLAYLIST,     /**< Reserved for the playlist. No list commands yet. */
+    FILE_BROWSER, /**< Browse keeps its own folder and cursor. */
+    SETTINGS,     /**< Global preferences and their categories. */
+    SCREEN_COUNT  /**< Four steps in either direction return to the start. */
 } ActiveScreen;
 
 /** Zero in both fields means empty. Otherwise 1 <= position <= count. */
@@ -42,13 +46,19 @@ typedef struct queue_selection {
 /** A struct groups related values. app_state.track.title means "look in
  * app_state, then in its track, then read that track's title". */
 typedef struct app_state {
+    unsigned int return_seconds; /**< Display setting in seconds. Zero keeps the tab open. */
+    unsigned int idle_since; /**< Low clock reading in microseconds at the last activity. */
+    unsigned int fade_alpha; /**< Black over the current screen, from clear (0) to solid (255). */
+    unsigned int art_phase; /**< Main owns the footer indicator. Zero hides it, 1 through 8 move its leading dot. */
     ActiveScreen active_screen; /**< Which screen should handle the next button and draw the next picture? */
+    HoldPhase hold;             /**< Live switch and display phase, never saved with the song. */
     QueueSelection queue;       /**< Preserved across Stop and browsing. */
     TrackInfo track;            /**< Title, artist and album text plus the address of the cover. */
     /* Keep the playback label and the number of seconds from the same
      * trip through main's loop. A change to either tells main to draw
      * again. */
     PlaybackState playback;     /**< Status used for the last screen update. */
+    unsigned int resume_seconds; /**< Saved clock until sound starts, Stop or a different song. */
     unsigned int elapsed;       /**< Displayed whole seconds, zero when hidden. */
 } AppState;
 
@@ -62,10 +72,13 @@ omitted fields before main runs. Before a selection, both queue numbers
 are zero and the borrowed cover pointer is null.
 
 ```c
-/* The .active_screen part chooses Browse at startup. C initializes the omitted
- * fields to zero, so the queue starts empty and the cover pointer is NULL.
- * The optional demo can replace this initial screen before the first draw. */
-AppState app_state = {.active_screen = FILE_BROWSER};
+/* Start on Now Playing with the default delay until settings load. C sets
+ * the omitted fields to zero, so an absent bookmark leaves the queue
+ * empty and the first picture says "No song selected". */
+AppState app_state = {
+    .active_screen = AUDIO_PLAYER,
+    .return_seconds = DEFAULT_RETURN_SECONDS
+};
 ```
 
 For example, opening Files while song two of five plays changes

@@ -1,11 +1,12 @@
 /**
  * @file volume_reader.c
- * @brief Ask the PSP for the real system volume during a hardware test.
+ * @brief Ask the PSP for the real system volume without changing it.
  *
  * The ordinary player can choose how strongly to send audio to the PSP. The
  * volume buttons control another setting in the system. This small module
- * runs with the access needed to read that setting. PSPLink loads it for the
- * test player, which calls psplayer_system_volume().
+ * runs with the access needed to read that setting. PSPLink loads it first for
+ * development. A card installation starts this same module and links
+ * the user call through volume.prx. Both call psplayer_system_volume().
  *
  * There is no second music player here and nothing to listen for in a loop.
  * Each call reads the settings, returns a number and finishes. No call
@@ -43,7 +44,7 @@ int module_start(SceSize args, void *argp) {
  *
  * Reading a value takes one direct call. No background thread or audio
  * channel is left running between calls, so there is nothing to close when
- * the test module goes away.
+ * the reader goes away.
  *
  * @param args Unused argument length in bytes supplied by the loader.
  * @param argp Unused loader argument buffer.

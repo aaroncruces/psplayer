@@ -1,6 +1,6 @@
 // Check native playback in PPSSPP using a piano recording, generated tones and a broken file.
 // Update the screen references when the browser layout changes.
-import {existsSync, readFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -173,17 +173,20 @@ async function capture(name, expected, dynamic = false) {
 
 /**
  * Release the simulated button even if the wait after pressing fails.
+ * The emulator can finish a three-minute tone during two ordinary taps.
+ * Split one tap's time across the two shoulders on the way to the player.
  * @param {string} button PPSSPP button name such as "cross".
+ * @param {boolean} quick Use half the normal hold and release times.
  * @returns {Promise<void>} Resolves after the gap before the next action.
  */
-async function press(button) {
+async function press(button, quick = false) {
     await request('input.buttons.send', { buttons: { [button]: true } });
     try {
-        await delay(130);
+        await delay(quick ? 65 : 130);
     } finally {
         await request('input.buttons.send', { buttons: { [button]: false } });
     }
-    await delay(150);
+    await delay(quick ? 75 : 150);
 }
 
 /** @returns {string} Current emulator log, including output since the last read. */
@@ -223,30 +226,253 @@ async function checkTone() {
 
 // The first frame must be Browse itself. Check the visible display
 // buffer so a startup menu or a stale row also fails the comparison.
-const albumView = '900752215784963a545cd1289a5449874d0ef6e58698de9ef1280c3e3b9973e2';
-const files = '3f571e347311be7f2cf30d286ad4b446f16989b5d803939476d4e9b820d34d3d';
-const browsing = 'e07c2dd1d8fa9aed2b7d904f1d8391a2f0f7e64a5fa9250ffcfc1dc90109cef3';
-const finished = '6d684ff678b9277c0181e8e968a70e44cae9e6d6fb9fd7d021d099ece79b5005';
-const replaced = '46964df4f06ecfdf276daeeb792cb71c38ffedbb808a91863e21e86691503830';
-const unsupported = '28c478f3a20f14658bbc87aecf47c2ac5ea1b1af307c2e0f4c34abe0b7522b56';
-const invalid = '38bce8f4cfc557eefc4d723c1bf6d4b9738be90b7b3bb8a2baabe989bf8ba873';
+const albumView = 'e8155bf782ef11a11f24ffc0c05cad4b2bf8befcf3a95b462036be13ced790de';
+const files = 'f43fcecaaf7df59f23fbf672f3ab39ec2933c939a7ae30ad702582452dfc342c';
+const browsing = 'c0e95cb11abf9792e16f2ed806f4bf52efa78e5f8744974df64f1b76266d634c';
+const finished = '0147a09a129828f390589214ed9ae7795477f0d3eef244fc87daf4abf3a15094';
+const replaced = '16918766a6ff293c1c576cba1759e399435eb881747bee25a85905cc2e6c2c0d';
+const unsupported = '036392f6b54e8656511f3bbfc7673b3629d6f62fd238d91af74b39c1e905169d';
+const invalid = '53a2a3d7c0d56ac5d97d3f29a21916f83bdeeae4b37944f292e295ece7bc50b0';
 
 /** @returns {number} Successful audio channel releases so far, or zero before the first. */
 const releases = () => log().match(/00000000=sceAudioSRCChRelease/g)?.length ?? 0;
 try {
     await request('cpu.resume');
     await delay(350);
+    // Turbo can advance five PSP seconds during a single debugger read.
+    // Keep an unassigned key down for manual navigation. The idle cases
+    // in checkTabs release it and let the real PSP clock drive the fade.
+    if (!['demo', 'exit'].includes(process.argv[3])) {
+        await request('input.buttons.send', {buttons: {start: true}});
+    }
+    // Only the navigation test needs the empty first screen. File tests
+    // use the same Circle shortcut a listener uses to jump to Browse.
+    const preferences = process.argv[3].startsWith('settings');
+    const resume = process.argv[3].startsWith('resume');
+    if (!preferences && !resume && !['tabs', 'demo', 'exit'].includes(process.argv[3])) await press('circle');
     if (process.argv[3] === 'demo') {
         await checkAlbum();
+    } else if (process.argv[3] === 'ffmpeg-file') {
+        await checkFallbackFile();
+    } else if (process.argv[3] === 'ffmpeg') {
+        // Check the selected white symbol before loading the module.
+        // The partial file stays blank and MP3 has no software badges.
+        await capture('fallbackRows', '84e4c032e22efaf56f4e8f29f4ee15237619924acb6efac22a26ce4b967abd05');
+        assert.doesNotMatch(log(), /codecs\/ffmpeg\.prx/);
+        await press('cross');
+        await openPlayerFromBrowse();
+        // Now Playing uses the green symbol. Only the clock and bar move.
+        await capture('fallbackPlaying', '374c0b78dc3a231d0f244460e0dd7d4230d86db5f28e2ee3e38af9f7a6bd3221', 'progress');
+        const before = log();
+        const module = before.match(/sceKernelStartModule\((\w+),.*YAPMPFFmpeg/);
+        assert.ok(module, 'Shared FFmpeg reader never started');
+        assert.match(before, /00000000=sceAudioSRCChReserve\(1024, 48000, 2\)/);
+        const calls = [...before.matchAll(/00000400=sceAudioSRCOutputBlocking\(00008000, (\w+)\)/g)];
+        assert.ok(calls.length > 10, 'No sustained AC-3 output');
+        const banks = new Set(calls.map(call => call[1]));
+        assert.equal(banks.size, 2);
+        for (const bank of banks) {
+            const data = await request('memory.read', {address: parseInt(bank, 16), size: 4096});
+            const pcm = Buffer.from(data.base64, 'base64');
+            for (const [channel, hz] of [440, 880].entries()) {
+                const samples = Array.from({length: 1024}, (_, i) => pcm.readInt16LE(4 * i + 2 * channel));
+                const cycles = samples.filter((v, i) => v > 0 && samples[i - 1] <= 0).length;
+                const peak = Math.max(...samples.map(Math.abs));
+                console.log('AC-3', bank, hz, 'Hz', cycles, 'cycles, peak', peak);
+                assert.ok(Math.abs(cycles - hz * 1024 / 48000) < 1.2 && peak > 1000 && peak < 5000);
+            }
+        }
+        await press('cross');
+        const paused = log().length;
+        await delay(150);
+        assert.doesNotMatch(log().slice(paused), /sceAudioSRCOutputBlocking/);
+        await press('cross');
+        assert.match(log().slice(paused), /00000400=sceAudioSRCOutputBlocking/);
+        // Two new formats should reuse the loaded library, even though
+        // each song needs its own stream and output sample clock.
+        for (const [name, rate, pitch] of [['alac', 44100, 660], ['mp2', 48000, 220]]) {
+            const start = log().length;
+            await press('right');
+            await delay(220);
+            await capture(name, null, 'progress');
+            const next = log().slice(start);
+            assert.ok(next.includes('00000000=sceAudioSRCChReserve(1024, ' + rate + ', 2)'), name);
+            const calls = [...next.matchAll(/00000400=sceAudioSRCOutputBlocking\(00008000, (\w+)\)/g)];
+            assert.ok(calls.length > 10, name + ' needs sustained output');
+            const address = parseInt(calls.at(-1)[1], 16);
+            const block = await request('memory.read', {address, size: 4096});
+            const pcm = Buffer.from(block.base64, 'base64');
+            const samples = Array.from({length: 1024}, (_, i) => pcm.readInt16LE(4 * i));
+            const cycles = samples.filter((v, i) => v > 0 && samples[i - 1] <= 0).length;
+            assert.ok(Math.abs(cycles - pitch * 1024 / rate) < 1.2, name + ' cycles ' + cycles);
+            assert.doesNotMatch(next, /sceKernelUnloadModule|YAPMPFFmpeg/);
+            console.log(name, rate, cycles, 'cycles, same module');
+        }
+        // A truncated frame must stop before the short MP2.
+        await press('right');
+        const failed = log().length;
+        await delay(180);
+        assert.doesNotMatch(log().slice(failed), /sceAudioSRCOutputBlocking/);
+        assert.equal(releases(), 3);
+        const short = log().length;
+        await press('right');
+        // No more button presses. The final MPEG packet must end normally
+        // even though the historical reader reports EIO at the file end.
+        for (let wait = 0; wait < 55 && !log().includes('=sceMp3InitResource('); ++wait) await delay(100);
+        const tail = log().slice(short);
+        assert.match(tail, /sceAudioSRCChReserve\(1024, 48000, 2\)/);
+        assert.ok((tail.match(/00000400=sceAudioSRCOutputBlocking/g) ?? []).length >= 140);
+        assert.match(tail, /=sceMp3InitResource\(/);
+        const unload = log().indexOf('sceKernelUnloadModule(' + module[1] + ')');
+        assert.ok(unload >= 0 && unload < log().indexOf('=sceMp3InitResource('));
+        console.log('PASS shared AC-3, ALAC, MP2, two pitches, pause, rejected partial frame, unload and MP3');
+    } else if (process.argv[3] === 'artwork') {
+        // Navigate while the startup walk is busy. These are real
+        // Browse requests, each allowed to interrupt a conversion.
+        const cache = process.argv[2] + '/cache/artwork/';
+        await press('right');
+        await press('right');
+        await press('cross');
+        await openPlayerFromBrowse();
+        assert.ok(outputs().length > 10, 'Music should start without waiting for artwork');
+        if (process.env.YAPMP_TEST_LOW_MEMORY) {
+            // Use a disposable build with an enlarged player heap.
+            await delay(750);
+            assert.doesNotMatch(log(), /codecs\/artwork\.prx/);
+            assert.ok(!existsSync(cache));
+            await capture('lowMemory', null, 'progress');
+            console.log('PASS playback with conversion deferred');
+        } else {
+            // Wait for 24 distinct albums. Photos must never produce
+            // an entry and most of the albums have never been selected.
+            for (let i = 0; i < 150; ++i) {
+                if (existsSync(cache) && readdirSync(cache).length >= 24 &&
+                    !existsSync(cache + 'pending.tmp')) break;
+                await delay(100);
+            }
+            await delay(300);
+            const names = readdirSync(cache);
+            assert.equal(names.length, 24);
+            const albums = new Map();
+            for (const name of names) {
+                const saved = readFileSync(cache + name);
+                assert.equal(saved.length, 87136);
+                albums.set(saved.toString('utf8', 0, saved.indexOf(0)), name);
+            }
+            for (let i = 1; i <= 24; ++i)
+                assert.ok(albums.has('ms0:/MUSIC/Artist/' + String(i).padStart(2, '0')));
+            const during = log().slice(log().indexOf('=sceAudioSRCOutputBlocking('));
+            assert.match(during, /sceKernelStartModule\(.*PSPlayerArt/);
+            assert.equal(releases(), 0);
+            await capture('prepared', null, 'progress');
+            assert.equal(execFileSync('magick', [process.argv[2] + '/prepared.png',
+                '-format', '%[hex:p{45,75}]', 'info:']).toString().slice(0, 6), 'FF0000');
+            // Remove only our private second album's cache entry. Playing
+            // that album must leave the slot empty until the next launch.
+            unlinkSync(cache + albums.get('ms0:/MUSIC/Artist/02'));
+            const before = log().length;
+            await press('circle');
+            await press('left');
+            await press('down');
+            await press('right');
+            await press('cross');
+            await openPlayerFromBrowse();
+            assert.equal(releases(), 1);
+            assert.match(log().slice(before), /=sceAudioSRCOutputBlocking/);
+            assert.doesNotMatch(log().slice(before), /artwork\.prx/);
+            assert.equal(readdirSync(cache).length, 23);
+            await capture('cacheMiss', null, 'progress');
+            console.log('PASS startup walk, audio during conversion and playback-only miss');
+        }
+    } else if (process.argv[3] === 'mono') {
+        // The MP3 recordings have the same tone. Only the first has
+        // one channel. The Opus rows must keep both MONO and the chip.
+        await capture('monoRows', '559fe2dc9864de4dbc89ca4510f63662ec06a1f872bdf67e92901306e4f51e14');
+        const expected = [
+            '7bdfc431cb7998a89adb2980720234859cde5ae2ff53f7140657da888f608247',
+            '709885088e1497057cb374a891cc5610b48e091b5e3ee8139358715e52e93f20',
+            'e1da4ccc77f906e00ef0374fb15d7cd5bf37ee69605ba194ef6d7643cd84a053',
+            '6248b85b66662ce5a763b55626abc245fe2fdba73febb0a6c0fd43369ecfbc4c',
+        ];
+        for (const row of [1, 2, 3, 4]) {
+            if (row > 1) await press('down');
+            const start = log().length;
+            await press('cross');
+            await press('cross');
+            await openPlayerFromBrowse();
+            await capture('monoTrack' + row, expected[row - 1], 'progress');
+            assert.match(log().slice(start), /sceAudioSRCOutputBlocking/);
+            await press('square');
+            await press('circle');
+        }
+        console.log('PASS mono and stereo MP3, mono Opus in Ogg and Matroska');
+    } else if (process.argv[3] === 'opus') {
+        // Rows 2 and 4 carry a 44.1 kHz Opus source. Check that label
+        // on both screens while still requiring a 48 kHz audio channel.
+        await capture('opusRows', '99c021cc17d1c970d63cfb47f3f44bf751cc0f67371823d5ebf0333b31efdcd1');
+        const expected = [
+            '13b188e36c4efc12da91c3441b67cebc5514b5c2a291842a18d3c36e77704861',
+            'f309b2b174ad60991e89ee1966ec3a847fcd59e77c937e099fcc6c0dff850557',
+            'ec743b294760b0aa378e6898693c9db4c25d718622566b11ff49d856ff978fac',
+            'fde8b8d2ecbc3ff28eaa81eaed5c49d4b945f1f89d886b54d51489c896640edf',
+            '6558746a8628a8e3eb681eb75feca2cbd13286ee4c97f3bec414b17b57628f5c',
+            'e944d6b3eea96702bd2a822c3eebcfddc5982f1ef984dfcebd4c1b22901f0842',
+        ];
+        assert.doesNotMatch(log(), /sceKernelLoadModule\(.*codecs\/(?:opus|ogg)\.prx/);
+        // Switch directly so the old reader must relinquish the channel.
+        for (const [i, type] of ['opus', 'ogg', 'vorbis', 'mka', 'mkv', 'webm'].entries()) {
+            const start = log().length;
+            await press('cross');
+            await openPlayerFromBrowse();
+            await capture('opus_' + type, expected[i], 'progress');
+            const part = log().slice(start);
+            const hz = i === 2 ? 44100 : 48000;
+            assert.ok(part.includes('00000000=sceAudioSRCChReserve(1024, ' + hz + ', 2)'), type);
+            if (i === 0) assert.match(part, /YAPMPOpus/);
+            if (i === 2) assert.match(part, /sceKernelUnloadModule[\s\S]*YAPMPVorbis/);
+            if (i === 3) assert.match(part, /sceKernelUnloadModule[\s\S]*YAPMPOpus/);
+            const calls = [...part.matchAll(/00000400=sceAudioSRCOutputBlocking\(00008000, ([0-9a-f]+)\)/gi)];
+            assert.ok(calls.length > 10, type);
+            assert.equal(new Set(calls.map(call => call[1])).size, 2);
+            // Hold the last complete bank still. In fast-forward a debugger
+            // read can otherwise straddle two writes to the same address.
+            await press('cross');
+            const pause = log().length;
+            await delay(100);
+            assert.doesNotMatch(log().slice(pause), /sceAudioSRCOutputBlocking/);
+            const address = parseInt(calls.at(-1)[1], 16);
+            const bytes = await request('memory.read', {address, size: 4096});
+            const pcm = Buffer.from(bytes.base64, 'base64');
+            const left = Array.from({length: 1024}, (_, j) => pcm.readInt16LE(j * 4));
+            const cycles = left.filter((v, j) => v > 0 && left[j - 1] <= 0).length;
+            const peak = Math.max(...left.map(Math.abs));
+            console.log(type, calls.length, 'blocks, peak', peak, 'cycles', cycles);
+            assert.ok(Math.abs(cycles - 440 * 1024 / hz) < 1.2 && peak > 1000 && peak < 3600);
+            await press('cross');
+            assert.match(log().slice(pause), /00000400=sceAudioSRCOutputBlocking/);
+            if (i === 5) await press('square');
+            await press('circle');
+            await press('down');
+        }
+        const broken = log().length;
+        await press('cross');
+        assert.doesNotMatch(log().slice(broken), /sceAudioSRCOutputBlocking/);
+        await press('down');
+        await press('cross');
+        assert.match(log().slice(broken), /sceAudioSRCChReserve\(1152, 44100, 2\)/);
+        await press('square');
+        assert.doesNotMatch(log(), /Bad memory access/);
+        console.log('PASS Opus containers, Vorbis switch, pause, damage and MP3 recovery');
     } else if (process.argv[3] === 'atrac') {
-        await capture('atracRows', null);
+        await capture('atracRows', 'd2ebc77de6c57d482edae1967362bdadd7d4d9b5a911f472a852abad5a0b2688');
         assert.doesNotMatch(log(), /sceKernelLoadModule\(.*codecs\/at[13]\.prx/);
         // Each container has one of each generation, with identical packets.
         for (const [index, pairs] of [1024, 2048, 1024, 2048, 512, 512].entries()) {
             const start = log().length;
             await press('cross');
-            await press('rtrigger');
-            await capture('atrac' + index, null, 'progress');
+            await openPlayerFromBrowse();
+            await capture('atrac' + index, index === 5
+                ? 'bed032bd8596729bb4d90f2ca29acde17eb6d718d6964f0c877749f4550d8323' : null, 'progress');
             const part = log().slice(start);
             const calls = [...part.matchAll(/([0-9a-f]+)=sceAudioSRCOutputBlocking\(00008000, ([0-9a-f]+)\)/gi)];
             assert.ok(calls.length > 10, 'Expected speaker blocks on row ' + (index + 1));
@@ -262,7 +488,7 @@ try {
             console.log('ATRAC row', index + 1, 'blocks', calls.length, 'peak', Math.max(...left), 'cycles', cycles);
             assert.ok(Math.abs(cycles - 440 * pairs / 44100) < 1.3 && Math.max(...left) > 1000);
             await press('square');
-            await press('ltrigger');
+            await press('circle');
             await press('down');
         }
         // A partial final packet is an error. Only a new press starts MP3.
@@ -274,21 +500,78 @@ try {
         assert.match(log().slice(before), /sceAudioSRCChReserve\(1152, 44100, 2\)/);
         await press('square');
         console.log('PASS MiniDisc mono and stereo, ATRAC3 and ATRAC3plus in OMA and RIFF, bad tail and MP3 recovery');
-    } else if (['aac', 'adts'].includes(process.argv[3])) {
-        const standalone = process.argv[3] === 'adts';
-        await capture('aacRows', 'cb018f0e3cbe9f362a90339d4c4d68b5b263f1fdfacc5552138f9e1d0566377b');
-        assert.doesNotMatch(log(), /sceKernelLoadModule\(.*codecs\/aac\.prx/);
+    } else if (process.argv[3] === 'he-aac') {
+        await capture('heRows', '5857bce387a625b142f90ec613ac5809b0a14d1e621f48e7c15ca404119589b0');
+        // Every HE packet gives two ordinary AAC blocks. Counting the
+        // crossings of a known tone checks the clock independently of the UI.
+        for (const [i, hz] of [44100, 44100, 48000, 48000].entries()) {
+            const start = log().length;
+            await press('cross');
+            // Pause before changing tabs. At emulator speed the music
+            // could otherwise advance to the next row during capture.
+            await press('cross');
+            await openPlayerFromBrowse();
+            if (i === 1) await capture('heMono', '4556df6a7a1a41680a4be9addfe652d8e6d8e5c73a6ff55bd198f8056e60cffa', 'progress');
+            const part = log().slice(start);
+            assert.equal((part.match(/00000000=sceAudioSRCChReserve/g) || []).length, 1);
+            assert.ok(part.includes('00000000=sceAudioSRCChReserve(2048, ' + hz + ', 2)'));
+            const blocks = [...part.matchAll(/00000800=sceAudioSRCOutputBlocking\(00008000, ([0-9a-f]+)\)/gi)];
+            assert.ok(blocks.length > 10);
+            assert.equal(new Set(blocks.map(block => block[1])).size, 2);
+            const address = parseInt(blocks.at(-1)[1], 16);
+            const data = await request('memory.read', {address, size: 8192});
+            const pcm = Buffer.from(data.base64, 'base64');
+            const left = Array.from({length: 2048}, (_, j) => pcm.readInt16LE(j * 4));
+            const cycles = left.filter((v, j) => v > 0 && left[j - 1] <= 0).length;
+            console.log('HE row', i + 1, hz, 'cycles', cycles, 'peak', Math.max(...left));
+            assert.ok(Math.abs(cycles - 440 * 2048 / hz) < 2 && Math.max(...left) > 1000);
+            await press('square');
+            await press('circle');
+            await press('down');
+        }
+        // No guessed decoding on the ambiguous file. Recovery still needs
+        // to acquire the speaker and start the MP3 in the following row.
+        const before = log().length;
+        await press('cross');
+        assert.doesNotMatch(log().slice(before), /sceAudioSRCOutputBlocking|PSPlayerAAC/);
+        await press('down');
+        await press('cross');
+        assert.match(log().slice(before), /sceAudioSRCChReserve\(1152, 44100, 2\)/);
+        await press('square');
+    } else if (['aac', 'adts', 'mp4', 'aac-mono', 'adts-mono', 'mp4-mono', 'vorbis'].includes(process.argv[3])) {
+        const standalone = process.argv[3].startsWith('adts');
+        const mono = process.argv[3].endsWith('-mono');
+        const vorbis = process.argv[3] === 'vorbis';
+        const codec = vorbis ? 'Vorbis' : 'AAC';
+        if (vorbis) await capture('oggRows', '2dad8638846fecdbef60c58d5345d9abed6aef44843b3250464a6eb03346c988');
+        else await capture('aacRows', mono
+            ? 'e9fefe3a4207038f7437fc63e4c15ee3a241fd6060c7a5b29c14d581d9a4b489'
+            : 'c05868df6de60caf55eeb32b8bb113a99f9878d983eadd192d752587fe9bbc88');
+        assert.doesNotMatch(log(), /sceKernelLoadModule\(.*codecs\/(?:aac|ogg)\.prx/);
         for (const hz of [44100, 48000]) {
             const start = log().length;
             await press('cross');
-            await press('rtrigger');
-            await capture('aac' + hz, hz === 44100
-                ? 'd97e707b630f899f75239c2bcca30bde76c34ccbd7cd8f5a600f14a97c21d049'
-                : standalone ? '4477f22efe68a832d2de377fea5e137a933f833dd900c095ba6156a222a3884c'
-                    : '88d8a69a3e082c483878b44d2a9821dd12fd04c7b22ce267c28b703a2313414b', 'progress');
+            await openPlayerFromBrowse();
+            if (vorbis) await capture('ogg' + hz, hz === 44100
+                ? 'df37f2f5206de588344bfad47998be52634fc831676f5f961e00ddefde3e8708'
+                : '05577c4e23c50ceca99506089b478cbb050eae100906c34bc78259933d16c8a1', 'progress');
+            else {
+                // Both rates show AAC-LC. The mono references also
+                // contain MONO. The untagged ADTS row uses its filename.
+                const pictures = mono ? [
+                    '80212f9d7eafc7c87aa34f5d11a44839d945f6eeb430548ecee013e51d02569c',
+                    'a61e175f3d7b54ff9357a7bbcd79d670165ccadde398c07345354b6a8ca189e2',
+                    '451fd6158d35c50cfd13fe64cc18898a0860d3553a679256a9327b818c8132e9',
+                ] : [
+                    'f9121b012c0307faeaa44bddf0d2fa6b1bc9218a2a2523cac0fd9589be09e937',
+                    '8f7e56ad4059d17e7e62b8492759192a14f7a8cfb9ac25c2c410643b5cdeaacf',
+                    '3824369a021fec5fe04455b3a5d564ce4bd46ddc3b8519ef783e88fe70c196f3',
+                ];
+                await capture('aac' + hz, pictures[hz === 44100 ? 0 : standalone ? 2 : 1], 'progress');
+            }
             const part = log().slice(start);
             const calls = [...part.matchAll(/([0-9a-f]+)=sceAudioSRCOutputBlocking\(00008000, ([0-9a-f]+)\)/gi)];
-            assert.ok(calls.length > 10, 'Expected AAC output at ' + hz);
+            assert.ok(calls.length > 10, 'Expected ' + codec + ' output at ' + hz);
             assert.ok(part.includes('00000000=sceAudioSRCChReserve(1024, ' + hz + ', 2)'));
             const banks = new Set(calls.map(call => call[2]));
             assert.equal(banks.size, 2, 'Both speaker banks must be used');
@@ -297,13 +580,32 @@ try {
             const pcm = Buffer.from(data.base64, 'base64');
             const left = Array.from({length: 1024}, (_, i) => pcm.readInt16LE(i * 4));
             const cycles = left.filter((v, i) => v > 0 && left[i - 1] <= 0).length;
-            console.log('AAC', hz, 'blocks', calls.length, 'peak', Math.max(...left), 'cycles', cycles);
+            console.log(codec, hz, 'blocks', calls.length, 'peak', Math.max(...left), 'cycles', cycles);
             assert.ok(Math.abs(cycles - 440 * 1024 / hz) < 1.2 && Math.max(...left) > 1000);
+            // Each mono sample should reach both ears at the same instant.
+            // Check all pairs so an empty or stale second channel fails.
+            if (mono) {
+                for (let i = 0; i < left.length; i++) {
+                    assert.equal(pcm.readInt16LE(i * 4 + 2), left[i], 'Mono pair ' + i);
+                }
+            }
+            if (vorbis || mono || process.argv[3] === 'mp4') {
+                // A 440 Hz tone at this gain peaks near 2,900. Reject
+                // saturation and check that pause leaves both banks idle.
+                assert.ok(Math.max(...left.map(Math.abs)) < 3500);
+                await press('cross');
+                const paused = log().length;
+                await delay(100);
+                assert.doesNotMatch(log().slice(paused), /sceAudioSRCOutputBlocking/);
+                await press('cross');
+                assert.match(log().slice(paused), /00000400=sceAudioSRCOutputBlocking/);
+            }
             await press('square');
-            await press('ltrigger');
+            await press('circle');
             await press('down');
         }
-        // Unsupported M4A must never skip to the recovery MP3 by itself.
+        // This installation deliberately omits the other decoder. The ALAC
+        // badge still appears but AAC must never receive the lossless packets.
         const before = log().length;
         await press('cross');
         assert.doesNotMatch(log().slice(before), /sceAudioSRCOutputBlocking|PSPlayerAAC/);
@@ -311,20 +613,37 @@ try {
         await press('cross');
         assert.match(log().slice(before), /sceAudioSRCChReserve\(1152, 44100, 2\)/);
         await press('square');
-        console.log('PASS stereo AAC, lossless rejection and recovery to MP3');
+        if (vorbis) {
+            // Replacing FLAC with Vorbis must never call the previous reader.
+            const flacAt = log().length;
+            await press('down');
+            await press('cross');
+            assert.match(log().slice(flacAt), /PSPlayerFLAC[\s\S]*sceAudioSRCChReserve\(1024, 44100, 2\)/);
+            await press('up');
+            await press('up');
+            await press('up');
+            const switchAt = log().length;
+            await press('cross');
+            assert.match(log().slice(switchAt), /sceKernelUnloadModule[\s\S]*YAPMPVorbis[\s\S]*sceAudioSRCChReserve\(1024, 48000, 2\)/);
+            await press('square');
+            // PPSSPP can ignore a bad read and still produce correct sound
+            // and pictures. Check the whole run, including the rate change.
+            assert.doesNotMatch(log(), /Bad memory access/);
+        }
+        console.log(mono ? 'PASS mono' : 'PASS stereo', codec, 'unsupported stream rejection and recovery to MP3');
     } else if (process.argv[3] === 'wma') {
         // Browsing reads the two real headers without starting the decoder.
-        await capture('wmaRows', 'f9370a8b57a6ba21f75955dcafd8d0eaa164791832f48d25753d27cbed42e918');
+        await capture('wmaRows', '82c6bddef69594c7bf713eca6df409ea30e7720f48b1bf909834900b42e46f37');
         assert.doesNotMatch(log(), /sceKernelLoadModule\(.*codecs\/wma\.prx/);
         // A missing native service must leave each selected song in place.
         for (const rate of [44100, 48000]) {
             await press('cross');
-            await press('rtrigger');
+            await openPlayerFromBrowse();
             await capture('wma' + rate, rate === 44100
-                ? 'f17ea95246f74b1aed8652134545d0978d20dcec9d1ecc543f2c5faeaf3856d8'
-                : 'd630590a89cd319739d84f504bdf34c016352b386173218b670db8dc2b8a429c');
+                ? '3b35f67f56b373f4ba25e433004438064638c581ddd532552a1cbd6fc872878b'
+                : '372f28fb23e126c5be9b6aabb0e423b911ad8d42389c8a9de47323c58174beea');
             assert.doesNotMatch(log(), /=sceAudioSRCOutputBlocking/);
-            await press('ltrigger');
+            await press('circle');
             await press('down');
         }
         // Only the explicit third selection can start the recovery MP3.
@@ -332,12 +651,55 @@ try {
         assert.match(log(), /=sceAudioSRCOutputBlocking/);
         await press('square');
         console.log('PASS WMA rows, missing decoder, MP3 recovery');
+    } else if (['flac', 'wav'].includes(process.argv[3])) {
+        // The first three and last rows have badges. The others are
+        // visible filenames, but their layouts cannot reach the speaker.
+        const wav = process.argv[3] === 'wav';
+        if (wav) await capture('wavLayouts', 'd9e5daf6802a073e813fa6428e845d29f42457ae74e554d9d9eed694ecdabd82');
+        else await capture('flacLayouts', 'eaeb730514117c1cbd575f7a0d2f8796d0e06d404e13335cdf4e50d00f17950a');
+        assert.doesNotMatch(log(), /sceKernelLoadModule\(.*codecs\/flac\.prx/);
+        const layouts = [
+            [44100, 8192, -16384], [48000, -16384, -16384], [44100, 8192, 8192],
+            null, null, null, [48000, 8192, -16384],
+        ];
+        // The last song also proves that rejecting a file releases its decoder.
+        for (const [i, layout] of layouts.entries()) {
+            if (i) await press('down');
+            const start = log().length;
+            await press('cross');
+            const part = log().slice(start);
+            if (!layout) {
+                assert.doesNotMatch(part, /sceAudioSRC(?:ChReserve|OutputBlocking)/);
+                continue;
+            }
+            const [hz, left, right] = layout;
+            assert.ok(part.includes('00000000=sceAudioSRCChReserve(1024, ' + hz + ', 2)'));
+            const calls = [...part.matchAll(/00000400=sceAudioSRCOutputBlocking\(00008000, ([0-9a-f]+)\)/gi)];
+            assert.ok(calls.length > 10, 'Missing audio on row ' + (i + 1));
+            // Pause while the last bank still belongs to this song. Each
+            // pair contains a signed left word followed by the right word.
+            await press('cross');
+            const address = parseInt(calls.at(-1)[1], 16);
+            const bytes = await request('memory.read', {address, size: 4096});
+            const pcm = Buffer.from(bytes.base64, 'base64');
+            for (let pos = 0; pos < 4096; pos += 4) {
+                assert.equal(pcm.readInt16LE(pos), left);
+                assert.equal(pcm.readInt16LE(pos + 2), right);
+            }
+            await press('triangle'); // Browse uses Triangle for Stop.
+        }
+        assert.doesNotMatch(log(), /Bad memory access/);
+        console.log('PASS', process.argv[3], 'stereo and mono, 16 and 24 bits, rejected layouts and recovery');
     } else if (['formats', 'missing-flac'].includes(process.argv[3])) {
         await checkFormats();
     } else if (process.argv[3] === 'exit') {
         await checkExit();
-    } else if (process.argv[3] === 'resume') {
+    } else if (resume) {
         await checkResume();
+    } else if (['settings-language', 'settings-spanish'].includes(process.argv[3])) {
+        await checkLanguage();
+    } else if (preferences) {
+        await checkSettings();
     } else if (process.argv[3] === 'tabs') {
         await checkTabs();
     } else {
@@ -401,7 +763,11 @@ function checkFileWorker(text) {
         const freed = text.indexOf('00000000=sceKernelDeleteEventFlag(' + flag + ')');
         assert.ok(deleted >= 0 && freed > deleted && freed < text.indexOf('sceKernelExitGame('));
     }
-    const jobs = process.argv[3] === 'folders' ? 15 : 1;
+    // Five original listings each add one badge job. The reorder test
+    // adds three more listings and the three matching badge jobs.
+    // The startup walk finds two music folders (discovery and check
+    // for each, then the final close) or checks the demo and empty root.
+    const jobs = process.argv[3] === 'folders' ? 15 + 5 + 6 + 5 : 1 + 2;
     assert.deepEqual(signals, Array(jobs).fill([1, 2]).flat(), 'File handoff out of order');
 }
 
@@ -473,10 +839,18 @@ async function checkExit() {
  * @returns {Promise<void>} Resolves after the final capture and release check.
  */
 async function checkAlbum() {
+    // Ready can draw before the cover. Wait for any reader to unload
+    // and for main to present its answer, then require a quiet screen.
+    for (let i = 0; i < 100; ++i) {
+        const start = log().match(/sceKernelStartModule\((\w+),.*PSPlayerArt/);
+        if (!start || log().includes('sceKernelUnloadModule(' + start[1] + ')')) break;
+        await delay(50);
+    }
+    await delay(100);
     await capture('ready');
-    // The first device sample and initial screen share one presentation.
     const ready = displayStats();
-    assert.equal(ready.frames, 1, 'Ready should draw exactly once');
+    await delay(100);
+    assert.equal(displayStats().frames, ready.frames, 'Ready should settle after startup');
     assert.equal(outputs().length, 0, 'Demo should wait for Cross');
     await press('cross');
     await capture('playing', null, 'progress');
@@ -502,7 +876,7 @@ async function checkAlbum() {
     const end = displayStats();
     // A frozen timer would pass an upper bound alone. Require the clock
     // updates plus at least the initial and final screens.
-    assert.ok(end.frames >= seconds + 2 && end.frames <= seconds + 6,
+    assert.ok(end.frames - ready.frames >= seconds + 1 && end.frames - ready.frames <= seconds + 5,
               'Expected one presentation per visible playback update');
     assert.equal(end.lists - ready.lists, end.frames - ready.frames,
                  'Expected one GE list per playback presentation');
@@ -520,18 +894,36 @@ async function checkAlbum() {
  * @returns {Promise<void>} Rejects on stale artwork or a repeated upload.
  */
 async function checkTabs() {
-    const playerView = '83c45a0bf317a22049f7ebce06f53701c1ba8ce3924d45348526cd30d1a5fe7d';
-    const playingList = 'e20dc4cd64b462bb6c6b10db40a39a30e1efd918fef0ba9ec9baf2ee87e011e7';
-    await capture('files', files);
-    // L/R must work before a selection. No playback action can invent
-    // a song, change the empty screen or start an audio worker.
-    await press('rtrigger');
-    await capture('empty', '79d26d4269ceae63dc01488ec801d0db3f0d189f215771faace1f0e26b40c677');
+    const playerView = '4c6c55269ca03cc6d444f4bf7a7c1924f8718a2195b0321de49ede43dd533b9d';
+    const playingList = 'aefe49be9800927434b997a2472a7c85f73af901c1a5c96eb6a79c5f43da5b01';
+    // Before any input the first screen must be the empty player.
+    // No playback action can invent a song or start an audio worker.
+    const emptyScreen = await capture('empty', 'b8625a5bbd6441c9d6036ba4d78c1be8afdf1e8a08a7e109fe13496de6499353');
     const empty = displayStats();
     for (const button of ['cross', 'right', 'left', 'square']) await press(button);
     assert.deepEqual(displayStats(), empty);
     assert.equal(outputs().length, 0);
+    // Both directions wrap. Face buttons and arrows on Playlist
+    // must leave the hidden Browse cursor and playback alone.
     await press('ltrigger');
+    const settings = await capture('settings', 'ec2200baf6b7efe6c00f23d6b41d50abf33ffd49bd1513096bb798fa273c23dc');
+    await press('rtrigger');
+    await capture('wrapToPlayer', emptyScreen);
+    await press('rtrigger');
+    const playlist = await capture('playlist', 'b9ac50e1bbf1d2c2ea0d9af67473682b558073b1835d9fd70fa229235bdbf02b');
+    await press('cross');
+    await press('right');
+    await press('rtrigger');
+    await capture('files', files);
+    await press('rtrigger');
+    await capture('settingsAgain', settings);
+    await press('ltrigger');
+    await press('ltrigger');
+    await capture('playlistAgain', playlist);
+    await press('ltrigger');
+    await capture('playerAgain', emptyScreen);
+    assert.equal(outputs().length, 0);
+    await press('circle');
     await capture('listAgain', files);
     // The first row has 480 visible pixels. The next four bytes are
     // padding inside the emulator's texture, clear in every packed file.
@@ -548,7 +940,7 @@ async function checkTabs() {
     await press('cross');
     await checkTone();
     // The new A file must replace the marker. B holds the header.
-    await press('rtrigger');
+    await openPlayerFromBrowse();
     await capture('playerTab', playerView, 'progress');
     for (const address of [padding, pageB + 960]) {
         await request('memory.write_u32', {address, value: marker});
@@ -562,7 +954,7 @@ async function checkTabs() {
                      'Pausing uploaded the same player backgrounds again');
     }
     await press('cross');
-    await press('ltrigger');
+    await press('circle');
     await capture('browseTab', playingList, true);
     assert.equal((await request('memory.read_u32', {address: pageB + 960})).value, marker,
                  'Browse modified unused page B');
@@ -570,10 +962,21 @@ async function checkTabs() {
     // Count output calls across a pause and check they resume in place.
     await press('cross');
     const browsePaused = outputs().length;
-    await capture('browsePaused', '63171ebb09bdeca1526825e2f927a530c207aa0875e944179dc6d02d17c65860', true);
+    await capture('browsePaused', '275b5ac7b35503b7bea45caf8dcd58a6b6dbd353112a9bc9f2cb7b2c4c979d34', true);
     assert.equal(outputs().length, browsePaused);
     await press('cross');
     assert.ok(outputs().length > browsePaused && !releases(), 'Browse restarted the song');
+    // Playlist and Settings navigation must leave the current song alone.
+    await press('ltrigger');
+    await press('triangle');
+    await capture('playlistDuringPlayback', playlist);
+    // Release the last key while the song is still playing. A second
+    // of music, a new badge or a spinner update must not reset idle.
+    await waitForIdleReturn();
+    await capture('playlistReturn', playerView, 'progress');
+    await press('ltrigger');
+    await press('square');
+    await capture('settingsDuringPlayback', settings);
     await press('rtrigger');
     await capture('playerTab', playerView, 'progress');
     await checkTone();
@@ -581,51 +984,79 @@ async function checkTabs() {
     // Stop keeps the last song. Move the Browse cursor to another
     // song without playing it and check that the player stays identical.
     await press('square');
-    const stopped = await capture('stoppedTab', 'ba141663dbec2f5ce069cc0d7753279ab1d23ce74d8250232374332e6983172f');
+    const stopped = await capture('stoppedTab', 'b291febb485b2566d6795b9936e8d5e0898cd7ec65cdcae55dd27c58ae6516a2');
     await press('circle');
     await press('down');
-    await press('rtrigger');
+    const cursor = await capture('beforeIdle');
+    await waitForIdleReturn();
     await capture('lastSong', stopped);
+    // Circle must reveal the very same highlighted row after the fade.
+    await press('circle');
+    await capture('afterIdle', cursor);
     // No first-run bookmark exists during playback, navigation or Stop.
-    const save = process.argv[2] + '/store/session.bin';
+    const save = process.argv[2] + '/store/session.ini';
     assert.ok(!existsSync(save));
     await request('input.buttons.send', {buttons: {select: true}});
     for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
     assert.match(log(), /sceKernelExitGame\(/);
     assert.equal(releases(), 1);
-    assert.equal(readFileSync(save, 'utf8'), 'PS1P\0\0\0\0ms0:/MUSIC/Album/Test tone.mp3\0');
+    assert.equal(readFileSync(save, 'utf8'), '[session]\npath=ms0:/MUSIC/Album/Test tone.mp3\nseconds=0\n');
     console.log('PASS: Both VRAM pages replaced on demand, no copies on folder open or pause');
 }
 
 /**
- * Start with a five-minute bookmark. Compare the silent tab and the new
- * Browse row, then verify the actual sound after Cross and save on exit.
- * @returns {Promise<void>} Resolves after verifying the updated bookmark.
+ * Import an old five-minute bookmark, reopen it silently, then resume.
+ * Each launch sees the previous exit's real files. The silent visit
+ * must preserve even the modification time of the INI on disk.
+ * @returns {Promise<void>} Rejects on lost selection, sound or position.
  */
 async function checkResume() {
-    const save = process.argv[2] + '/store/session.bin';
-    const before = readFileSync(save);
-    await capture('restored', 'ed90c3528060218256133286f39ccb45e52a2e8fa0bebe210833bb9b4080cc47');
-    await press('ltrigger');
-    await capture('restoredRows', 'c9958499adea1ba6d7001e96aad566c1f2d41849c9d0675070a8f772783ac2e3');
+    const save = process.argv[2] + '/store/session.ini';
+    const old = process.argv[2] + '/store/session.bin';
+    const importing = process.argv[3] === 'resume-import';
+    const play = process.argv[3] === 'resume';
+    const before = readFileSync(importing ? old : save);
+    const prefix = '[session]\npath=ms0:/MUSIC/Album/Test tone.mp3\nseconds=';
+    const stamp = importing ? null : statSync(save, {bigint: true}).mtimeNs;
+    if (importing) {
+        assert.equal(before.toString('ascii', 0, 4), 'PS1B');
+        assert.ok(!existsSync(save));
+    } else {
+        assert.equal(before.toString(), prefix + '300\n');
+        assert.ok(!existsSync(old));
+    }
+    await capture('restored', '6eaaec771d3b95eb0e9ad325631dc035ed1d7dbd2187d73ff279ed1c41a3a0ae');
+    await press('circle');
+    await capture('restoredRows', 'ef42645a3bc75647546637744a19879d064e43e757d04e57fff8645bfa9c0acb');
     assert.doesNotMatch(log(), /=sceMp3InitResource\(/);
     assert.equal(outputs().length, 0);
-    // Cross on the restored Browse row must resume the same song.
-    await press('cross');
-    for (let i = 0; i < 80 && outputs().length < 20; ++i) await delay(50);
-    await checkTone();
-    await press('square');
-    await capture('pausedRows', '87c8aed6efc55c7cdc84099da2ce957cca3e0e78589f9a0ff8e6173db6378431', true);
-    assert.deepEqual(readFileSync(save), before);
+    // The first two exits leave the original 05:00 position intact.
+    // On the third launch, Cross must resume at the 440 Hz part.
+    if (play) {
+        await press('cross');
+        for (let i = 0; i < 80 && outputs().length < 20; ++i) await delay(50);
+        await checkTone();
+        await press('square');
+        await capture('pausedRows', 'e5c6711a478e293b398ca022570296272352558a216f8758392c88781086f247', true);
+    }
+    assert.deepEqual(readFileSync(importing ? old : save), before);
+    if (importing) assert.ok(!existsSync(save));
     await request('input.buttons.send', {buttons: {select: true}});
     for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
     assert.match(log(), /sceKernelExitGame\(/);
-    const after = readFileSync(save);
-    assert.equal(after.toString('ascii', 0, 4), 'PS1B');
-    assert.deepEqual(after.subarray(8), before.subarray(8));
-    const played = Math.floor(outputs().length * 1152 / 44100);
-    assert.ok(Math.abs(after.readUInt32LE(4) - 300 - played) <= 1);
-    console.log('PASS: Silent restore, current row, resumed PCM and exit-only bookmark');
+    const after = readFileSync(save, 'utf8');
+    assert.ok(!existsSync(old));
+    if (play) {
+        assert.ok(after.startsWith(prefix));
+        const time = after.slice(prefix.length);
+        assert.match(time, /^[0-9]+\n$/);
+        const played = Math.floor(outputs().length * 1152 / 44100);
+        assert.ok(Math.abs(Number(time) - 300 - played) <= 1);
+    } else {
+        assert.equal(after, prefix + '300\n');
+        if (!importing) assert.equal(statSync(save, {bigint: true}).mtimeNs, stamp);
+    }
+    console.log('PASS', process.argv[3], 'silent restore, row and exit bookmark');
 }
 
 /**
@@ -636,7 +1067,7 @@ async function checkResume() {
  * @returns {Promise<void>} Rejects on bad samples, speed or atlas contents.
  */
 async function checkFormats() {
-    await capture('formatRows', 'fca64e76db5598664a5324fbb2db64956020a6c137128f6c5eab05e12c395f6a');
+    await capture('formatRows', '31256776c937197630f76d8190e1cd876bdab2457166206896b8357195a802de');
     // Merely reading both FLAC headers must leave the decoder on disk.
     const missing = process.argv[3] === 'missing-flac';
     assert.doesNotMatch(log(), /sceKernelLoadModule\(.*codecs\/flac\.prx/);
@@ -691,13 +1122,13 @@ async function checkFormats() {
                 assert.ok(Math.abs(cycles - 440 * pairs / hz) < 1.2 && Math.max(...left) > 1000);
             }
             await press('square');
-            await press('rtrigger');
+            await openPlayerFromBrowse();
             await capture(codec + hz, null, 'progress');
-            const atlas = await request('memory.read', {address: pageB + 64 * 1024, size: 8192});
+            const atlas = await request('memory.read', {address: pageB + 64 * 1024, size: 16384});
             assert.ok(Buffer.from(atlas.base64, 'base64').equals(readFileSync(theme + 'formats.rgba4444')));
             played++;
             console.log('Output', codec, hz, calls.length, 'blocks, peak', Math.max(...left));
-            await press('ltrigger');
+            await press('circle');
             await press('down');
         }
     }
@@ -719,20 +1150,27 @@ async function checkFolders() {
     // left the C string's terminating zero out of the editable file.
     assert.equal(readFileSync(process.argv[2] + '/store/settings.ini', 'utf8'),
                  '[theme]\nactive=default\n');
-    // Exactly one frame should have reached the LCD. Circle at the music
+    // Names arrive first, followed by one batch of rates. Circle at the music
     // root and Up on its first row must both leave the list untouched.
     const root = displayStats();
-    assert.equal(root.frames, 1);
-    await press('start');
+    assert.equal(root.frames, 2);
+    // START has stayed down since launch. It must leave Browse untouched.
     await press('circle');
+    await press('left');
     await press('up');
     assert.deepEqual(displayStats(), root, 'Blocked navigation redrew Browse');
-    await press('cross');
+    // Right enters a folder. The first song must wait for Cross.
+    await press('right');
     await capture('album', albumView);
     const album = displayStats();
-    assert.equal(album.frames, 2);
-    assert.equal(album.lists, root.lists + 1);
-    assert.notEqual(album.address, root.address);
+    // The first upload must be usable before rate badges arrive.
+    // Two presentations bring the LCD back to the original buffer.
+    assert.equal(album.frames, root.frames + 2);
+    assert.equal(album.lists, root.lists + 2);
+    assert.equal(album.address, root.address);
+    await press('right');
+    assert.deepEqual(displayStats(), album, 'Right activated a song');
+    assert.equal(outputs().length, 0);
     await press('cross');
     // A short stereo excerpt should play before the stereo tone.
     await capture('playing', null, true);
@@ -752,18 +1190,27 @@ async function checkFolders() {
     await press('square');
     await capture('resumed', null, true);
     assert.ok(outputs().length > before, 'Playback failed to resume');
-    await press('circle');
-    await capture('browsing', browsing, true);
-    // Skip must wake a paused worker and start the next song.
-    await press('square');
+    // Right on a song cannot replace the tone. Left returns to the
+    // parent while the queue continues to play the same recording.
     await press('right');
-    await capture('finished', finished, true);
+    await press('left');
+    await capture('browsing', browsing, true);
+    assert.equal(releases(), 1, 'Browse navigation interrupted the tone');
+    // Only Now Playing may skip. A paused worker must wake for Next.
+    await press('square');
+    await openPlayerFromBrowse();
+    await press('right');
+    const finalSong = await capture('lastTrack', null);
     const last = displayStats();
     await press('right');
-    await capture('boundary', finished, true);
+    await capture('boundary', finalSong);
     assert.deepEqual(displayStats(), last, 'Blocked skip requested another frame');
     assert.equal(releases(), 3, 'Next at the end should not wrap');
+    await press('circle');
+    await capture('finished', finished, true);
+    await openPlayerFromBrowse();
     await press('left');
+    await press('circle');
     await capture('previous', browsing, true);
     await checkTone();
     // Stay at the music root during playback. The timer can advance,
@@ -793,17 +1240,264 @@ async function checkFolders() {
     await press('square');
     await press('triangle');
     await capture('stopped');
+    // Highlight song three while song two remains the stopped selection.
+    // Restoring the playback row here would hide a lost Browse cursor.
+    await press('down');
+    const stoppedAlbum = await capture('highlightedThird');
     await press('circle');
     // Stop keeps the queue for replay. The root now shows the L/R shortcut.
-    await capture('parent', '3f571e347311be7f2cf30d286ad4b446f16989b5d803939476d4e9b820d34d3d');
+    await capture('parent', 'f43fcecaaf7df59f23fbf672f3ab39ec2933c939a7ae30ad702582452dfc342c');
     // No parent exists here. Keep the selection available for replay.
     const stoppedRoot = displayStats();
     await press('circle');
     assert.deepEqual(displayStats(), stoppedRoot, 'Circle left the music root');
+    // Insert an earlier folder while inside Album. Left must find Album
+    // at its new position. Right would open an empty list if it chose row 0.
+    await press('right');
+    await capture('beforeReorder', stoppedAlbum);
+    const card = process.argv[2] + '/.ppsspp/';
+    mkdirSync(card + (existsSync(card + 'MUSIC/Album') ? 'MUSIC' : 'PSP/MUSIC') + '/AAA');
+    await press('left');
+    await capture('afterReorder', 'c0212b467a1a45007a69a9494d0a3b0667caa6df52bbd04716c2b15e62c12c34');
+    await press('right');
+    await capture('sameAlbum', stoppedAlbum);
     assert.equal(releases(), 6, 'Expected six clean output releases');
     // Resume, Skip and Stop each wake one actual sleeping pause.
     // Audio waits for RUN or STOP (mask 3). File waits use a separate flag.
     assert.equal(log().match(/sceKernelWaitEventFlag\(\d+, 00000003, .*: wait/g)?.length, 3);
     checkDecoder(6);
-    console.log('PASS: Folder order, MP3 PCM, pause, resume, browse, skip, stop, finish, invalid file, direct Browse');
+    console.log('PASS: Folder order, MP3 PCM, pause, resume, browse, skip, stop, finish, invalid file, Circle to Browse');
+}
+
+/**
+ * A song can sound fine for twelve seconds and still leave Browse showing
+ * "Cannot play". Press Cross once, count what reached the speaker and check
+ * the last label. The shell has already decoded the same file on the host.
+ * @returns {Promise<void>} Rejects a wrong route, timing error or failed ending.
+ */
+async function checkFallbackFile() {
+    const dir = process.argv[2]; // Each run gets a private card and reference files.
+    const rate = Number(readFileSync(dir + '/rate.txt', 'utf8'));
+    const expected = Number(readFileSync(dir + '/bytes.txt', 'utf8')) / 4;
+    assert.ok(rate > 0 && expected > 0, 'Desktop decoder produced no reference audio');
+    await press('cross');
+
+    // The last short block may release and reopen the channel. Wait for
+    // the module itself to unload. Give a stuck reader at most 15 seconds.
+    for (let attempt = 0; attempt < 150; ++attempt) {
+        const text = log();
+        const module = text.match(/sceKernelStartModule\((\w+),.*YAPMPFFmpeg/);
+        // The ID keeps unrelated module shutdowns from ending this wait.
+        if (module && text.includes('sceKernelUnloadModule(' + module[1] + ')')) break;
+        await delay(100);
+    }
+    // Save evidence even for an unsupported rate or a stuck worker.
+    await delay(200);
+    await capture('ending');
+    const text = log();
+    const module = text.match(/sceKernelStartModule\((\w+),.*YAPMPFFmpeg/);
+    assert.ok(module, 'The file never reached the shared FFmpeg module');
+    assert.ok(text.includes('sceKernelUnloadModule(' + module[1] + ')'), 'Module still loaded');
+    assert.doesNotMatch(text, /Bad memory access/);
+    const channels = [...text.matchAll(/00000000=sceAudioSRCChReserve\(\d+, (\d+), 2\)/g)];
+    assert.ok(channels.length && releases() === channels.length, 'Unbalanced speaker reservations');
+    // A shorter final request must still use the same clock as the song.
+    for (const channel of channels) assert.equal(Number(channel[1]), rate);
+
+    let pairs = 0;
+    // The return value is hexadecimal. 00000400 counts 1,024 pairs.
+    // Include the last partial block and require full volume on each call.
+    for (const call of text.matchAll(/([0-9a-f]{8})=sceAudioSRCOutputBlocking\(([0-9a-f]+),/gi)) {
+        const count = parseInt(call[1], 16);
+        assert.ok(count > 0 && count <= 1024, 'Unexpected speaker result');
+        assert.equal(parseInt(call[2], 16), 0x8000);
+        pairs += count;
+    }
+    console.log('Speaker pairs', pairs, 'desktop pairs', expected, 'rate', rate);
+    // Classic draws the word Finished in this fixed rectangle on Browse.
+    // Ignore the track name, badges and changing clock outside it.
+    const status = execFileSync('magick', [dir + '/ending.png', '-crop', '68x14+4+222',
+        '+repage', '-depth', '8', 'rgb:-']);
+    assert.equal(createHash('sha256').update(status).digest('hex'),
+        'fd6d3d3fd017866d4d15be10bb8cdecdf9b9929b0ed577fe771d6a473a464e13',
+        'Browse did not show Finished. See ending.png');
+    // The two WMA v1 decoders disagree by one 2,048-pair frame. Allow
+    // that much padding here. This checks length, not sample accuracy.
+    assert.ok(pairs > 0 && Math.abs(pairs - expected) <= 2048, 'Unexpected playback length');
+    console.log('PASS shared decoder, output clock, length, Finished and unload');
+}
+
+/**
+ * Move from Browse to Now Playing with real shoulder taps. The first
+ * tap opens Settings. Releasing and pressing again wraps to the player.
+ * Keeping this sequence together makes codec tests follow the same path.
+ * @returns {Promise<void>} Resolves after both taps and their releases.
+ */
+async function openPlayerFromBrowse() {
+    await press('rtrigger', true);
+    await press('rtrigger', true);
+}
+
+/**
+ * Let the current tab go idle in turbo mode, then restore the held key.
+ *
+ * A screen change alone could be an abrupt cut. Wait for multiple fresh
+ * presentations, including the final fully lit player. The caller then
+ * compares the whole destination frame and checks the song or cursor.
+ * @returns {Promise<void>} Rejects if the fade never presents enough frames.
+ */
+async function waitForIdleReturn() {
+    const first = displayStats().frames;
+    await request('input.buttons.send', {buttons: {start: false}});
+    // Allow eight wall-clock seconds even at normal emulator speed.
+    // At 60 Hz a 300 ms transition normally presents about 18 frames.
+    for (let attempt = 0; attempt < 160; ++attempt) {
+        await delay(50);
+        if (displayStats().frames - first >= 10) break;
+    }
+    assert.ok(displayStats().frames - first >= 10, 'No idle fade');
+    await delay(350);
+    await request('input.buttons.send', {buttons: {start: true}});
+}
+
+/**
+ * Use one private installation across three starts of the real player.
+ * First cancel a preview, then turn automatic return off. Reopen, set
+ * fifteen seconds and relaunch once more to check the stored choice.
+ * @returns {Promise<void>} Rejects on a wrong row, early write or lost value.
+ */
+async function checkSettings() {
+    const path = process.argv[2] + '/store/display.ini';
+    const before = existsSync(path) ? readFileSync(path, 'utf8') : null;
+    const initial = {settings: 5, 'settings-off': 0, 'settings-15': 15}[process.argv[3]];
+    await press('ltrigger');
+    // Check both the category summary and the Current mark at startup.
+    const categories = {
+        0: 'b3151a9e85d7f6414cde49822e40482c771aa3638f594d22cd57feea1a10375b',
+        5: 'ec2200baf6b7efe6c00f23d6b41d50abf33ffd49bd1513096bb798fa273c23dc',
+        15: 'c40ec709eafe166b654dc0934bbeb0a26d0f700750107c1dd6f497d05e2a37b1',
+    };
+    const choices = {
+        0: '38892e1f7754dee0806933aa4a78f06d37ad732e6778720c22819ee93bcb83de',
+        5: '23d5defdb7982b1b3b017de3b7d6cf38e69955ce2a61283f79063a300392bcef',
+        15: '5f60a5875de80853ecd253047899ba118879f29df2c7273c1fafd8daf8b3c595',
+    };
+    const category = await capture('categories' + initial, categories[initial]);
+    await press('right');
+    const list = await capture('current' + initial, choices[initial]);
+    let chosen = initial;
+    if (initial === 5) {
+        assert.equal(before, null);
+        await press('down');
+        await capture('preview10', '194cf1f6075cc4dc0016f928ac02080825001eaf318220f233fb347ab8411a96');
+        await press('circle');
+        await capture('cancelled', category);
+        await press('down');
+        const reserved = await capture('futureCategory', '5561fdda5f4fe2f225ee6e28c0c65fd865c0aae549aedb210fe869ba8ef0eb44');
+        assert.notEqual(reserved, category);
+        await press('cross');
+        await capture('stillReserved', reserved);
+        await press('up');
+        await press('cross');
+        await capture('reopened', list);
+        await press('up');
+        await press('cross');
+        chosen = 0;
+    } else if (initial === 0) {
+        // Off was restored. Move past 5 and 10 and confirm 15 with Right.
+        for (let i = 0; i < 3; ++i) await press('down');
+        await press('right');
+        chosen = 15;
+    } else {
+        // The last launch keeps 15 even after previewing another value.
+        await press('down');
+        await press('left');
+        await capture('kept15', category);
+    }
+    await capture('applied' + chosen, categories[chosen]);
+    assert.equal(existsSync(path) ? readFileSync(path, 'utf8') : null, before);
+    assert.equal(outputs().length, 0);
+    await request('input.buttons.send', {buttons: {select: true}});
+    // Wait for the actual exit. The file may still be buffered just after SELECT.
+    for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
+    assert.match(log(), /sceKernelExitGame\(/);
+    assert.equal(readFileSync(path, 'utf8'), '[display]\nreturn_seconds=' + chosen + '\n');
+    console.log('PASS Settings', initial, 'to', chosen);
+}
+
+
+/**
+ * Change only the language, then reopen the same installation in Spanish.
+ *
+ * Keep the earlier 15-second choice. The first launch tries Cancel
+ * before applying Español. The second checks the stored language and
+ * returns to System. Each exit must write just the confirmed choice.
+ * @returns {Promise<void>} Rejects a wrong picture, early write or lost setting.
+ */
+async function checkLanguage() {
+    const folder = process.argv[2] + '/store/';
+    const path = folder + 'language.ini';
+    const restored = process.argv[3] === 'settings-spanish';
+    const before = restored ? '[language]\nchoice=es\n' : null;
+    assert.equal(existsSync(path) ? readFileSync(path, 'utf8') : null, before);
+    if (restored) {
+        await capture('spanishStart', 'd126a697142d33a4fc651fe0b71c25cb5df28bb51c177b01471612ae65ad9a8e');
+        await press('rtrigger');
+        await capture('spanishPlaylist', 'a755ae531564fa6b8f1b16513938e33507bfc71a5e0792d2df8fcd1ccc2c6215');
+        await press('rtrigger');
+        await capture('spanishBrowse', '9ac8ca6c740ed3fbc6e12c0f4ada3eeba1bae20bbd6660f62db7a2d51538fff1');
+        // The second track is a ten-minute tone. Confirm both the
+        // translated controls and the unchanged ASCII song name.
+        await press('right');
+        await press('down');
+        await press('cross');
+        await checkTone();
+        await openPlayerFromBrowse();
+        await capture('spanishPlaying', 'a2aed51c81e171bf7ece019bf80bc3ed08e28a71fc062e48e3931af9c0134b06', 'progress');
+        await press('cross');
+        await capture('spanishPaused', 'f43750a3927dc885f3273f514ca71b57364d3dccedf07ccf26e079d5c92be471', 'progress');
+        await press('ltrigger');
+        await capture('spanishRoot', '89173c8ddeec9f43643a30ef1984c6059f71c06f19102ea4e0aa6959a598cfc1');
+        await press('right');
+        await capture('spanishDelay', 'a28f6b5fbeb2157f346c7878fec5bf840d0261572927463dc5d0f9980b1e83b6');
+        await press('circle');
+    } else {
+        await press('ltrigger');
+    }
+    // Language is the fifth category. Either direction into the menu
+    // should put the cursor on the currently applied preference.
+    for (let i = 0; i < 4; ++i) await press('down');
+    const row = await capture(restored ? 'idioma' : 'language', restored
+        ? 'af878deab63bb8c4a5c207a2c9242a345d7f8df12d393e4977d98e69b77bfbce'
+        : '635dd0d595ba897d8f72451d69c2755dc42095c78adda50aaa0c79346b809018');
+    await press('right');
+    if (!restored) {
+        await capture('systemDefault', '4ee54bf440b52b39dc8025cda0a99461de45b5e50b26d804c506f609905836d6');
+        await press('down');
+        await press('down');
+        await capture('previewSpanish', '86141c2208ac9677446ee6c9dc939f107a6c401024992f912919ae3576e7879e');
+        await press('left');
+        await capture('cancelSpanish', row);
+        await press('cross');
+        await press('down');
+        await press('down');
+        await press('cross');
+        await capture('appliedSpanish', 'af878deab63bb8c4a5c207a2c9242a345d7f8df12d393e4977d98e69b77bfbce');
+    } else {
+        await capture('currentSpanish', 'a857f748dfbb9140b15c3a74d6d350147760387a0c907f76191d291b8edf4558');
+        await press('up');
+        await press('right');
+        await capture('explicitEnglish', '2b4a4caac78caf574a479a24eca317b4d46653a82d6df3847a9e0c6d3a0dbd49');
+        await press('right');
+        await press('up');
+        await press('cross');
+        await capture('systemAgain', '635dd0d595ba897d8f72451d69c2755dc42095c78adda50aaa0c79346b809018');
+    }
+    assert.equal(existsSync(path) ? readFileSync(path, 'utf8') : null, before);
+    await request('input.buttons.send', {buttons: {select: true}});
+    for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
+    assert.match(log(), /sceKernelExitGame\(/);
+    assert.equal(readFileSync(path, 'utf8'), '[language]\nchoice=' + (restored ? 'system' : 'es') + '\n');
+    assert.equal(readFileSync(folder + 'display.ini', 'utf8'), '[display]\nreturn_seconds=15\n');
+    console.log('PASS', process.argv[3], 'applied on screen and saved on exit');
 }

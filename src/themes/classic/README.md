@@ -17,6 +17,20 @@ the rows aligned on the 480 × 272 LCD.
    Restart the player and move the highlight down one song. Only the
    highlighted row uses your new drawing.
 
+## How the FFmpeg symbol fits
+
+Use the path in Måns Rullgård’s [2007 FFmpeg logo](https://commons.wikimedia.org/wiki/File:FFmpeg-Logo.svg).
+Each step of 20 source units becomes three LCD pixels. The first turn
+at (20, 0) lands at (4, 0) because the drawing starts one pixel in.
+Leave columns 0 and 11 transparent. Join these points in order with
+a one-pixel line in green (`#008700`) or white for the highlighted row.
+
+```text
+(1,0) → (4,0) → (1,3) → (1,6) → (7,0) → (10,0)
+                                          ↙
+(1,9) → (4,9) → (10,3) → (10,6) → (7,9) → (10,9)
+```
+
 ## What you can replace
 
 | Asset | Canvas in pixels | How to use it |
@@ -25,6 +39,13 @@ the rows aligned on the 480 × 272 LCD.
 | `icons/mp3` and `mp3_selected` | 20 × 10 | Include the letters in the image |
 | `icons/folder` and `folder_selected` | 32 × 20 | Folder at the left of a directory row |
 | `icons/flac`, `wav`, `rate_44100`, `rate_48000` and their `_selected` images | 20 × 10 | Format and rate with lettering |
+| `icons/ffmpeg` and `ffmpeg_selected` | 12 × 10 | FFmpeg decoder symbol beside the CPU chip. Classic uses a single zigzag in green on white and white on blue. |
+| `icons/ac3` and `ac3_selected` | 20 × 10 | Dolby Digital files. Keep the letters separate from the decoder symbol. |
+| `icons/aac` and `aac_selected` | 26 × 10 | Draw AAC-LC on row 110. Older 20-pixel drawings need a wider canvas. |
+| `icons/he1`, `he2` and their `_selected` images | 30 × 10 | HE-AAC1 and HE-AAC2 use rows 80 and 90. |
+| `icons/mono` and `mono_selected` | 20 × 10 | Row 100 marks mono songs and HE-AAC2 playback on PSP. |
+| `icons/opus` and `opus_selected` | 20 × 10 | Independent OPUS drawings on row 70 of the format sheet. |
+| `icons/vorbis` and `vorbis_selected` | 26 × 10 | Draw all six letters on each image. Both fit on the separate 64-pixel-wide format sheet. |
 | `icons/cpu` and `cpu_selected` | 12 × 10 | Chip warning about software decoding |
 | Other [icons](icons/) | 32 × 20 | Keep transparent margins around keys and symbols |
 | [Backgrounds](backgrounds/) | [Sizes and positions](../../../specs/theme-design.md#backgrounds-by-tab-and-region) | Opaque images behind the text and controls |
@@ -39,7 +60,7 @@ no runtime tint. For a dark theme, check each state against its own row.
 Edit [theme.ini](theme.ini). Use six hexadecimal digits per color, red
 first. `browse_ink` controls regular names, `browse_selected` controls the
 highlighted lettering, and the [selection image](backgrounds/browse_selection.png)
-controls the bar itself. Both tabs share the navigation label colors.
+controls the bar itself. All four tabs share the navigation label colors. The two header PNGs supply selected and inactive halves. Keep each half repeatable.
 `player_empty` fills the area behind “No song selected”.
 
 Choose `crisp` for Classic's narrow softened edges, `sharp` for on/off

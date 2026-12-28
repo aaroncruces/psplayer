@@ -105,6 +105,10 @@ int file_worker_track(const char *path) {
 
 ### [`main`](../../tests/check-app-state.c#L134)
 
+Before the first worker reply, the player must already own the screen
+and the queue must be empty. Preparing the demo supplies one selection
+without asking the audio worker to start.
+
 Begin with the one-song demo. Then build a folder with two directories and
 two MP3s. The first MP3 is row 2, but the listener should see song 1 of 2.
 Erase the other list on purpose. If the queue kept the wrong address, Replay
@@ -126,9 +130,9 @@ ends of the list and whether the final zero byte of a C string still fits.
 
 ```c
 int main(void) {
-    /* No startup result means Browse with nothing to replay. A successful
+    /* Without a song Now Playing opens empty. A successful
      * demo probe supplies labels without launching audio or another read. */
-    assert(app_state.active_screen == FILE_BROWSER && !app_state.queue.count);
+    assert(app_state.active_screen == AUDIO_PLAYER && !app_state.queue.count);
     folder_queue_play();
     assert(starts == 0);
     TrackInfo demo = {.title = "Piano"};

@@ -1,4 +1,4 @@
-# PSPlayer roadmap
+# YAPMP roadmap
 
 The [first Classic theme definition](theme-design.md#classic-theme-definition)
 keeps the layout fixed. Authors can replace pictures and colors. The listener
@@ -9,9 +9,12 @@ Keep a playable build at each iteration. Pick the next change by what
 would most improve listening on a real PSP. Use the [checklist](../TODO.md)
 to keep track of deferred features. Adjust the order as we learn.
 
-The current priority for 1.0 is playing more of the listener's music.
-Build on [MP3, WAV and FLAC](007-formats.md). Choose one additional
-format at a time and test it in a mixed folder before expanding the UI.
+[Now Playing opens first](003-now-playing.md#four-tab-navigation),
+followed by Playlist, Browse and Settings. [Settings](functions/settings.md#return-to-now-playing) now offers a
+display timer. Playlist is still a placeholder. The player keeps the
+current folder queue. Keep the
+[existing decoders](007-formats.md) working as navigation grows. Track
+[FFmpeg compatibility](ffmpeg-08.md#ffmpeg-fallback-compatibility) separately.
 The PSP-3000 [hands-on check](003-playback-tests.md#shared-tabs-and-exit-bookmarks) covered the shared tabs and playback after reopening.
 Keep the remaining [resource measurements](004-mvp-alignment.md#runtime-measurements),
 general bug review and optimization work for a later iteration. Check

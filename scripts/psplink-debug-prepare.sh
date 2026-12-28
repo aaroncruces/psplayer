@@ -8,7 +8,7 @@
 #
 # Used by:
 #   .vscode/tasks.json  -> "PSPLink: prepare debug"
-#   .vscode/launch.json -> preLaunchTask for "PSPLink: Debug psplayer"
+#   .vscode/launch.json -> preLaunchTask for "PSPLink: Debug YAPMP"
 #
 # Environment:
 #   PSP_APP_NAME             PRX basename; defaults to psplayer.

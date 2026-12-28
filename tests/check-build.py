@@ -1,6 +1,8 @@
 """Build a disposable copy containing only tracked and unignored project files."""
 
 from pathlib import Path
+import configparser
+import re
 import shutil
 import subprocess
 import tempfile
@@ -36,14 +38,50 @@ with tempfile.TemporaryDirectory() as folder:
     make()
     tmp, release = root / "tmp", root / "release"
     assert (release / "EBOOT.PBP").is_file() and (tmp / "psplayer.elf").is_file()
+    # Every field must have a usable translation on both launch paths.
+    # CP437 counts ñ as one font cell even though UTF-8 uses two bytes.
+    labels = (root / "src/languages/labels.def").read_text()
+    widths = dict(re.findall(r"^LABEL\((\w+), (\d+)\)$", labels, re.M))
+    assert widths
+    for code in ("en", "es"):
+        filename = Path("languages") / (code + ".ini")
+        source = (root / "src" / filename).read_bytes()
+        assert len(source) <= 4096
+        assert (release / filename).read_bytes() == (tmp / filename).read_bytes() == source
+        dictionary = configparser.ConfigParser(interpolation=None)
+        dictionary.optionxform = str
+        dictionary.read_string(source.decode("utf-8-sig"))
+        assert set(dictionary["ui"]) == set(widths)
+        for key, value in dictionary["ui"].items():
+            assert value and len(value.encode("cp437")) <= int(widths[key]), (code, key)
+            assert all(32 <= ord(c) <= 126 or c in "áéíóúüñÑÉ" for c in value), (code, key)
+    # The Game menu reads the first section of the installed EBOOT.
+    # Bytes 8 and 12 give the start of that section and the next one.
+    # Check the packaged title so a stale build cannot ship the old name.
+    package = (release / "EBOOT.PBP").read_bytes()
+    start = int.from_bytes(package[8:12], "little")
+    end = int.from_bytes(package[12:16], "little")
+    assert package[start:end] == (tmp / "PARAM.SFO").read_bytes()
+    assert b"Yet Another PSP Media Player\0" in package[start:end]
+    # A successful PSPLink test is meaningful only if the standalone
+    # package ships the very same reader and the user call that reaches it.
+    meter = (tmp / "volume-reader.prx").read_bytes()
+    assert meter and (release / "codecs/volume-reader.prx").read_bytes() == meter
+    bridge = (tmp / "codecs/volume.prx").read_bytes()
+    assert b"PSPlayerVolume" in bridge and (release / "codecs/volume.prx").read_bytes() == bridge
     # The card uses a shorter name for the same temporary WMA helper.
     helper = (tmp / "wma/helper.prx").read_bytes()
     assert helper and (release / "codecs/wmb.prx").read_bytes() == helper
     # PSPLink and the Memory Stick need the same optional modules. A
     # missing module must never go unnoticed in a clean release build.
-    for codec in (Path("codecs/flac.prx"), Path("codecs/aac.prx"), Path("codecs/at3.prx"), Path("codecs/at1.prx"), Path("codecs/wma.prx"), Path("codecs/wml.prx"), Path("codecs/artwork.prx")):
+    for codec in (Path("codecs/opus.prx"), Path("codecs/ogg.prx"), Path("codecs/flac.prx"), Path("codecs/aac.prx"), Path("codecs/at3.prx"), Path("codecs/at1.prx"), Path("codecs/wma.prx"), Path("codecs/wml.prx"), Path("codecs/artwork.prx"), Path("codecs/ffmpeg.prx")):
         assert (release / codec).stat().st_size > 0
         assert (release / codec).read_bytes() == (tmp / codec).read_bytes()
+    # The shared FFmpeg module also needs its library license and credits.
+    assert (release / "licenses/ffmpeg-LGPLv2.1.txt").read_bytes() == (
+        root / "src/third_party/ffmpeg-0.8.2/COPYING.LGPLv2.1").read_bytes()
+    for license_name in ("libogg.txt", "libvorbis.txt", "libopus.txt", "libopusfile.txt", "ffmpeg.txt"):
+        assert (release / "licenses" / license_name).read_bytes() == (root / "src/codecs/licenses" / license_name).read_bytes()
     assets = files(release / "themes")
     buttons = Path("classic/buttons.rgba4444")
     formats = Path("classic/formats.rgba4444")
@@ -71,7 +109,7 @@ with tempfile.TemporaryDirectory() as folder:
     # B has no unused tail on disk. Its final row ends with the
     # padding to the right of the 108-pixel playback button.
     assert assets[header][-808:] == bytes(808)
-    assert len(assets[formats]) == 64 * 64 * 2
+    assert len(assets[formats]) == 64 * 128 * 2
     assert len(assets[buttons]) == len(assets[symbols]) == 32 * 256 * 2
     # The first icon in each margin must match its own source. Catch
     # swapped sheets, accidental padding and changes in channel order.
@@ -89,7 +127,7 @@ with tempfile.TemporaryDirectory() as folder:
             opacity = pixels[4 * i + 3]
             assert word >> 12 == min(15, max(0, (3 * opacity - 128) // 32))
         assert any(0 < byte >> 4 < 15 for byte in assets[sheet][1::2])
-    # Check the two margin sheets and six rows of independent badges
+    # Check the two margin sheets and seven rows of independent badges
     # against their own image to catch a misplaced crop or a swapped page.
     for sheet, name, x, y, width, height in (
             (buttons, "song", 0, 220, 16, 20),
@@ -99,14 +137,28 @@ with tempfile.TemporaryDirectory() as folder:
             *((formats, name + suffix, i * 20, y, 20, 10)
               for y, suffix in ((0, ""), (10, "_selected"))
               for i, name in enumerate(("flac", "wav", "rate_44100"))),
+            (formats, "he1", 0, 80, 30, 10),
+            (formats, "he1_selected", 30, 80, 30, 10),
+            (formats, "he2", 0, 90, 30, 10),
+            (formats, "he2_selected", 30, 90, 30, 10),
+            (formats, "mono", 0, 100, 20, 10),
+            (formats, "mono_selected", 20, 100, 20, 10),
+            (formats, "opus", 0, 70, 20, 10),
+            (formats, "opus_selected", 20, 70, 20, 10),
+            (formats, "vorbis", 0, 60, 26, 10),
+            (formats, "vorbis_selected", 26, 60, 26, 10),
             (formats, "at1", 40, 20, 20, 10),
             (formats, "at1_selected", 40, 50, 20, 10),
             (formats, "at3", 40, 30, 20, 10),
             (formats, "at3_selected", 40, 40, 20, 10),
             (formats, "at3plus", 0, 50, 20, 10),
             (formats, "at3plus_selected", 20, 50, 20, 10),
-            (formats, "aac", 0, 40, 20, 10),
-            (formats, "aac_selected", 20, 40, 20, 10),
+            (formats, "ac3", 0, 40, 20, 10),
+            (formats, "ac3_selected", 20, 40, 20, 10),
+            (formats, "ffmpeg", 40, 70, 12, 10),
+            (formats, "ffmpeg_selected", 52, 70, 12, 10),
+            (formats, "aac", 0, 110, 26, 10),
+            (formats, "aac_selected", 26, 110, 26, 10),
             (formats, "wma", 0, 30, 20, 10),
             (formats, "wma_selected", 20, 30, 20, 10),
             (formats, "rate_48000", 0, 20, 20, 10),

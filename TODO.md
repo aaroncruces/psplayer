@@ -1,4 +1,4 @@
-# PSPlayer project checklist
+# YAPMP project checklist
 
 Use the [vision](specs/vision.md) and [first release specification](specs/first-release.md)
 to decide what belongs in the first release. Check off a task once its
@@ -11,7 +11,8 @@ Follow the [roadmap](specs/roadmap.md) for playable features. Keep the
 [MVP alignment tracker](specs/004-mvp-alignment.md) for earlier evidence
 and deferred hardware checks.
 
-- [ ] **Next session** — Rename PSPlayer to avoid confusion with an older PSP homebrew. Check candidate names against existing projects, choose one together and verify the new name in the PSP menu and the app.
+- [x] Verify [D-pad navigation and returning to the highlighted item](specs/002-folder-playback.md#browse-checks) on the PSP. Keep track changes in Now Playing.
+- [ ] Verify **Yet Another PSP Media Player** in the PSP menu and [YAPMP on a song without artwork](specs/003-now-playing.md#draw_cover) on the PSP-3000.
 - [ ] Expand [audio format support](specs/007-formats.md) one format at a time. Prefer a native decoder when available. Verify playback, pause, resume, switching formats and end of track on the PSP.
 - [x] Define the [first Classic theme format](specs/theme-design.md#classic-theme-definition) with replaceable colors and artwork.
 - [ ] Revisit the broader code review, resource validation and optimization in a later iteration.
@@ -73,12 +74,22 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 ### Navigation and settings
 
 - [x] Confirm [shared tabs](specs/003-now-playing.md#tab_bar_render) and the empty Now Playing view on the PSP.
-- [ ] Add Library and Settings to the current Browse and Now Playing tabs.
-- [ ] Keep global preferences in Settings and preserve them across restarts.
+- [x] Open Now Playing on every launch. Follow it with Playlist, Browse
+  and Settings. [Four-tab navigation](specs/003-now-playing.md#four-tab-navigation)
+  keeps Circle as the shortcut to Browse.
+- [x] [Return to Now Playing](specs/003-now-playing.md#idle-return) after
+  five idle seconds on Browse and Playlist. The PSP-3000 check passed.
+- [ ] When adding context menus, keep the idle timer paused until dismissal.
+- [ ] Replace the Playlist placeholder with a working screen.
+- [x] Add Settings categories and the [Display delay](specs/functions/settings.md#return-to-now-playing).
+- [ ] Fill Playback, Controls and Library with their first settings.
+- [ ] Decide where the planned music library lists belong.
+- [x] Preserve the first global Display preference across restarts.
+  Verified Off and 15 seconds in PPSSPP and 15 seconds on the PSP-3000.
 
 ### Files and Library
 
-- [ ] [Browse](specs/002-folder-playback.md#browse-tab) is implemented with folder icons, song numbers, position, a Now Playing shortcut and `PSP/MUSIC/` support. Await the user's hands-on review on their PSP.
+- [x] [Browse](specs/002-folder-playback.md#browse-tab) supports folder icons, song numbers, cursor restoration, a Now Playing shortcut and `PSP/MUSIC/`. The user accepted the revised navigation on their PSP.
 - [x] Specify the [v1 binary layout](specs/library-format.md) and test the desktop JSON inspector with sample indexes.
 - [ ] Implement the PSP scanner and paged reader for `cache/library.dat`. Verify that later launches reuse it without rescanning.
 - [ ] Export an index written on the PSP with `scripts/inspect-library.py`. Check all three playback orders and artwork references.
@@ -98,7 +109,7 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [ ] Investigate [Media Engine waits at startup](specs/003-playback-tests.md#decoder-retest-on-psp-3000) and [at 00:05 and 00:01](specs/003-playback-tests.md#psp-3000-listening-check). The [Kaizin run](specs/003-playback-tests.md#kaizin-startup-wait) also stalled on Memory Stick playback during MP3 setup. Keep screenshots separate from listening runs.
 - [x] Use full channel gain on every MP3 block and verify the argument in PPSSPP. Leave volume changes to the physical +/− buttons.
 - [x] Repeat the [full-gain listening check](specs/003-playback-tests.md#full-gain-listening-check). Both physical volume buttons worked. The demo still sounded quiet.
-- [ ] Compare the same MP3 in PSPlayer and the native PSP player at the same system volume and on the same output.
+- [ ] Compare the same MP3 in YAPMP and the native PSP player at the same system volume and on the same output.
 - [x] Separate [native MP3 decoding, playback and PSP audio output](specs/004-mvp-alignment.md#step-3-evidence). Verify that output uses the decoder's PCM address.
 - [x] Verify [silent 44.1 and 48 kHz stereo MP3 completion](specs/003-playback-tests.md#decoder-retest-on-psp-3000) on the PSP-3000. PPSSPP rejected 48 kHz during `sceMp3Init`.
 - [ ] Verify paused resume with constant and variable bit rate files.
@@ -106,16 +117,18 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Implement [Normal folder playback](specs/002-folder-playback.md). Follow the displayed order and stop after the last song.
 - [ ] Apply the same playback order to Library lists.
 - [x] Verify that browsing another folder leaves playback order intact and selecting a new song replaces it.
-- [x] Confirm [exit-only bookmarks](specs/003-now-playing.md#return-to-the-last-song) on the PSP. Restore the active tab, album, song and time silently.
+- [x] Confirm [exit-only bookmarks](specs/003-now-playing.md#return-to-the-last-song) on the PSP. Restore the album, song and time silently in Now Playing.
+- [x] Migrate existing bookmarks to [`store/session.ini`](specs/003-playback-tests.md#shared-tabs-and-exit-bookmarks) on normal exit. Skip rewriting an unchanged silent visit.
+- [ ] Measure the wait reported when restoring THE BOOK 3 track 8 at 01:58. Time startup to Ready separately from Cross to first sound.
 - [ ] Optionally remember a second browsing location independently across launches.
 
 ### Album artwork
 
 - [x] Choose [folder artwork before embedded front covers](specs/first-release.md#album-artwork).
-- [x] Load `cover.jpg`, `cover.jpeg` then `cover.png` on selection, reuse the folder thumbnail and [check fallback during MP3 playback in PPSSPP](specs/003-playback-tests.md#folder-artwork).
+- [x] Load `cover.jpg`, `cover.jpeg` then `cover.png` during startup, reuse the folder thumbnail and [check fallback during MP3 playback in PPSSPP](specs/003-playback-tests.md#folder-artwork).
 - [x] [Measure the decoders](specs/004-mvp-alignment.md#step-6-evidence) and sample rows into a reusable texture with cancellation between rows.
 - [x] [Load the picture reader on demand](specs/006-artwork.md), save the finished rows once per album and reuse them after a restart.
-- [ ] Build the [texture cache](specs/architecture.md#album-artwork-cache) during discovery. Share folder covers across tracks. Keep every generated file inside the application folder and leave source folders untouched.
+- [x] Confirm the [startup spinner and FLAC playback](specs/003-playback-tests.md#psp-3000-listening-check-with-flac) on PSP-3000. Build the [texture cache](specs/architecture.md#album-artwork-cache) during discovery. Share folder covers across tracks. Keep every generated file inside the application folder and leave source folders untouched.
 - [ ] Test the 64 MiB file budget with a reduced limit and least-recently-used eviction.
 - [ ] Test a folder with different embedded pictures. Confirm one folder texture and zero embedded picture extractions. Remove the folder cover and refresh to verify per-track fallback.
 - [ ] Verify zero source image decodes on an unchanged library refresh with valid cache entries.
@@ -127,7 +140,7 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Document the [one-song prototype and individual functions](specs/003-now-playing.md) with the [PPSSPP test evidence](specs/003-playback-tests.md).
 - [x] Check the demo on the PSP-3000 for audible output, controls and LCD presentation. The listener reported low volume.
 - [x] Show the wired jack and HOLD on Now Playing. Read system volume and mute in the [PSPLink test build](specs/003-device-status.md) and hide unsupported readings.
-- [ ] Show the actual system volume and mute state in the standard PSP player. Keep full channel gain and verify the meter without a PSPLink session.
+- [x] The listener confirmed the [standalone meter](specs/volume-startup.md) works on the PSP-3000.
 - [x] Verify live changes from the physical +/− buttons, HOLD and headphone insertion on the PSP-3000.
 - [x] Confirm the long-press mute indication on the PSP-3000.
 
@@ -185,6 +198,8 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 ### International text support
 
+- [x] Add editable [English and Spanish dictionaries](specs/functions/language.md), a PSP language default and a choice in Settings.
+
 - [ ] Extend the [Japanese text proposal](specs/theme-design.md#japanese-song-titles) to other writing systems. Load font sets or glyph tiles on demand in the background and reuse a fixed-size texture atlas. Test mixed-language titles and filenames within the PSP-1000 memory budget, with no font file reads during drawing.
 
 ### Hardware
@@ -237,29 +252,136 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 #### Extend the existing readers
 
+- [x] Align [Browse and FLAC playback](specs/007-formats.md#flac-recordings). The listener confirmed 16-bit and 24-bit mono and stereo on the PSP-3000.
+- [ ] Verify 32 kHz MPEG-1 Layer III on PSP and decide how to show rates outside the current two badges.
+
 - [ ] Play MPEG-2 Layer III MP3s at 16, 22.05 and 24 kHz. Check pitch, the rate badge and resume timing.
-- [ ] Play mono AAC-LC in M4A and ADTS. Listen for the same sound in both ears.
-- [ ] Read AAC-LC audio tracks in `.mp4` files. Check the codec before showing the AAC badge.
-- [ ] Investigate extended AAC profiles, starting with HE-AAC and HE-AAC v2. Check the decoded sample rate and pitch on the PSP.
+- [x] Play [mono AAC-LC in M4A and ADTS](specs/aac-playback.md#mono-aac). PSP-3000 playback confirmed. PPSSPP verified matching 16-bit samples in both ears.
+- [x] Play [music-only MP4](specs/aac-playback.md#music-only-mp4) with one AAC-LC track. Verified mono and stereo at 44.1 and 48 kHz on the PSP-3000.
+- [x] [Probe HE-AAC v1 and v2 on the PSP-3000](specs/he-aac.md). The native decoder recovered full-rate treble for both. Only v1 preserved stereo in these trials.
+- [x] Confirm [native HE-AAC v1 stereo and v2 mono music](specs/aac-playback.md#he-aac-music) on the PSP-3000. The listener liked the sound. Both builds use the same AAC module.
+- [x] Check the [MONO and AAC-LC badges](specs/007-formats.md#mono-badges) on the PSP-3000. The listener confirmed the badges work.
 - [ ] Test ATRAC3 LP4 with a real recording and check channel balance and playback speed.
 - [ ] Test other ATRAC3plus bitrates in OMA and AT3 files. Check packet sizes and resume timing for each.
 - [ ] Investigate remaining ATRAC variants, including [ATRAC Advanced Lossless](https://helpguide.sony.net/ha/hapz1es/v1/en/print.pdf#page=94). Verify lossless output before claiming support.
-- [ ] Extend [16-bit stereo PCM in WAV](specs/007-formats.md) to mono and 24-bit input. Check output levels and channel mapping.
+- [x] Play [mono and stereo WAV at 16 and 24 bits](specs/007-formats.md#wav-recordings). PPSSPP verified levels and channel mapping. The PSP-3000 listening check passed.
 - [ ] Explore raw `.pcm` files with explicit sample rate, sample format and channel count.
 - [ ] Read WAV + CUE albums. Show each song in Browse, start it at its cue point and play across track boundaries without a gap.
 
+#### AAC profiles and extensions
+
+Track each [MPEG-4 audio object type](https://wiki.multimedia.cx/index.php/MPEG-4_Audio)
+independently. For each open profile, obtain a valid test recording that
+actually uses its distinctive feature. Compare the native PSP output with
+a reference for timing, pitch and channel separation before enabling a badge.
+A successful start alone cannot establish support.
+
+- [x] AAC-LC (2). Mono and stereo at 44.1 and 48 kHz in M4A, music-only MP4 and ADTS.
+- [x] HE-AAC v1 (5, SBR). Explicit stereo in music-only M4A and MP4.
+- [ ] HE-AAC v1. Verify explicitly signaled mono with treble reconstruction.
+- [ ] HE-AAC v2 (29, PS). Investigate stereo reconstruction. The current PSP path plays mono.
+- [ ] HE-AAC v1 and v2. Verify playback and a saved position from the PSP Game menu.
+- [ ] AAC Main (1). Check frames using prediction.
+- [ ] AAC-LTP (4). Check long-term prediction.
+- [ ] AAC-SSR (3). Check scalable sample rate decoding.
+- [ ] AAC Scalable (6). Check base and enhancement layers.
+- [ ] ER AAC-LC (17). Test error-resilient LC.
+- [ ] ER AAC-LTP (19). Test error-resilient long-term prediction.
+- [ ] ER AAC Scalable (20). Test error-resilient layers.
+- [ ] AAC-LD (23). Check low-delay packet lengths and the speaker clock.
+- [ ] AAC-ELD (39). Check enhanced low-delay decoding.
+- [ ] xHE-AAC (USAC). Assess native support and the cost of an on-demand decoder if needed.
+
+#### AAC transport, channels and encoding
+
+- [ ] ADTS. Distinguish implicit HE-AAC from ordinary half-rate LC.
+- [ ] M4A and MP4. Detect implicit HE-AAC with no profile extension in the description.
+- [ ] ADIF. Read the file header and locate packet boundaries.
+- [ ] LATM. Identify the audio stream and its configuration.
+- [ ] LOAS. Locate the synchronization headers around LATM payloads.
+- [ ] Test 5.1 surround recordings and verify the stereo mix.
+- [ ] Test 7.1 surround recordings and verify the stereo mix.
+- [ ] Verify constant bitrate (CBR) timing and resume across the supported profiles.
+- [ ] Verify variable bitrate (VBR) timing and resume with varying packet sizes.
+- [ ] Verify average bitrate (ABR) timing and resume against a reference.
+
+#### More containers for the current decoders
+
+For each row, verify the codec inside the file before showing a badge.
+Check tags, playback, duration, automatic advance and a saved position.
+Include a file with a different codec under the same extension. For video
+containers, play the audio only. Keep video decoding on its own roadmap.
+
+- [x] [Vorbis](specs/matroska.md) in Matroska audio (`.mka`), Matroska video (`.mkv`) and WebM
+  (`.webm`). All three played on PSP-3000.
+- [ ] MP3 in RIFF/WAVE (`.wav`), Matroska (`.mka`, `.mkv`), AVI and MP4.
+  Send only the extracted Layer III frames to the native reader.
+- [ ] FLAC in [Ogg](https://xiph.org/flac/faq.html) (`.oga`, `.ogg`),
+  Matroska (`.mka`, `.mkv`) and MP4 (`.m4a`, `.mp4`).
+- [ ] AAC in audiobook M4B (`.m4b`). Check long bookmarks.
+- [ ] AAC audio from M4V (`.m4v`).
+- [ ] AAC audio from QuickTime (`.mov`).
+- [ ] AAC in 3GP (`.3gp`). Distinguish it from AMR.
+- [ ] AAC in Matroska (`.mka`, `.mkv`).
+- [ ] AAC in MPEG-TS (`.ts`, `.m2ts`).
+- [ ] Recognize the standalone `.adts` extension alongside `.aac`.
+- [ ] WMA Standard in ASF (`.asf`, `.wmv`). Skip video and reject
+  protected streams and unsupported WMA profiles.
+- [ ] PCM in `.wave`, AIFF/AIFC, CAF and Matroska. Verify byte order and
+  frame boundaries before reusing the WAV output path.
+- [ ] ATRAC3 and ATRAC3plus in RIFF/WAVE (`.wav`), `.at3plus` and
+  other OpenMG names such as `.omg`. Check real unprotected fixtures
+  and distinguish compressed WAVE from PCM.
+- [ ] ATRAC1 beyond AEA. Investigate raw MiniDisc sound units with known
+  channel layout. Require verified samples before adding any suffix.
+
+#### Shared software fallback
+
+- [x] Replace the AC-3 experiment with [one shared FFmpeg module](specs/ffmpeg-08.md).
+  Keep the source, attribution and build rules under src. Measure RAM on PSP-3000.
+- [x] Exercise [all 16 registered fallback entries](specs/ffmpeg-08.md#individual-file-checks)
+  in the packaged player, including rate rejection and the final screen.
+- [x] Record [FFmpeg fallback compatibility](specs/ffmpeg-08.md#ffmpeg-fallback-compatibility)
+  separately from hardware and dedicated decoder support.
+
+#### Deferred fallback issues
+
+FFmpeg is a temporary option for formats without their own decoder.
+Use these findings when revisiting a format. Continue other feature work
+without scheduling a round of FFmpeg fixes.
+
+- [ ] Revisit [APE hiss](specs/ffmpeg-08.md#listening-results-and-follow-up-measurements).
+  Compare decoded samples silently before any further listening test.
+  Check short silent APE files too.
+- [ ] Investigate choppy WavPack sound and long starts such as TrueHD.
+- [ ] Fix TTA, WavPack and Musepack SV7/SV8 reporting an error at the end.
+  Preserve the last partial audio block and rejection of damaged files.
+- [ ] Check the one-frame WMA v1 timing difference.
+- [ ] Verify audible WMA Pro and MP1 music, and handle low-rate WMA Voice.
+
+#### Shared decoder maintenance
+
+- [ ] Extend header checks and metadata for formats with missing rates or durations.
+- [ ] Check bookmark accuracy, battery and memory under load on a 24 MiB system.
+- [ ] Before public distribution, review security updates, relinking materials
+  and third-party notices. Prefer a maintained library for untrusted files.
+- [ ] Promote fallback codecs to dedicated readers when useful and remove
+  the duplicate FFmpeg decoder from the build.
+
 #### Additional audio formats
 
-- [ ] Play Ogg Vorbis (`.ogg`).
-- [ ] Play Ogg Opus (`.opus` and `.ogg`). Identify the stream before choosing a decoder.
-- [ ] Play Apple Lossless (ALAC) in `.m4a` files and distinguish it from AAC in Browse.
-- [ ] Evaluate Dolby Digital (AC-3) playback, including stereo output from multichannel recordings.
+- [x] Check Vorbis audio in [OGA, OGV and OGX](specs/vorbis-playback.md#ogg-audio-and-video-files) on PSP-3000.
+- [x] Add [stereo Ogg Vorbis](specs/vorbis-playback.md) at 44.1 and 48 kHz. The listener confirmed good sound on the PSP-3000.
+- [ ] Verify Ogg, Matroska and WebM Vorbis automatic advance and exit bookmark recovery from the installed EBOOT.
+- [x] Confirm [Opus](specs/opus-playback.md) in Ogg, MKA, MKV and WebM on PSP-3000.
+- [ ] Verify automatic advance and bookmark recovery for Opus from the standalone Game menu.
+- [x] Play Apple Lossless (ALAC) in `.m4a` and distinguish it from AAC in Browse.
+- [x] Confirm stereo AC-3, ALAC and MP2 followed by native MP3 in FFmpeg Shared on PSP-3000.
+- [ ] Evaluate stereo output from multichannel Dolby Digital (AC-3) recordings.
 - [ ] Play AMR-NB and AMR-WB voice recordings in `.3gp` files.
 
 #### Other candidates to consider
 
-- [ ] [AIFF](https://international.loc.gov/preservation/digital/formats/fdd/fdd000116.shtml) with linear PCM. Explore reusing the WAV sample conversion code.
-- [ ] [Ogg FLAC](https://xiph.org/flac/faq.html). Check whether the existing FLAC module can read streams carried in Ogg.
 - [ ] [WavPack](https://www.wavpack.com/wavpack_doc.html) lossless (`.wv`). Measure CPU and memory use with an on-demand decoder.
 
 #### Video
@@ -271,7 +393,9 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 These ideas need hardware testing before they enter a release.
 
 - [ ] **Power management** — Test turning off the display on HOLD, keeping audio playing, and restoring the display on unlock.
-- [x] Verify standalone [sleep recovery](specs/003-device-status.md#recover-a-song-after-system-sleep) on the PSP-3000. Further investigation of intermittent freezes under PSPLink is deferred.
+- [x] Verify standalone [sleep recovery](specs/003-device-status.md#recover-a-song-after-system-sleep) on the PSP-3000. The initial standalone check passed.
+- [ ] Fix the reported crash or freeze during suspend and resume. Reproduce from the PSP menu and in PSPLink, recording playback state and whether HOLD was engaged.
 - [x] Try immediate unlock and a separate [one-second POWER guard](specs/hold-guard.md) in the temporary PSPLink test.
-- [ ] Decide how to offer the POWER guard outside PSPLink. Investigate volume and mute while locked separately.
+- [ ] Fix accidental suspend when sliding from HOLD through POWER. Ignore a brief POWER flick for one second after unlock. Restore the screen and navigation immediately and preserve low-battery sleep.
+- [ ] Investigate volume and mute while locked separately.
 - [ ] **Themes** — Evaluate switching themes without a restart. Check peak memory and audio continuity.

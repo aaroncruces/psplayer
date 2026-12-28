@@ -1,17 +1,214 @@
-# Comparing MP3, FLAC, WAV, WMA, AAC and ATRAC
+# Comparing MP3, FLAC, WAV, WMA, AAC, Opus, Vorbis and ATRAC
 
 Open **Kaizin Formats** in Browse. Pick a folder, then choose the same
 track number in each folder. The highlighted row should show the speed
 and format before you play. Press R to check the credits, duration and
-cover. FLAC and ATRAC1 show a chip with an exclamation point as a warning
+cover. Opus, Vorbis, FLAC and ATRAC1 show a chip with an exclamation point as a warning
 about possible extra battery use. It identifies CPU decoding even while
 paused. The player does not measure battery drain or processor load.
+
+## Ogg Vorbis
+
+[Follow one song](vorbis-playback.md) from the 58-byte identification
+page to a speaker bank. The reader supports single-stream stereo Vorbis
+at both rates. Ogg is a container, so the player checks its contents
+before showing a format badge.
+
+## Opus
+
+[Compare six songs](opus-playback.md) in Ogg, Matroska and WebM.
+Kotonoha shows 44.1k because the encoder recorded that source rate.
+The decoder still sends 48,000 pairs per second to the PSP. A .ogg file can say OPUS or VORBIS.
+
+## Sample rate coverage
+
+The rate badge describes the source rate stored in the file. Seeing a codec
+name alone does not guarantee that every file with that name can play.
+
+| Current reader | Rates in kHz | Limits and checks |
+| --- | --- | --- |
+| MPEG-1 Layer III | 44.1 and 48 tested on PSP | The header reader also recognizes 32. No 32k drawing or confirmed listening result. |
+| [WAV](#wav-recordings) | 44.1 and 48 | Mono or stereo integer PCM, 16 or packed 24 bits per sample. |
+| Native FLAC | 44.1 and 48 | Mono or stereo, 16 or 24 bits per sample. Maximum block of 4,608 samples per channel. |
+| HE-AAC v1 and v2 | 44.1 and 48 | [Explicit M4A and music-only MP4](aac-playback.md#he-aac-music). Native stereo for v1, MONO for v2. |
+| AAC-LC | 44.1 and 48 | [Mono and stereo](aac-playback.md#mono-aac) in M4A, [music-only MP4](aac-playback.md#music-only-mp4) and ADTS. |
+| WMA Standard v2 | 44.1 and 48 | Stereo. The 48 kHz tone passed on PSP. Standalone 48 kHz music still needs a listening check. |
+| Vorbis | 44.1 and 48 | Stereo in Ogg, Matroska and WebM. |
+| ATRAC1, ATRAC3 and ATRAC3plus | 44.1 | ATRAC1 accepts mono and stereo. The other two readers target stereo. |
+| Opus | 48 output | Mono and stereo. The badge follows the original rate in OpusHead. See the [44.1 kHz input check](opus-playback.md#direct-441-khz-source-check). |
+
+## Mono badges
+
+Open **Kaizin Formats → AAC MP4**. The first two songs have the same
+title, rate and AAC-LC profile. Only the second has MONO. Change tabs
+or browse another album. Now Playing keeps the channel information
+for the playing song.
+
+Both screens use the same rule for every supported one-channel layout.
+The label describes a single channel sent to both ears. A stereo
+recording with identical left and right samples is still stereo.
+The PSP also plays HE-AAC2 in mono because it omits the stereo
+reconstruction. That warning stays visible on both tabs.
+
+| Reader | What sets MONO |
+| --- | --- |
+| MP3 | Single-channel mode in the MPEG-1 frame header |
+| WAV | A complete frame is two or three bytes in the supported integer layouts |
+| FLAC | STREAMINFO describes one channel |
+| AAC-LC | One channel in the M4A, MP4 or ADTS description |
+| HE-AAC2 | The native PSP decoder plays its mono core |
+| MiniDisc ATRAC1 | One 212-byte sound unit per packet |
+| Opus in Ogg or Matroska, including WebM | One channel in OpusHead |
+
+```mermaid
+flowchart TD
+    A[Read the song header] --> B{Valid mono playback?}
+    B -->|Yes| C[Set the mono flag]
+    B -->|Stereo or unknown| D[Clear the flag]
+    C --> E[Copy result to the requesting screen]
+    D --> E
+    E --> F[Browse row after the group completes]
+    E --> G[Now Playing song after selection]
+    F --> H[Choose the theme pictures]
+    G --> H
+```
+
+The [file worker](005-file-worker.md#read_badges) reads the same bytes
+it already needed for each song. The [renderer](003-now-playing.md#song_badges)
+uses the existing MONO image and independent selected image. No sample
+comparison, new file read or additional texture is needed.
+
+**Automated verification.** The release player passed eleven PPSSPP
+checks. The mixed MP3 and Opus folder showed the correct badges on
+both tabs. WAV, FLAC and ATRAC covered mono and stereo rows. The six LC
+checks covered M4A, audio-only MP4 and ADTS with both channel layouts.
+The HE test retained the v2 warning. The clean build checked both
+AAC-LC images in the existing 16 KiB sheet.
+
+**PSP-3000 review.** The listener confirmed that the badges worked in
+the PSPLink build opened on AAC MP4. This was an overall verdict.
+The installed Game launch and individual non-AAC formats were not
+confirmed separately on hardware.
+
+## FLAC recordings
+
+Open **Kaizin Formats → FLAC Checks**. Bouto should play in stereo.
+Aisai should have the same sound in both ears. Although both files
+contain 24-bit samples, each output sample on the PSP has 16 bits.
+The files themselves stay unchanged. These excerpts exercise the decoder.
+Their source was a previous test conversion, so listening cannot tell
+us how a native 24-bit master would compare with a 16-bit master.
+
+| Row | Excerpt | File | Expected badge |
+| --- | --- | --- | --- |
+| 1 | Bouto | 24-bit stereo | 44.1k |
+| 2 | Aisai | 24-bit mono | 48k |
+| 3 | Taikutsuwo Saienshinaide | 16-bit mono | 44.1k |
+| 4 | Yoruwahonoka | 16-bit stereo | 48k |
+
+[Browse](playback-review.md#audio_probe) reads the first 42 bytes.
+The first eight identify the file and the first metadata block.
+The next 34 are [STREAMINFO](https://www.rfc-editor.org/rfc/rfc9639.html#section-8.2),
+the description of the recording. Its packed fields store one less
+than the channel count and bit depth. A stereo 24-bit file stores 1
+and 23. Only the decoder needs libFLAC, so scrolling through filenames
+uses the same small header check even when no module is loaded.
+
+```mermaid
+flowchart TD
+    A[Browse reads STREAMINFO] --> C{Supported layout?}
+    B[Cross opens FLAC with libFLAC] --> C
+    C -->|No| D[Leave badges blank and reject playback]
+    C -->|Yes in Browse| E[Show source rate, FLAC and chip]
+    C -->|Yes on Play| F[Read one frame and verify its layout]
+    F --> G[Use both channels or read mono twice]
+    G --> H[Keep the high 16 bits for each ear]
+    H --> I[Fill the next stereo output bank]
+```
+
+Both paths call [flac_format_supported](playback-review.md#flac_format_supported).
+A rejected file stays in the list. Pressing × on it reports a playback
+error. A supported header can still be followed by corrupt audio, so
+[flac_frame](playback-review.md#flac_frame) checks every frame too.
+It reads directly from libFLAC's temporary arrays into the existing
+18 KiB stereo buffer. The 512 KiB module heap limit and both 4 KiB
+output banks are unchanged. The [test](003-playback-tests.md#flac-layouts)
+checks positive and negative sample values and the next valid song.
+
+**PSP-3000 listening check.** The listener confirmed all four excerpts
+worked in YAPMP through PSPLink. The clean standalone package shipped
+the same FLAC module. Its EBOOT passed in PPSSPP. A Game menu launch on
+the console has not been tested for these four files.
+
+## WAV recordings
+
+Open **Kaizin Formats → WAV Checks**. Each row plays for 42 seconds.
+When Yoku changes to Gunjo Sanka, the music should move to the center
+and stay audible in both ears. The test uses conversions of local FLAC
+excerpts. These files check compatibility, not the quality of an original
+24-bit recording.
+
+| Song | Input | Rate badge | Bytes per instant on disk |
+| --- | --- | --- | ---: |
+| Yoku | 24-bit stereo | 44.1k | 6 |
+| Gunjo Sanka | 24-bit mono | 48k | 3 |
+| Avant | 16-bit mono | 44.1k | 2 |
+| Ao No Waltz | 16-bit stereo | 48k | 4 |
+
+One instant is called a frame. At 48 kHz, five seconds of Gunjo Sanka
+take 240,000 frames × 3 bytes = 720,000 bytes. The same time in Ao No
+Waltz takes 960,000 bytes. Both produce 240,000 left and right pairs.
+This is why the player reads the frame width again when it opens a song.
+Browse and playback have separate files and never share a seek position.
+
+```mermaid
+flowchart TD
+    B[Browse reads a filename] --> H[audio_wave checks the header]
+    P[Press Cross to play] --> H
+    H -->|Unsupported| X[Blank badges in Browse or Cannot play on selection]
+    H -->|Browse| T[Divide data bytes by frame width for duration]
+    H -->|Playback| S[pcm_open skips saved seconds × rate × frame width]
+    S --> R[pcm_read requests up to 1024 frames]
+    R -->|4 bytes| D[Read stereo directly]
+    R -->|2, 3 or 6 bytes| C[read_wave converts up to 256 frames at once]
+    D --> O[Send one bank of 16-bit pairs to the PSP]
+    C --> O
+```
+
+The [header check](playback-review.md#wave_frame_bytes) verifies the
+[frame alignment](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatex).
+For an [extended WAV header](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible)
+it also checks the integer PCM identifier, full sample precision and
+speaker positions. An unspecified speaker mask is allowed. Floating point,
+compressed audio, surround, 24 bits stored in 32 bits and other rates
+remain unsupported. The reader checks up to 128 sections for the music.
+
+The [conversion](playback-review.md#read_wave) keeps the two most
+significant bytes of each 24-bit sample. For example, the three bytes
+`80 00 20` become `00 20` in each ear for mono. This keeps the sign
+and level. The scratch array uses 256 × 6 = 1,536 bytes of audio thread
+stack and expires on return. The two existing 4 KiB speaker buffers
+stay in use. WAV needs no decoder module or extra heap allocation.
+
+**Verification.** See the [sample checks and bookmark test](003-playback-tests.md#wav-layouts).
+The listener confirmed playback and sound on the PSP-3000 through PSPLink.
+The exact left and right values were checked in PPSSPP. A separate
+Game menu launch on the console remains untested for these recordings.
+
+**Avant listening retest.** The listener found the mono excerpt less
+sharp than the original. For comparison, play track 14 in **WAV 44100**
+from 00:36. This matches 00:01 in the mono excerpt. Comparing the next
+40 seconds skips both fades. In the local files, all 1,764,000 mono
+samples matched the average of left and right within half a 16-bit step.
+The mono file measured 0.6 dB quieter overall and 1.7 dB quieter through
+a 2 kHz high-pass filter, relative to the average energy of the stereo
+channels. These measurements describe the files before PSP playback.
 
 ## What the numbers mean
 
 At 48 kHz the speakers need 48,000 pairs of left and right samples every
 second. A pair of 16-bit values takes four bytes. At this rate one second
-of WAV audio occupies 192,000 bytes before headers. A 320 kbps MP3 uses
+of stereo 16-bit WAV audio occupies 192,000 bytes before headers. A 320 kbps MP3 uses
 about 40,000 bytes per second. FLAC storage depends on the material.
 
 | Input for this comparison | How the player gets pairs | Pairs in a regular submission |
@@ -21,8 +218,8 @@ about 40,000 bytes per second. FLAC storage depends on the material.
 | Native stereo FLAC with 16 bits per channel | CPU through libFLAC | 1,024 |
 
 The comparison runs at 44,100 and 48,000 Hz. The PCM reader accepts FLAC frames
-up to 4,608 pairs. Other channel layouts, depths, rates, compressed WAV
-and extensible WAV are outside this comparison. The MP3 decoder still
+up to 4,608 pairs. See the separate [WAV](#wav-recordings) and
+[FLAC](#flac-recordings) checks for mono and 24-bit input. The MP3 decoder still
 accepts its existing formats. The new path adds two 4 KiB output banks.
 Only the loaded FLAC module holds an 18 KiB frame plus libFLAC's workspace.
 These figures exclude library code, internal allocations and file buffers.
@@ -43,12 +240,18 @@ AT3 submits 1,024 pairs per call and AT3+ submits 2,048 at the same
 
 ## AAC in M4A and ADTS
 
+The [HE-AAC investigation](he-aac.md) measured the PSP decoder
+separately. The player uses the framed input method for HE and raw packets for LC.
+
+[Music-only MP4](aac-playback.md#music-only-mp4) follows the same table
+as M4A. Browse shows the AAC profile badge only after checking the sound track.
+
 The [standalone .aac reader](aac-playback.md#standalone-aac-with-adts-headers)
 uses the same decoder. In **AAC ADTS** the sizes travel with the packets.
 In **AAC M4A** the player follows a separate size table.
 
 Choose **Kaizin Formats → AAC M4A**. The two songs have different rates.
-Look for AAC beside 44.1k or 48k, with no CPU warning. The application
+Look for AAC-LC beside 44.1k or 48k, with no CPU warning. The application
 reads the song table and the hardware handles the compressed audio.
 Follow the [file layout and decoder calls](aac-playback.md) for the
 exact supported subset and the [two-rate test](003-playback-tests.md#aac-in-browse).
@@ -114,7 +317,7 @@ licensing, playback continuity, CPU and memory costs before adopting it.
 
 ## What stays in RAM during an MP3
 
-Start PSPlayer, browse a FLAC album and play only MP3s. The two 4 KiB
+Start YAPMP, browse a FLAC album and play only MP3s. The two 4 KiB
 PCM output banks remain in the player. The FLAC decoder, its 18 KiB
 frame and libogg stay on disk. The first FLAC song loads a user module
 from `codecs/flac.prx` beside the executable. Install only the matching
@@ -136,7 +339,7 @@ flowchart TD
     G --> F
 ```
 
-Follow [load_flac](playback-review.md#load_flac) and [module_start](playback-review.md#module_start).
+Follow [load_software](playback-review.md#load_software) and [module_start](playback-review.md#module_start).
 The player lends a slot for the decoder's function address. Open takes a
 path and a whole-second bookmark. Read fills a block in player memory.
 [Close](playback-review.md#pcm_close) releases the song. If the next
@@ -190,12 +393,12 @@ inside the FLAC module. None of those three arrays requires malloc.
 
 ## Trace a song through the code
 
-1. [scan_folder](005-file-worker.md#scan_folder) reads each candidate
-   on the file worker. The [header probe](playback-review.md#audio_probe)
-   checks the speed before drawing. A readable extension can still have a
-   broken header. The player keeps its format badge and omits the speed.
-   Two 16-bit fields replace the old 32-bit directory flag. Each row still
-   takes 260 bytes on the PSP.
+1. [scan_folder](005-file-worker.md#scan_folder) publishes the sorted
+   names. [read_badges](005-file-worker.md#read_badges) then checks up
+   to eight songs per job. An unreadable header leaves the speed blank.
+   AAC, Opus, Vorbis and ATRAC also wait for confirmation before showing their format.
+   One byte shared by the folder and mono flags, a format byte and a two-byte rate follow the
+   256-byte name. Each row still takes 260 bytes on the PSP.
 2. [song_badges](003-now-playing.md#song_badges) uses the rate and file type
    to choose [Classic pictures](theme-design.md#song-rows-in-browse). The desktop
    [packer](functions/asset-tools.md#prepare) creates the sheet. The PSP
@@ -207,7 +410,7 @@ inside the FLAC module. None of those three arrays requires malloc.
    [decoder_open](playback-review.md#decoder_open) runs on the audio worker
    and directs WAV and FLAC to [pcm_open](playback-review.md#pcm_open).
 4. Try a five-second bookmark at 48 kHz. The first wanted pair is number
-   240,000 counting from zero. A WAV seek starts 960,000 bytes into the
+   240,000 counting from zero. A stereo 16-bit WAV seek starts 960,000 bytes into the
    data section. A FLAC seek can return part of a frame immediately.
    [flac_read](playback-review.md#flac_read) consumes those pairs before
    asking for another frame. Skipping them would cut off music on resume.

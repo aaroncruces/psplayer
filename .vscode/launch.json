@@ -10,7 +10,7 @@
       "cwd": "${workspaceFolder}"
     },
     {
-      "name": "PSPLink: Run psplayer",
+      "name": "PSPLink: Run YAPMP",
       "type": "node-terminal",
       "request": "launch",
       "command": "${workspaceFolder}/scripts/psplink-run.sh",
@@ -32,14 +32,14 @@
       "cwd": "${workspaceFolder}"
     },
     {
-      "name": "PPSSPP: Run psplayer",
+      "name": "PPSSPP: Run YAPMP",
       "type": "node-terminal",
       "request": "launch",
       "command": "PSPLAYER_PPSSPP_HOLD=1 ${workspaceFolder}/scripts/ppsspp-run.sh",
       "cwd": "${workspaceFolder}"
     },
     {
-      "name": "PSPLink: Debug psplayer",
+      "name": "PSPLink: Debug YAPMP",
       "type": "cppdbg",
       "request": "launch",
       "program": "${workspaceFolder}/tmp/psplayer.elf",

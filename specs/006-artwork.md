@@ -4,44 +4,76 @@
 
 ## When do we decode again?
 
-Play Kaizin, switch to Under Blue and return to Kaizin. The first
-two requests each produce one picture. For the third, the file worker
-checks Kaizin’s folder and reads the saved colors directly into the
-same RAM page. Closing PSPlayer and reopening it follows that same
-path. A second track within the current album skips even the disk lookup.
+Start Kaizin while the player is still checking your albums. The song can
+start immediately. On either tab, three moving dots beside **Art** mean the
+worker is preparing a picture. If Kaizin is missing its picture, the placeholder
+can fill in while the track keeps playing. Switch to Under Blue first and
+Kaizin's finished picture goes into the cache without replacing Under Blue.
 
 ```mermaid
 flowchart TD
-    A[Song selected] --> B{Same finished page in RAM?}
-    B -->|Yes| G[Draw 168 × 168 from the existing page]
-    B -->|No| C[Check all three folder filenames, sizes and dates]
-    C -->|None available| H[Use the placeholder and continue playback]
-    C -->|Picture available| D{Matching header and intact RGB565 rows?}
-    D -->|Yes| F[Make the finished rows visible to the graphics chip]
-    D -->|No| E[Load artwork.prx and try JPEG or PNG]
-    E --> I[Close files, release the private heap and unload the reader]
-    I -->|Complete| J[Try to save under cache/artwork/]
-    I -->|No usable picture| H
-    J -->|Even if saving fails| F
-    F --> G
+    A[Launch] --> B[File worker has a free turn]
+    B --> C{Another album with a song?}
+    C -->|No| D[Close directories and free scratch page]
+    C -->|Yes| E{Picture needs conversion?}
+    E -->|No| B
+    E -->|Yes| F{Enough free RAM?}
+    F -->|No| G[Keep folder and recheck RAM in one second]
+    G --> F
+    F -->|Yes| H[Show Art and borrow reader for one picture]
+    H --> I[Stop and unload reader]
+    I -->|Complete| J[Save under cache/artwork and update matching placeholder]
+    I -->|Interrupted| B
+    I -->|Broken picture| B
+    J -->|Budget reached| D
+    J -->|Room remains| B
+    K[Song selected] --> L{RAM page or verified saved rows?}
+    L -->|Yes| M[Show cover]
+    L -->|No| N[Keep playing with placeholder]
+    J -->|Still the selected album| M
 ```
 
-The first visit means the first song selected from a folder. Browsing a
-list makes no thumbnails. A cancelled conversion publishes no partial
-rows. A missing image module still allows existing cache hits and music.
-The file worker is the only caller. It borrows the reader on its existing
-64 KiB stack. The audio and drawing threads never wait for a picture in
-their update loops.
+[file_worker_poll](005-file-worker.md#file_worker_poll) gives folder lists,
+song details and badges priority. One idle turn walks at most 64 directory
+entries or checks one folder. The worker checks the optional demo first,
+then follows Browse's first accessible music root, including nested folders.
+A supported filename is enough to identify an album. Photos alone do not
+trigger conversion. One directory handle stays open per level until the
+walk returns to the parent or the worker exits.
+
+The walk runs once. A skip or a new folder request can interrupt a reader
+between rows. Its folder stays pending until the worker gets another turn.
+After the walk finishes, a missing or changed picture waits until relaunch.
+A cache hit checks all saved rows, so a cold launch can read up to the cache
+budget even when no conversion is needed. Song selection alone never loads
+the reader. A second song on the same displayed page skips even the disk read.
 
 ### What stays in memory?
 
-The player keeps its usual 128 KiB page in system RAM. The GPU still
-draws the same square. No extra VRAM is needed. On a miss, the [module
-interface](../src/audio/artwork.h) passes a function address to the worker.
-The reader gets a pointer to the player's pixels. Its own 12 MiB heap
-reservation can therefore disappear immediately after the conversion.
-Even a small PNG temporarily uses that reservation. The actual number of
-bytes used by each library varies with the image.
+The graphics chip reads the usual 128 KiB page from system RAM. During the
+walk a separate 128 KiB scratch page and about 5 KiB of directory state
+come from the player's existing 4 MiB heap. This keeps the displayed cover
+safe while the worker checks another album. There is no additional VRAM.
+A failed scratch allocation postpones the walk. A missing reader leaves
+music and valid entries available.
+
+[cover_has_room](#cover_has_room) checks the PSP's available user memory
+before each reader load. The 12 MiB private heap plus a 1 MiB allowance
+for code and data must fit together. The player also leaves 6 MiB free
+for audio and system work. These are conservative admission thresholds.
+They do not reserve RAM or guarantee that a later allocation will succeed.
+
+| Free in total | Largest gap | Result |
+| ---: | ---: | --- |
+| 20 MiB | 10 MiB | Wait for a continuous block of at least 13 MiB |
+| 15 MiB | 14 MiB | Wait for at least 19 MiB free in total |
+| 20 MiB | 14 MiB | Try the reader and check the 6 MiB margin again after startup |
+
+If a check fails, the worker keeps the current album and checks RAM at most
+once per second. Later albums wait behind it. Folder and song requests can
+still read existing cache entries. A reader that starts is stopped and
+unloaded before the worker saves the rows. The dots stop too. A load or
+decode failure leaves a placeholder until the next launch.
 
 ### What stays on the card?
 
@@ -60,14 +92,16 @@ At a compile-time budget of 64 MiB, 770 files fit by byte count.
 Reserve one place for `pending.tmp`, leaving 769 albums. This counts
 file contents. Filesystem allocation units and directory entries can
 occupy additional card space. A list of 769 numbers costs 3,076 bytes in
-RAM. Each visit moves its number to the newest end. When full, evict
+RAM. To avoid repeatedly evicting the first albums on every startup, the
+walk stops after 769 usable pictures including cache hits. Albums beyond
+that point can still use existing entries. Each verified visit moves its number to the newest end. When full, evict
 the least recently visited entry. Across restarts the untouched entries
 start in directory order to avoid writing access history to the card.
 
 Replacing or removing a source is checked on the next folder change
 or relaunch. A replacement preserving both the size and the filesystem
 timestamp can evade this check. Clearing the cache while the app is closed
-forces regeneration. A missing or damaged entry is rebuilt on selection.
+forces regeneration. Startup repairs missing or damaged entries within the same budget.
 An interrupted replacement may require another conversion. The originals
 are opened for reading only.
 
@@ -92,7 +126,8 @@ we can change the original without changing the picture on the LCD.
    search. Reading the title cannot move the audio thread's place in the
    song because the two threads open the file separately.
 3. If the complete picture for this folder is still in memory, reuse it.
-   Otherwise check the saved header and rows. On a miss the module
+   Otherwise check the saved header and rows. Only the startup walk can
+   repair a miss. When there is enough memory, the module
    tries `cover.jpg`, `cover.jpeg` and `cover.png` in that order.
    The first byte selects a decoder. Large JPEGs are reduced during
    decoding. PNG keeps its 512-pixel limit on each edge.
@@ -143,15 +178,274 @@ decoder call. The pixel array lives throughout the program, but its
 contents can change on a new request. The static region describes where
 to look in that array. Copying a region pointer never copies the pixels.
 The folder name is a cache key. Editing the image in place requires a
-different folder selection or a restart to see the change.
+new startup pass to generate the updated picture.
 
 ## Functions in reading order
 
-Begin at [cover_load](#cover_load). Follow a hit into [read_cover](#read_cover)
-or a miss through [make_cover](#make_cover), [read_artwork](#read_artwork)
-and [save_cover](#save_cover). The functions below show each step in full.
+Begin at [cover_step](#cover_step) during startup or [cover_load](#cover_load)
+when choosing a song. Both call [fetch_cover](#fetch_cover). Only the startup
+path can continue through [make_cover](#make_cover), [read_artwork](#read_artwork)
+and [save_cover](#save_cover).
 
-### [`read_cover`](../src/audio/cover.c#L204)
+### [`cover_step`](../src/audio/cover.c#L499)
+
+Follow Artist/01 and Artist/02. When the first song in 01 appears, save the folder
+and return to main. The next free turn checks the picture. A skip can interrupt
+that check and leave 01 pending. Once the check finishes, later songs in 01
+cost no further conversions. Closing 01 leaves the Artist cursor ready for 02.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+CoverProgress cover_step(const atomic_uint *cancelled, const TextureRegion **ready) {
+    *ready = NULL; /* Most turns have nothing new to display. */
+    /* Allocate once. Zero counts mean no open directories or pending work. */
+    if (!scan) {
+        scan = calloc(1, sizeof(*scan));
+        /* Even without scratch space, playback can use existing cache files. */
+        if (!scan) return COVER_WAIT;
+        SceIoStat info = {0};
+        /* The bundled demo lives outside the normal music tree. */
+        if (sceIoGetstat("demo/track.mp3", &info) >= 0) {
+            strcpy(scan->folder, "demo");
+            scan->pending = 1;
+        }
+    }
+    /* Finish the previous discovery before moving its directory cursor. */
+    if (scan->pending) {
+        /* While waiting, check only RAM. A healthy entry on the first
+         * visit works with any amount of free module space. */
+        if (scan->waiting && !cover_has_room()) return COVER_WAIT;
+        int found = fetch_cover(scan->folder, cancelled, scan->scratch, 1);
+        /* A fragmented heap can recover when a software decoder unloads. */
+        scan->waiting = found < 0;
+        /* Ask main for a one-second delay so we never spin on low RAM. */
+        if (scan->waiting) return COVER_WAIT;
+        /* A skip may have stopped a JPEG halfway through. Retry this
+         * folder after the user's request has received its reply. */
+        if (atomic_load_explicit(cancelled, memory_order_relaxed)) return COVER_MORE;
+        scan->pending = 0;
+        /* Update a placeholder only for the album still selected. Never
+         * overwrite a page that the graphics chip could be reading. */
+        if (found && !page_valid && !strcmp(scan->folder, cover_folder)) {
+            memcpy(pixels, scan->scratch, ART_ROWS);
+            sceKernelDcacheWritebackRange(pixels, ART_ROWS);
+            page_valid = 1;
+            *ready = &cover_region;
+        }
+        /* A walk longer than the cache could evict its own first album
+         * and redo the same writes on every launch. Count successful
+         * pictures, including hits. Empty folders consume no places. */
+        if (found && ++scan->pictures == ART_CAPACITY) {
+            cover_scan_close();
+            return COVER_DONE;
+        }
+        /* Leave any further directory reads for the next turn. */
+        return COVER_MORE;
+    }
+    /* Follow Browse's first accessible root, including its local fallback. */
+    if (!scan->depth) {
+        static const char *const roots[] = {MUSIC_ROOT, PSP_MUSIC_ROOT, "MUSIC"};
+        /* Move to the next layout only after an open fails. */
+        for (size_t i = 0; i < sizeof(roots) / sizeof(*roots); ++i) {
+            SceUID dir = sceIoDopen(roots[i]);
+            /* This root owns the rest of the walk. Ignore later aliases. */
+            if (dir >= 0) {
+                strcpy(scan->folder, roots[i]);
+                scan->level[0].dir = dir;
+                scan->depth = 1;
+                break;
+            }
+        }
+    }
+    /* Each read advances one directory or finishes it. The fixed budget
+     * gives a waiting title a turn even inside a very large album. */
+    for (int i = 0; scan->depth && i < 64; ++i) {
+        /* All open cursors stay valid for the next turn. */
+        if (atomic_load_explicit(cancelled, memory_order_relaxed)) return COVER_MORE;
+        int top = scan->depth - 1; /* Last occupied level, counting from zero. */
+        SceIoDirent item = {0};   /* Do not pass an old driver pointer back. */
+        /* A missing subfolder or an exhausted one both return to its parent. */
+        if (sceIoDread(scan->level[top].dir, &item) <= 0) {
+            sceIoDclose(scan->level[top].dir);
+            /* Only a child added a slash that we need to remove. */
+            if (--scan->depth) *strrchr(scan->folder, '/') = 0;
+            continue; /* There is no filename in this reply. */
+        }
+        item.d_name[sizeof(item.d_name) - 1] = 0;
+        /* Skip hidden names, especially the links to self and parent. */
+        if (item.d_name[0] == '.') continue;
+        /* Different PSP drivers identify folders in different fields. */
+        if (FIO_S_ISDIR(item.d_stat.st_mode) || FIO_SO_ISDIR(item.d_stat.st_attr)) {
+            size_t end = strlen(scan->folder); /* Where to restore the parent on failure. */
+            /* Reserve one slash and the final zero. Never open a truncated name. */
+            if (end + strlen(item.d_name) + 2 > sizeof(scan->folder)) continue;
+            scan->folder[end] = '/';
+            strcpy(scan->folder + end + 1, item.d_name);
+            SceUID dir = sceIoDopen(scan->folder);
+            /* A failed open leaves the parent ready for another sibling. */
+            if (dir < 0) scan->folder[end] = 0;
+            else {
+                /* This slot may still describe a previously visited sibling. */
+                scan->level[scan->depth].dir = dir;
+                scan->level[scan->depth++].checked = 0;
+            }
+        } else if (!scan->level[top].checked && audio_format(item.d_name) != AUDIO_UNKNOWN) {
+            /* A playable suffix identifies an album. Later songs share the
+             * same picture, but keep walking for possible subfolders. */
+            scan->level[top].checked = scan->pending = 1;
+            return COVER_MORE;
+        }
+    }
+    /* A full budget leaves work for later. No root means we are finished. */
+    if (scan->depth) return COVER_MORE;
+    cover_scan_close();
+    return COVER_DONE;
+}
+```
+
+</details>
+
+### [`cover_has_room`](../src/audio/cover.c#L283)
+
+Try two 10 MiB gaps. The sum exceeds 19 MiB, but neither gap can hold
+13 MiB together. The worker keeps its place and retries the RAM check
+after a second without opening the image library.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static int cover_has_room(void) {
+    const unsigned int reader = (ARTWORK_HEAP_KIB + 1024u) * 1024u;
+    /* A short total already rules out conversion. Otherwise test the gap. */
+    return sceKernelTotalFreeMemSize() >= reader + ART_RESERVE &&
+           sceKernelMaxFreeMemSize() >= reader;
+}
+```
+
+</details>
+
+### [`fetch_cover`](../src/audio/cover.c#L366)
+
+Imagine a cover.png with a newer date than the saved header. With prepare
+zero the song gets a placeholder. With prepare one the startup job can
+load the reader, make the new colors and attempt a save. Either way the
+source stays in the music folder and all writes go beside the executable.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static int fetch_cover(const char *folder, const atomic_uint *cancelled,
+                       unsigned short *page, int prepare) {
+    static const char *const names[ARTWORK_SOURCES] = {"cover.jpg", "cover.jpeg", "cover.png"};
+    char storage[ARTWORK_SOURCES][MP3_PATH_SIZE]; /* Paths live until the reader returns. */
+    const char *paths[ARTWORK_SOURCES];          /* Empty string for each missing source. */
+    CoverHeader header;
+    memset(&header, 0, sizeof(header)); /* Includes unused path bytes and padding. */
+    strcpy(header.key.folder, folder);
+    header.key.version = ARTWORK_VERSION;
+    header.key.side = COVER_SIZE;
+    header.key.stride = COVER_TEXTURE_SIZE;
+    /* The reader has its own C runtime and working directory. Give it
+     * device-qualified paths even for the relative demo beside EBOOT.
+     * A real album already begins with a device such as ms0:. */
+    char base[MUSIC_PATH_SIZE] = "";
+    if (!strchr(folder, ':')) {
+        /* Without a known starting directory the demo path is ambiguous. */
+        if (!getcwd(base, sizeof(base) - 1) || !base[0]) return 0;
+        /* Only append a slash when the directory is below the root. */
+        if (base[strlen(base) - 1] != '/') strcat(base, "/");
+    }
+    int found = 0; /* An album without any picture never needs a module. */
+    /* Record all three candidates. A newly added cover.jpg must replace
+     * even a still-valid cover.png on our next visit. */
+    for (int i = 0; i < ARTWORK_SOURCES; ++i) {
+        paths[i] = "";
+        int length = snprintf(storage[i], sizeof(storage[i]), "%s%s/%s", base, folder, names[i]);
+        /* Never open an incomplete path. Another name may still fit. */
+        if (length < 0 || (size_t)length >= sizeof(storage[i])) continue;
+        SceIoStat info = {0}; /* Ask the filesystem for size and date without reading pixels. */
+        /* An empty or absent file cannot supply an image signature. */
+        if (sceIoGetstat(storage[i], &info) < 0 || info.st_size <= 0) continue;
+        paths[i] = storage[i];
+        header.key.source[i].bytes = info.st_size;
+        header.key.source[i].changed = info.sce_st_mtime;
+        found = 1;
+    }
+    /* Skip the cache entirely when no image remains in this album. */
+    if (!found || atomic_load_explicit(cancelled, memory_order_relaxed)) return 0;
+    unsigned int id = cover_hash(folder, strlen(folder));
+    char path[sizeof(ART_DIRECTORY "/00000000.art")];
+    snprintf(path, sizeof(path), ART_DIRECTORY "/%08x.art", id);
+    /* Count a verified folder as visited so later repairs evict older,
+     * unchecked entries first. A second song can still reuse the RAM page. */
+    if (read_cover(path, &header.key, page)) {
+        /* A failed directory listing still leaves a verified picture. */
+        if (index_covers()) remember_cover(id);
+        return 1;
+    }
+    /* This is the boundary between playback and the startup converter. */
+    if (!prepare) return 0;
+
+    int complete = make_cover(paths, cancelled, page);
+    /* Incomplete rows and interrupted conversions must never reach disk. */
+    if (complete == 1 && !atomic_load_explicit(cancelled, memory_order_relaxed))
+        save_cover(path, id, &header, page);
+    /* End the animation even if loading, decoding or saving failed. */
+    atomic_store_explicit(&converting, 0, memory_order_relaxed);
+    return complete;
+}
+```
+
+</details>
+
+### [`cover_scan_close`](../src/audio/cover.c#L478)
+
+Exit while RAM is scarce inside Artist/01. The three handles for 01,
+Artist and the music root are still open. Decrementing depth before
+indexing closes each one exactly once, then frees the scratch page.
+The page currently visible on screen lives separately.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+void cover_scan_close(void) {
+    /* An early exit before the first idle turn has nothing to release. */
+    if (!scan) return;
+    /* Move back one level per close. Zero means no parent remains. */
+    while (scan->depth) sceIoDclose(scan->level[--scan->depth].dir);
+    free(scan);
+    scan = NULL;
+}
+```
+
+</details>
+
+### [`cover_spinner`](../src/audio/cover.c#L613)
+
+At 375,000 microseconds the fourth position leads the arc. At 500,000
+the fifth leads. When conversion ends the main loop receives zero and
+repaints the footer once. Waiting for memory leaves the footer clear.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+unsigned int cover_spinner(void) {
+    /* An idle worker needs no timer query or extra frame. */
+    if (!atomic_load_explicit(&converting, memory_order_relaxed)) return 0;
+    /* Remainders start at zero. Add one to reserve zero for idle. */
+    return 1 + (sceKernelGetSystemTimeLow() / 125000u) % 8;
+}
+```
+
+</details>
+
+### [`read_cover`](../src/audio/cover.c#L212)
 
 Imagine the size matches but a single color changed on disk. Reading exactly 86,016 bytes would still succeed. Comparing the checksum makes that damage a miss, so the worker can rebuild the square.
 
@@ -159,7 +453,7 @@ Imagine the size matches but a single color changed on disk. Reading exactly 86,
 <summary>Read the full function</summary>
 
 ```c
-static int read_cover(const char *path, const CoverKey *key) {
+static int read_cover(const char *path, const CoverKey *key, unsigned short *page) {
     int file = sceIoOpen(path, PSP_O_RDONLY, 0);
     /* The first visit normally has no saved file. */
     if (file < 0) return 0;
@@ -168,8 +462,8 @@ static int read_cover(const char *path, const CoverKey *key) {
      * the tail of the last album with the beginning of this one. */
     int valid = sceIoRead(file, &header, sizeof(header)) == sizeof(header) &&
                 !memcmp(&header.key, key, sizeof(*key)) &&
-                sceIoRead(file, pixels, ART_ROWS) == ART_ROWS &&
-                header.checksum == cover_hash(pixels, ART_ROWS);
+                sceIoRead(file, page, ART_ROWS) == ART_ROWS &&
+                header.checksum == cover_hash(page, ART_ROWS);
     sceIoClose(file);
     /* Only matching, complete rows let the caller skip the decoder. */
     return valid;
@@ -178,15 +472,15 @@ static int read_cover(const char *path, const CoverKey *key) {
 
 </details>
 
-### [`make_cover`](../src/audio/cover.c#L272)
+### [`make_cover`](../src/audio/cover.c#L304)
 
-Keep the page in the player. The file worker lends it to the reader for one call and can give the module back before saving a single byte. A missing reader only costs a picture on a cache miss.
+Keep the scratch page in the player. The file worker lends it to the reader for one call and can give the module back before saving a single byte. A missing reader only costs a picture on a cache miss.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-static int make_cover(const char *const *paths, const atomic_uint *cancelled) {
+static int make_cover(const char *const *paths, const atomic_uint *cancelled, unsigned short *page) {
     /* Keep an ID across calls only if the PSP refused cleanup. Never
      * accumulate copies of the module after repeated failed unloads. */
     static SceUID module = -1;
@@ -205,15 +499,22 @@ static int make_cover(const char *const *paths, const atomic_uint *cancelled) {
         /* A root such as host0:/ already has the separator. */
         if (path[length - 1] != '/') path[length++] = '/';
         memcpy(path + length, suffix, sizeof(suffix));
+        /* Recheck after any source and cache reads. Sound may have
+         * claimed a block since the last check. Keep this album pending. */
+        if (!cover_has_room()) return -1;
+        /* Only a real attempt needs an animation. The caller clears it on return. */
+        atomic_store_explicit(&converting, 1, memory_order_relaxed);
         module = sceKernelLoadModule(path, 0, NULL);
         /* The song remains playable even if the reader is missing. */
         if (module < 0) return 0;
         ArtworkLink link = { ARTWORK_VERSION, &entry };
         int result = sceKernelStartModule(module, sizeof(link), &link, &status, NULL);
         started = result >= 0 && status == 0;
-        /* The module can decline a mismatched version. In every case
-         * follow the cleanup path below, including a broken JPEG. */
-        if (started && entry) complete = entry(paths, cancelled, pixels);
+        /* Sound may have started between the check and module startup.
+         * Give the heap back immediately if our margin disappeared. */
+        if (started && sceKernelTotalFreeMemSize() < ART_RESERVE) complete = -1;
+        /* Only a running reader with a valid address may write the page. */
+        else if (started && entry) complete = entry(paths, cancelled, page);
     }
     /* Stop releases the private heap. The finished page lives elsewhere. */
     if (started) {
@@ -230,15 +531,15 @@ static int make_cover(const char *const *paths, const atomic_uint *cancelled) {
 
 </details>
 
-### [`save_cover`](../src/audio/cover.c#L231)
+### [`save_cover`](../src/audio/cover.c#L240)
 
-A full card may accept the header and only half the rows. Write them under a temporary name. Only a successful close after both full writes permits replacement. Rendering can use the RAM page either way.
+A full card may accept the header and only half the rows. Write them under a temporary name. Only a successful close after both full writes permits replacement. The currently selected album can use the finished rows either way.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-static void save_cover(const char *path, unsigned int id, CoverHeader *header) {
+static void save_cover(const char *path, unsigned int id, CoverHeader *header, const unsigned short *page) {
     /* Existing directories are fine. Opening the temporary file below
      * is the real test of whether the application folder is writable. */
     sceIoMkdir("cache", 0777);
@@ -246,13 +547,13 @@ static void save_cover(const char *path, unsigned int id, CoverHeader *header) {
     /* Without a complete listing we cannot enforce the storage budget. */
     if (!index_covers()) return;
     int file = sceIoOpen(ART_PENDING, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0666);
-    /* A read-only installation can still display the new square. */
+    /* A read-only installation can still update the selected album. */
     if (file < 0) return;
-    header->checksum = cover_hash(pixels, ART_ROWS);
+    header->checksum = cover_hash(page, ART_ROWS);
     /* A short header leaves no usable place for the rows. Always close
      * the handle, even if the first write already failed. */
     int full = sceIoWrite(file, header, sizeof(*header)) == sizeof(*header) &&
-               sceIoWrite(file, pixels, ART_ROWS) == ART_ROWS;
+               sceIoWrite(file, page, ART_ROWS) == ART_ROWS;
     int closed = sceIoClose(file);
     /* Only a complete temporary file can replace a stale or damaged one.
      * Some PSP filesystems require the old name to be free before rename. */
@@ -270,7 +571,7 @@ static void save_cover(const char *path, unsigned int id, CoverHeader *header) {
 
 </details>
 
-### [`index_covers`](../src/audio/cover.c#L132)
+### [`index_covers`](../src/audio/cover.c#L139)
 
 Every entry costs one number in the player, four bytes. On the first visit count the existing names so we can enforce the budget without listing the whole directory for every album.
 
@@ -309,7 +610,7 @@ static int index_covers(void) {
 
 </details>
 
-### [`remember_cover`](../src/audio/cover.c#L170)
+### [`remember_cover`](../src/audio/cover.c#L177)
 
 Start with A, B, C and visit A again. Sliding B and C to the left gives B, C, A. If we need space next, B goes first. These moves happen in RAM, with no access-time file to update.
 
@@ -343,7 +644,7 @@ static int remember_cover(unsigned int id) {
 
 </details>
 
-### [`cover_hash`](../src/audio/cover.c#L110)
+### [`cover_hash`](../src/audio/cover.c#L117)
 
 Try two paths with the same final folder name under different artists. All the earlier letters also contribute to the filename. The full path in the header protects against an accidental match.
 
@@ -366,87 +667,28 @@ static unsigned int cover_hash(const void *data, size_t size) {
 
 </details>
 
-### [`cover_load`](../src/audio/cover.c#L325)
+### [`cover_load`](../src/audio/cover.c#L438)
 
-The folder name written in cover_folder is our promise that every visible
-pixel belongs to that folder. Suppose we start replacing album A with B and
-the read fails halfway. The memory now contains pieces of both. Erasing A's
-name before the first write makes sure neither album can claim that
-half-written picture.
-
-Try cover.jpg, then cover.jpeg, then cover.png. Only a successful read earns a new folder
-name. The next song in that folder can use the same picture immediately.
-Replacing the file on disk while staying in that folder will not change the
-picture until we load it again.
+Try switching from A to B when B has only half a cache file. The worker
+records B as the requested folder but leaves page_valid clear. Now neither
+album can display the mixed rows. If startup supplies a complete B before
+you switch again, only its picture arrives. No track labels get replaced.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 const TextureRegion *cover_load(const char *folder, const atomic_uint *cancelled) {
-    /* The worker must leave a superseded request unpublished. */
+    /* An obsolete request must leave the current choice alone. */
     if (atomic_load_explicit(cancelled, memory_order_relaxed)) return NULL;
-    /* A second song in the current album needs no filesystem access here. */
-    if (!strcmp(folder, cover_folder)) return &cover_region;
-    cover_folder[0] = 0;
-
-    static const char *const names[ARTWORK_SOURCES] = {"cover.jpg", "cover.jpeg", "cover.png"};
-    char storage[ARTWORK_SOURCES][MP3_PATH_SIZE]; /* Paths live until the reader returns. */
-    const char *paths[ARTWORK_SOURCES];          /* Empty string for each missing source. */
-    CoverHeader header;
-    memset(&header, 0, sizeof(header)); /* Includes unused path bytes and padding. */
-    strcpy(header.key.folder, folder);
-    header.key.version = ARTWORK_VERSION;
-    header.key.side = COVER_SIZE;
-    header.key.stride = COVER_TEXTURE_SIZE;
-    /* The reader has its own C runtime and working directory. Give it
-     * device-qualified paths even for the relative demo beside EBOOT.
-     * A real album already begins with a device such as ms0:. */
-    char base[MUSIC_PATH_SIZE] = "";
-    if (!strchr(folder, ':')) {
-        /* Without a known starting directory the demo path is ambiguous. */
-        if (!getcwd(base, sizeof(base) - 1) || !base[0]) return NULL;
-        /* Only append a slash when the directory is below the root. */
-        if (base[strlen(base) - 1] != '/') strcat(base, "/");
-    }
-    int found = 0; /* An album without any picture never needs a module. */
-    /* Record all three candidates. A newly added cover.jpg must replace
-     * even a still-valid cover.png on our next visit. */
-    for (int i = 0; i < ARTWORK_SOURCES; ++i) {
-        paths[i] = "";
-        int length = snprintf(storage[i], sizeof(storage[i]), "%s%s/%s", base, folder, names[i]);
-        /* Never open an incomplete path. Another name may still fit. */
-        if (length < 0 || (size_t)length >= sizeof(storage[i])) continue;
-        SceIoStat info = {0}; /* Ask the filesystem for size and date without reading pixels. */
-        /* An empty or absent file cannot supply an image signature. */
-        if (sceIoGetstat(storage[i], &info) < 0 || info.st_size <= 0) continue;
-        paths[i] = storage[i];
-        header.key.source[i].bytes = info.st_size;
-        header.key.source[i].changed = info.sce_st_mtime;
-        found = 1;
-    }
-    /* Leave the old RAM key empty when no image remains in this album. */
-    if (!found || atomic_load_explicit(cancelled, memory_order_relaxed)) return NULL;
-    unsigned int id = cover_hash(folder, strlen(folder));
-    char path[sizeof(ART_DIRECTORY "/00000000.art")];
-    snprintf(path, sizeof(path), ART_DIRECTORY "/%08x.art", id);
-    /* A hit comes with the correct stride. Only update the order in RAM. */
-    if (read_cover(path, &header.key)) {
-        /* A failed listing must never hide an otherwise good picture. */
-        if (index_covers()) remember_cover(id);
-    } else {
-        /* A failed decode may leave partial rows. Neither save nor show them. */
-        if (!make_cover(paths, cancelled) ||
-            atomic_load_explicit(cancelled, memory_order_relaxed)) return NULL;
-        save_cover(path, id, &header);
-    }
-    /* Main might have changed songs during a slow Memory Stick operation. */
-    if (atomic_load_explicit(cancelled, memory_order_relaxed)) return NULL;
-    /* The graphics chip reads RAM directly. Flush the 168 complete rows
-     * including their padding, then label the page for the next track. */
-    sceKernelDcacheWritebackRange(pixels, ART_ROWS);
+    /* Only a complete picture makes the fast path safe. */
+    if (page_valid && !strcmp(folder, cover_folder)) return &cover_region;
     strcpy(cover_folder, folder);
-    /* The region describes a crop. Returning its address copies no colors. */
+    page_valid = fetch_cover(folder, cancelled, pixels, 0) == 1;
+    /* Never give the graphics chip a partial or superseded read. */
+    if (!page_valid || atomic_load_explicit(cancelled, memory_order_relaxed)) return NULL;
+    /* Flush the CPU's latest colors to RAM before the graphics chip reads. */
+    sceKernelDcacheWritebackRange(pixels, ART_ROWS);
     return &cover_region;
 }
 ```

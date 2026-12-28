@@ -2,7 +2,7 @@
  * @file artwork.c
  * @brief Make the square picture for an album the player has never seen.
  *
- * On a cache miss the file worker loads this PSP module. module_start()
+ * During startup, on a cache miss with enough free RAM, the file worker loads this PSP module. module_start()
  * hands back read_artwork(). That function runs on the same file worker,
  * so the audio thread can continue filling the speakers. A broken JPEG
  * can still give way to a usable PNG. Only a complete square counts.
@@ -38,7 +38,7 @@
  * progressive estimate leaves another 3 MiB for tables, file buffers
  * and allocator overhead. No part of this heap backs the final page. */
 PSP_MODULE_INFO("PSPlayerArt", PSP_MODULE_USER, 1, 0);
-PSP_HEAP_SIZE_KB(12 * 1024);
+PSP_HEAP_SIZE_KB(ARTWORK_HEAP_KIB);
 
 /* A module has no main(). Pair the SDK startup and shutdown hooks here
  * so its file handles, heap and locks live for just this conversion. */

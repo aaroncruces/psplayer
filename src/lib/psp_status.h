@@ -10,6 +10,8 @@
  *
  * Now Playing keeps a copy of these three readings. It can compare them with
  * the next reading before asking main to draw the screen again.
+ * Main calls psp_status_init() once before polling and psp_status_shutdown()
+ * after the last poll. Opening a new track does not change the reader.
  */
 #pragma once
 
@@ -39,3 +41,21 @@ typedef struct psp_status {
  *         and HOLD indications available.
  */
 PspStatus psp_status_read(int hold);
+
+/**
+ * @brief Connect the volume meter before the first screen is drawn.
+ *
+ * Call once from main before starting workers. A card installation
+ * loads the reader beside the app. PSPLink can supply it before main.
+ * If neither works, the jack and HOLD readings still remain available.
+ */
+void psp_status_init(void);
+
+/**
+ * @brief Give back only the meter modules the player loaded itself.
+ *
+ * Call on the main thread after the last screen update. Pausing, changing
+ * songs and sleeping leave the meter in place. PSPLink owns its reader
+ * until reset, so exiting a test cannot unload someone else's module.
+ */
+void psp_status_shutdown(void);

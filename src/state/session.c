@@ -3,10 +3,16 @@
  * @brief Return to the last song even if its position in the album changed.
  *
  * Suppose you play B.mp3, move the highlight to C.mp3 and quit. Main
- * remembers B when sound starts and adds the active tab on exit. Next
+ * remembers B when sound starts and saves its time on exit. Next
  * launch we check the saved path, ask the file worker for that album
  * and look for B by name. Adding A.mp3 moves B down one row. Removing
- * B sends the listener back to Browse without choosing a substitute.
+ * B leaves Now Playing empty. Browse can still show the music root.
+ *
+ * For example, 01:58 becomes seconds=118 under [session] alongside
+ * path=ms0:/MUSIC/Piano/B.mp3. The path uses the same filename bytes
+ * as the card, even if the current font cannot display the title.
+ * On the first launch after an upgrade, an old binary bookmark can
+ * supply both values. The next normal exit completes the conversion.
  *
  * Main alone owns the bookmark. Each open file is closed in the same
  * call. Only the normal exit path writes, always beside the settings,
@@ -17,52 +23,114 @@
 #include "audio/folder_queue.h"
 #include "files/file_worker.h"
 #include "screens/file_browser_screen.h"
+#include "lib/store.h"
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
-/* Relative to the running game, also when PSPLink serves it from the PC. */
-#define BOOKMARK "store/session.bin"
+/* Both paths are relative to the application. PSPLink keeps its own
+ * store on the host. Only the INI file receives new bookmarks. */
+#define BOOKMARK "store/session.ini"
+#define OLD_BOOKMARK "store/session.bin"
 
-/* The time immediately precedes the path, with a final zero so a short
- * write cannot silently turn a long name into a different valid one.
+/* The caller borrows no strings from a closed file. Keep the selected
+ * name until exit, even while Browse lists a different album.
  *
- *    0   1   2   3   4..7      8                           8 + strlen(path)
- *   [P] [S] [1] [P] [seconds] [ms0:/MUSIC/Piano/B.mp3 ...] [0]   end excluded after 0
- *    version     P for player or B for Browse
- *
- * Keep this byte array on main for the whole run. Only write its used
- * prefix. The final extra byte lets us detect an overlong file on read. */
-static char record[8 + MP3_PATH_SIZE + 1];
-static char *const song = record + 8;
-/* A successful scan still needs a matching MP3 before it is safe to save. */
-static int remembered;
-/* The PSP and the emulator both store four bytes per unsigned integer. */
-_Static_assert(sizeof(unsigned int) == 4, "Bookmark seconds occupy four bytes");
+ *   path=       album + slash + filename       CR LF   end
+ *   5 bytes     up to 1,279 bytes              2       1 zero in RAM
+ */
+_Static_assert(STORE_LINE_MAX >= MP3_PATH_SIZE + 7, "INI line must fit a complete song path");
+static char song[MP3_PATH_SIZE];
+static unsigned int saved_seconds; /* Startup time for the song, before playback advances. */
+static int remembered;  /* Only a matching row or actual playback permits saving. */
+static int imported;    /* Keep the old file until the new one closes successfully. */
+static int played;      /* A confirmed start can change the song even at the same time. */
 
 /**
- * @brief Read one complete bookmark and queue a fresh album listing.
+ * @brief Recover the two lines that identify the song and its position.
  *
- * A saved name is input from a file. Check the exact root and each path
- * boundary before asking the worker to open anything. For example,
- * ms0:/MUSIC2 and ms0:/MUSIC/../PSP must both fail.
+ * Look up the path first. Rewind the same stream so either order of
+ * the two lines works. In seconds=118, the digits build up 1, then
+ * 11, then 118. Five digits cover every supported time below a day
+ * and cannot overflow the unsigned counter.
  *
- * @return 1 for an outstanding folder request, 0 to start in Browse.
+ * @param file Open INI stream borrowed from session_scan().
+ * @return 1 for a path and a decimal time, 0 for incomplete or invalid text.
+ */
+static int read_session_ini(FILE *file) {
+    /* Keep spaces and equals signs inside the name. The shared reader
+     * rejects a value too long for the same buffer used by playback. */
+    if (!storeReadString(file, "session", "path", song, sizeof(song))) return 0;
+    /* A failed seek cannot safely search the portion already read. */
+    if (fseek(file, 0, SEEK_SET) != 0) return 0;
+    char text[6]; /* Five digits and the C string terminator. */
+    /* An empty time is different from an explicit zero after Stop. */
+    if (!storeReadString(file, "session", "seconds", text, sizeof(text)) || !text[0]) return 0;
+    saved_seconds = 0;
+    /* Advance by one decimal place until the end of the value. */
+    for (int i = 0; text[i]; ++i) {
+        /* Reject a sign or suffix instead of resuming at a guessed time. */
+        if (text[i] < '0' || text[i] > '9') return 0;
+        saved_seconds = saved_seconds * 10 + (unsigned int)(text[i] - '0');
+    }
+    /* The caller still has to check the folder and find this song. */
+    return 1;
+}
+
+/**
+ * @brief Import a bookmark from a player that saved a binary record.
+ *
+ * The first eight bytes were PS1P or PS1B followed by four bytes of
+ * time. Both versions reopen silently in Now Playing. For 300 seconds,
+ * the first time byte is 44 and the second contributes 1 × 256.
+ * The PSP stores these bytes in exactly the order used by unsigned int.
+ *
+ * @param file Old stream at its first byte. The caller closes it.
+ * @return 1 for one complete old record, 0 for a wrong or cut file.
+ */
+static int read_old_session(FILE *file) {
+    unsigned char header[8]; /* Four identifying bytes and four time bytes. */
+    _Static_assert(sizeof(saved_seconds) == 4, "Legacy PSP clock uses four bytes");
+    /* A short header or another version gives no reliable path offset. */
+    if (fread(header, 1, sizeof(header), file) != sizeof(header) ||
+        (memcmp(header, "PS1P", 4) && memcmp(header, "PS1B", 4))) return 0;
+    size_t bytes = fread(song, 1, sizeof(song), file);
+    /* Require one zero at the very end. Probe one more byte because a
+     * full buffer alone cannot distinguish a perfect fit from overflow. */
+    if (bytes < 2 || memchr(song, 0, bytes) != song + bytes - 1 ||
+        fgetc(file) != EOF || ferror(file)) return 0;
+    memcpy(&saved_seconds, header + 4, sizeof(saved_seconds));
+    /* Leave the original file in place until the new save succeeds. */
+    return 1;
+}
+
+/**
+ * @brief Read a bookmark at startup and ask for a fresh album listing.
+ *
+ * An existing session.ini always wins. An invalid edit must not bring
+ * back some other song from an older file. Both readers use the same
+ * checks on the complete path before the worker opens a directory.
+ * For example, ms0:/MUSIC2 and ms0:/MUSIC/../PSP must both fail.
+ *
+ * @return 1 for an outstanding folder request, 0 to prepare Browse at the root.
  */
 int session_scan(void) {
-    /* The first launch normally has no file. No template is needed. */
+    /* No song is eligible for an exit save until the scan confirms it. */
+    remembered = imported = played = 0;
+    int legacy = 0; /* Only mark an import after the old path passes validation. */
     FILE *file = fopen(BOOKMARK, "rb");
-    /* No file means there is nothing to restore or close. */
+    /* Only a missing INI calls for migration. Leave an inaccessible
+     * file alone, even if an older bookmark still exists. */
+    if (!file && errno == ENOENT) {
+        file = fopen(OLD_BOOKMARK, "rb");
+        legacy = file != NULL;
+    }
+    /* A new installation has no listening history to restore. */
     if (!file) return 0;
-    /* Reading one byte more than we can use catches oversized records
-     * without seeking. Close before inspecting any of the bytes. */
-    size_t bytes = fread(record, 1, sizeof(record), file);
-    int failed = ferror(file);
+    int valid = legacy ? read_old_session(file) : read_session_ini(file);
     fclose(file);
-    /* The shortest possible record needs a header, a name and a zero.
-     * Reject extra bytes after any earlier zero as well as missing ends. */
-    if (failed || bytes < 10 || bytes == sizeof(record) ||
-        memcmp(record, "PS1", 3) || (record[3] != 'P' && record[3] != 'B') ||
-        memchr(song, 0, bytes - 8) != record + bytes - 1) return 0;
+    /* A partial path or an extra line inside a name is never a song. */
+    if (!valid || strpbrk(song, "\r\n")) return 0;
 
     /* sizeof counts the root's final zero. That extra byte compares
      * the slash in the longer string too, keeping MUSIC2 out. */
@@ -75,8 +143,11 @@ int session_scan(void) {
     if (strstr(song, "/.") || strstr(song, "//") || strchr(song, '\\') ||
         strchr(strchr(song, '/'), ':')) return 0;
     char *slash = strrchr(song, '/');
-    /* An empty or oversized final name cannot match any browser row. */
-    if (!slash[1] || strlen(slash + 1) >= TRACK_NAME_SIZE) return 0;
+    /* Both parts must fit their own browser fields, including the final
+     * zero. A trailing slash would leave an empty track name. */
+    if (slash - song >= MUSIC_PATH_SIZE || !slash[1] ||
+        strlen(slash + 1) >= TRACK_NAME_SIZE) return 0;
+    imported = legacy;
     /* Temporarily end the path at the last slash. The file worker copies
      * the directory, so we can immediately put the full path back. */
     *slash = 0;
@@ -91,7 +162,7 @@ int session_scan(void) {
  *
  * The scanner may have fallen back to another MUSIC directory. Even
  * identically named tracks there belong to a different album. Compare
- * the folder first, then search only the MP3 part of its sorted rows.
+ * the folder first, then search only the song part of its sorted rows.
  *
  * @param album Completed scan from the worker, kept alive by the queue.
  * @return 1 while loading details, 0 if the song could not be recovered.
@@ -112,15 +183,10 @@ int session_restore(const MusicFolder *album) {
         /* Ask for metadata first. A failed request must leave the queue
          * empty. A completed scan always supplies a queue-owned list. */
         if (!file_worker_track(song) || !folder_queue_select(album, row)) return 0;
+        /* Position Browse behind the silent player. As before, an
+         * implausible time at or beyond one day starts at zero. */
         file_browser_accept(album, row);
-        app_state.active_screen = record[3] == 'P' ? AUDIO_PLAYER : FILE_BROWSER;
-        /* The PSP stores the low byte first. Copy into an unsigned
-         * integer rather than treating a byte pointer as an integer
-         * pointer. Ignore times beyond a day to keep sample counts safe
-         * for normal music and avoid a long scan of a corrupt bookmark. */
-        unsigned int seconds;
-        memcpy(&seconds, record + 4, sizeof(seconds));
-        app_state.resume_seconds = seconds < 86400 ? seconds : 0;
+        app_state.resume_seconds = saved_seconds < 86400 ? saved_seconds : 0;
         remembered = 1;
         /* Main waits for the labels so the filename never flashes first. */
         return 1;
@@ -141,20 +207,21 @@ void session_remember(void) {
      * has navigated elsewhere. Ignore an empty queue or the test demo. */
     folder_queue_path(song);
     remembered = song[0] && strcmp(song, "demo/track.mp3");
+    /* Exit must record this path even if both songs stopped at 00:00. */
+    played = remembered;
 }
 
 /**
- * @brief Save the tab the listener left on together with the last song.
+ * @brief Save the last song and its position for the next silent launch.
  *
- * Only the normal exit path calls this function. One short record is
- * enough to reconstruct the queue without storing any raw addresses,
- * pixels or track labels. An interrupted write lacks its final zero.
+ * Main calls this only on normal exit. Leaving the selection untouched
+ * needs no write unless this is the first conversion from session.bin.
+ * A stopped song starts at zero. A pause at 01:58 saves seconds=118.
  */
 void session_save(void) {
-    /* Avoid creating a file on a first visit with no music played. */
-    if (!remembered) return;
-    memcpy(record, "PS1", 3);
-    record[3] = app_state.active_screen == AUDIO_PLAYER ? 'P' : 'B';
+    /* An empty selection has no path. A line break would turn a single
+     * filename into extra INI lines, so leave the old bookmark alone. */
+    if (!remembered || strpbrk(song, "\r\n")) return;
     /* A running or paused song keeps the last clock the listener saw.
      * Reopening and quitting without pressing Play preserves the original
      * time even on Browse, where the idle clock is hidden. Stop clears
@@ -164,14 +231,24 @@ void session_save(void) {
     if (app_state.playback == PLAYBACK_PLAYING || app_state.playback == PLAYBACK_PAUSED) {
         seconds = app_state.elapsed;
     }
-    memcpy(record + 4, &seconds, sizeof(seconds));
-    /* Settings already created store. A read-only installation can
-     * still play and exit normally even if this open fails. */
+    /* A silent visit can still change the time, for example when a
+     * shorter replacement track resets the saved position to zero. */
+    if (!imported && !played && seconds == saved_seconds) return;
+
     FILE *file = fopen(BOOKMARK, "wb");
-    /* Return to shutdown if the application directory is read-only. */
+    /* A read-only installation must still be able to close the player. */
     if (!file) return;
-    /* Eight header bytes plus the name and its terminating zero. Always
-     * close, even on a short write. The next launch rejects a cut record. */
-    fwrite(record, 1, 8 + strlen(song) + 1, file);
-    fclose(file);
+    /* The path is data for %s, so a percent sign in a title is literal.
+     * Write only the two facts needed to rebuild the queue on launch. */
+    int written = fprintf(file, "[session]\npath=%s\nseconds=%u\n", song, seconds);
+    /* Close even on a short write. During migration, remove an incomplete
+     * new file so the old bookmark can be tried again next time. */
+    if (fclose(file) != 0 || written < 0) {
+        /* Only a migration started with no existing INI to preserve. */
+        if (imported) remove(BOOKMARK);
+        return;
+    }
+    /* A successful import leaves one live bookmark. If the card refuses
+     * deletion, startup still gives the new INI priority. */
+    if (imported) remove(OLD_BOOKMARK);
 }

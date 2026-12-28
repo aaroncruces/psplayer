@@ -6,12 +6,15 @@
  * Use file_worker_scan() when the listener enters a folder. Use
  * file_worker_track() when they choose a song. Both save a request. Keep
  * calling file_worker_poll() on each turn of the main loop. That call starts
- * waiting work as well as checking for answers.
+ * waiting work as well as checking for answers. The list arrives first
+ * so the listener can press Cross while the worker reads song headers.
  *
  * A NULL answer means there is nothing to read yet. When you get a
  * FileResult, look at its folder field. A folder address means a list of
- * rows. A NULL folder means song details. Read or copy the answer before the
- * next poll, because there is only one place for answers.
+ * rows. When badges_only is set the same rows have new labels. Leave
+ * the cursor alone. A NULL folder means song details unless art_only is
+ * set. In that case copy just track.cover into the current song. Read or copy
+ * the answer before the next poll because there is only one reply slot.
  */
 #pragma once
 
@@ -21,7 +24,9 @@
 /** One completed job. A non-NULL folder identifies a directory result. */
 typedef struct file_result {
     MusicFolder *folder; /**< Caller-owned scan destination, NULL for a track. */
-    TrackInfo track;     /**< Valid for a track, including fallback labels. */
+    int art_only;        /**< One when only track.cover is valid after a startup conversion. */
+    int badges_only;     /**< One for an update to an already visible list. */
+    TrackInfo track;     /**< Full labels for a track or just the cover for art_only. */
     int opened;          /**< Whether the selected song opened successfully. */
 } FileResult;
 
@@ -63,8 +68,10 @@ void file_worker_cancel_scan(void);
  * @brief Ask for the title, artist, album and picture of the selected song.
  *
  * Pass the full song path including the slash before its filename. The
- * worker makes its own copy so your temporary string may go away. Within
- * one album you can keep showing the last complete labels until the reply.
+ * worker saves a copy and counts the bytes before that slash, so your
+ * temporary string may go away. For "demo/track.mp3" it keeps 4 as
+ * the folder length. A bare "track.mp3" has no slash and is rejected.
+ * Within one album keep showing the last complete labels until the reply.
  * On rejection show the new filename because no reply will arrive.
  *
  * @param path Folder and filename, including the final zero, within
@@ -76,8 +83,13 @@ int file_worker_track(const char *path);
 /**
  * @brief Check for an answer and start the next job when the reader is free.
  *
- * Call on every turn of the main loop. If the answer has a folder, pass it
- * to Files. For a song, copy the TrackInfo before calling again. This copies
+ * Call on every turn of the main loop. While a decoder is opening, a
+ * new song's details stay queued. Keep reading buttons and polling so
+ * a skip can replace that request. Pass a fresh folder to Browse.
+ * A badges_only reply means main has already copied the new labels into
+ * the same rows. Redraw Browse without selecting the first row again.
+ * For art_only, keep the title and replace only the cover address.
+ * For a song, copy the TrackInfo before calling again. This copies
  * the text, but the cover still points at the one picture the worker can
  * replace.
  *

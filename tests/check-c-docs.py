@@ -4,6 +4,7 @@ This checks the project's C formatting conventions. It cannot tell whether
 a comment really explains a decision. Read each changed block as well.
 """
 
+from hashlib import sha256
 from pathlib import Path
 import re
 
@@ -13,7 +14,8 @@ import re
 index = Path("specs/functions/README.md")
 reviews = {}
 for row in index.read_text().splitlines():
-    if not row.startswith("| [") or ".c#L" not in row:
+    # A static inline helper can live entirely in its shared header.
+    if not row.startswith("| [") or not re.search(r"\.[ch]#L", row):
         continue
     links = re.findall(r"\[([^]]+)\]\(([^)#]+)#([^)]+)\)", row)
     name, review, anchor = links[0]
@@ -26,9 +28,24 @@ for row in index.read_text().splitlines():
 # Definitions and declarations begin in column one. The return type may
 # include a pointer. Allow arguments to continue across several lines.
 signature = re.compile(r"^[A-Za-z_][\w *]*?\b(\w+)\s*\([^;{}()]*\)\s*([;{])", re.M)
+# These original PSP Music Center files are reading examples. Check the
+# archive bytes in place of adding YAPMP comments to someone else's source.
+pmc = Path("src/third_party/psp-music-center")
+originals = set()
+for record in (pmc / "SHA256SUMS").read_text().splitlines():
+    checksum, name = record.split("  ", 1)
+    original = pmc / name
+    if sha256(original.read_bytes()).hexdigest() != checksum:
+        raise SystemExit(f"Original PSP Music Center file changed: {original}")
+    originals.add(original)
+
 files = functions = declarations = decisions = 0
 for tree in (Path("src"), Path("tests")):
     for path in sorted(tree.rglob("*")):
+        # Preserve upstream source comments and license blocks as published.
+        # The YAPMP adapter and all project headers still get the full check.
+        if path in originals or path.is_relative_to("src/third_party/ffmpeg-0.8.2"):
+            continue
         if path.suffix not in (".c", ".h"):
             continue
         files += 1

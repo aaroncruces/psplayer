@@ -1,65 +1,78 @@
 /**
  * @file tab_bar.c
- * @brief Show which screen is open and how to reach its neighbor.
+ * @brief Keep four destinations visible while the listener moves between them.
  *
- * Browse and Now Playing call this at the start of each redraw. Imagine
- * pressing R while a song plays. Main changes active_screen. That one
- * value chooses the PNG with the right underline and the label to
- * emphasize. The renderer can switch background pages before any text
- * needs its colors. The GPU draws into the hidden framebuffer, leaving
- * the displayed one alone until main swaps them. This module owns no
- * textures, file handles or persistent state.
+ * Press R on Now Playing. Main selects Playlist and draws its empty panel.
+ * This file gives Playlist the blue underline while keeping the other three
+ * captions in place. The same screen number chooses the caption, its color
+ * and the position. Nothing here changes the song or owns a texture.
+ *
+ * Call this on the main thread at the beginning of a frame. The first GPU
+ * draw selects a complete set of images and its text colors. If any page
+ * is missing, replace the old picture with a clean built-in background.
  */
+#include "state/language.h"
 #include "tab_bar.h"
 #include "lib/graphics/framebuffer.h"
 #include "state/app_state.h"
+#include <string.h>
 
 /**
- * @brief Paint the common navigation bar before either screen adds its content.
+ * @brief Draw the four captions and the two shoulder hints.
  *
- * The label and key coordinates stay fixed even when the selection is
- * empty. Only the active half and the text emphasis change. The player
- * artwork includes four extra rows below the bar to meet the existing
- * body at y = 31. A damaged page uses the same geometry in solid colors.
+ * Leave 40 pixels at each end for the physical shoulder buttons.
+ * The four captions share the middle 400 pixels equally. Playlist
+ * starts at 40 + 100 = 140. Its eight letters use 56 pixels, so
+ * (100 - 56) / 2 leaves 22 pixels on each side of the text.
  *
  * @verbatim
- *     x = 0                240                    480 (excluded)
- *   y 0   ┌─────────────────┬──────────────────────┐
- *         │     Browse      │  Now Playing    L R  │
- *    25   ├─────────────────┼══════════════════════┤
- *    27   └─────────────────┴──────────────────────┘
- *         Browse folder name or four rows of player padding
+ *     x 0   40          140       240       340       440   480
+ *   y 0 | L | Now Playing | Playlist | Browse | Settings | R |
+ *    25 |   |             |==========|        |          |   |
+ *    27 +---+-------------+----------+--------+----------+---+
+ *             All right and bottom coordinates are excluded.
  * @endverbatim
  *
- * @return 1 if the whole tab has artwork, 0 when its body needs fallback fills.
+ * @return 1 if the body can use theme images, 0 if it needs solid fills.
  */
 int tab_bar_render(void) {
-    /* Both headers occupy the top left. The first background call
-     * selects the tab's sources and its installed or default palette. */
-    int player = app_state.active_screen == AUDIO_PLAYER;
-    ThemeBackground bar = player ? BACKGROUND_NOW_PLAYING_HEADER : BACKGROUND_BROWSE_TABS;
-    int themed = framebuffer_background(bar, 0, 0);
-    /* Share the same two label colors on both screens so the active
-     * blue always matches the underline in Classic. */
+    /* The field addresses stay fixed when the language changes. The enum ties each label
+     * to the same position that main uses for shoulder navigation. */
+    static const char *const labels[SCREEN_COUNT] = {
+        [AUDIO_PLAYER] = ui.now_playing, [PLAYLIST] = ui.playlist,
+        [FILE_BROWSER] = ui.browse, [SETTINGS] = ui.settings
+    };
+    enum { LEFT = 40, WIDTH = (480 - 2 * LEFT) / SCREEN_COUNT };
+    int active = app_state.active_screen;
+    int left = LEFT + active * WIDTH;
+    /* Both lists draw from the same page of row images. Playlist
+     * and Now Playing use the taller player header instead. */
+    int list = active == FILE_BROWSER || active == SETTINGS;
+    ThemeBackground bar = list ? BACKGROUND_BROWSE_TABS : BACKGROUND_NOW_PLAYING_HEADER;
+    int themed = framebuffer_tab_header(bar, left, WIDTH);
+    /* Select the colors after the upload so a damaged file also
+     * falls back to legible text and a matching underline. */
     unsigned int accent = theme_colors[COLOR_BROWSE_ACCENT];
     unsigned int ink = theme_colors[COLOR_BROWSE_INK];
-    /* Without a complete page, erase the previous frame before drawing
-     * the inactive gray strip and the white, underlined active half. */
+    /* Without the PNGs the same rectangles keep navigation usable.
+     * Clear the whole screen first to erase any old rows or cover. */
     if (!themed) {
-        /* The active half starts at zero for Browse or halfway across
-         * the 480-pixel LCD for Now Playing. */
-        int left = player ? 240 : 0;
         framebuffer_clear(0xffffffff);
         framebuffer_fill_rect(0, 0, 480, 27, framebuffer_rgb(231, 234, 238));
-        framebuffer_fill_rect(left, 0, 240, 25, 0xffffffff);
-        framebuffer_fill_rect(left, 25, 240, 2, accent);
+        framebuffer_fill_rect(left, 0, WIDTH, 25, 0xffffffff);
+        framebuffer_fill_rect(left, 25, WIDTH, 2, accent);
     }
-    /* The two labels start nine rows down. Centering the shoulder
-     * cells at y = 13 keeps all twenty icon rows inside the bar. */
-    framebuffer_text(99, 9, "Browse", player ? ink : accent);
-    framebuffer_text(321, 9, "Now Playing", player ? accent : ink);
-    framebuffer_icon(ICON_L, 431, 13);
-    framebuffer_icon(ICON_R, 460, 13);
+    /* Advance by one tab per label. Each font cell is seven pixels
+     * wide. Only the active caption uses the underline color. */
+    for (int i = 0; i < SCREEN_COUNT; ++i) {
+        int text_width = 7 * (int)strlen(labels[i]);
+        int x = LEFT + i * WIDTH + (WIDTH - text_width) / 2;
+        framebuffer_text(x, 9, labels[i], i == active ? accent : ink);
+    }
+    /* Each key sits halfway across its own 40-pixel margin. Their
+     * centers stay 20 pixels from the corresponding edge on every tab. */
+    framebuffer_icon(ICON_L, LEFT / 2, 13);
+    framebuffer_icon(ICON_R, 480 - LEFT / 2, 13);
     /* Callers can now draw the body without clearing these labels. */
     return themed;
 }

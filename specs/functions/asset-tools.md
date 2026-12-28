@@ -267,8 +267,9 @@ At column 16 its first byte is (220 × 32 + 16) × 2 = 14,112.
 The next 32 bytes are its first line. Advance 64 bytes to find the
 second line, skipping the other note's pixels.
 
-For the third sheet, try the highlighted CPU chip. It begins at
-(52, 20), so its file offset is (20 × 64 + 52) × 2 = 2,664 bytes.
+For the third sheet, try the highlighted VORBIS badge. It begins at
+(26, 60), so its file offset is (60 × 64 + 26) × 2 = 7,732 bytes.
+Its final row is 69. The sheet now needs 128 rows to fit the whole image.
 A row advances 128 bytes in the file and in video memory. This is the
 only icon sheet that keeps its packed stride during upload.
 
@@ -303,7 +304,7 @@ def prepare():
     # Page numbers in icons.def refer to independent files in VRAM.
     # A new Play icon should leave the physical button file untouched.
     names = ("buttons.rgba4444", "symbols.rgba4444", "formats.rgba4444")
-    shapes = ((32, 256), (32, 256), (64, 64))
+    shapes = ((32, 256), (32, 256), (64, 128))
     keys = [key.copy() for name in names]
     # Each list holds rectangles for one sheet. Reject collisions
     # before looking in the cache, even for entirely transparent images.
@@ -415,8 +416,10 @@ def install(assets, destination):
 
 ### [`build`](../../scripts/runtime_assets.py#L297)
 
-Reuse one prepared asset map for all output directories. Copy each INI template
-only when its destination is absent so a rebuild preserves user settings.
+The same installer handles editable language files and theme assets in
+both output directories. For example, a new Spanish dictionary replaces
+an untouched copy while an edited copy stays in place. Files under
+store are personal choices. Copy those only when missing.
 
 <details>
 <summary>Read the full function</summary>
@@ -429,6 +432,10 @@ def build(directories):
             raise ValueError("Build directories must be inside the checkout")
         if assets is not None:
             install(assets, root / "themes")
+        # Ship the same editable phrases on PSPLink and Memory Stick.
+        # The installer preserves any dictionary the listener customized.
+        install({Path(lang + ".ini"): Path("src/languages") / (lang + ".ini")
+                 for lang in ("en", "es")}, root / "languages")
         for template in Path("src/store").glob("*.ini"):
             target = root / "store" / template.name
             if not target.exists():

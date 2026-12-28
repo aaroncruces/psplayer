@@ -13,12 +13,13 @@
  * received. The song can keep playing while this screen is hidden.
  * The Classic icons are already in video memory. Each physical key
  * identifies a control, while the blue symbols show playback actions.
- * Both tabs start with the same navigation bar. Before a song is chosen,
+ * All tabs start with the same navigation bar. Before a song is chosen,
  * draw only the empty message below it. Stop preserves the selected track.
  * The header, body, footer and controls share two pages with Browse.
  * The first header draw requests both player pages from RAM. The
  * clock can then change without reopening files or decoding an image.
  */
+#include "state/language.h"
 #include "now_playing.h"
 #include "tab_bar.h"
 #include "audio/folder_queue.h"
@@ -93,7 +94,7 @@ int now_playing_poll(int hold) {
  * Cross means Pause while playing, Resume while paused and Play or Replay
  * when stopped or finished. A second Cross while the file is still opening
  * should not start the whole job again. Square stops. Left and Right choose
- * neighbors. Circle or a shoulder button takes you to Files.
+ * neighbors. Circle jumps to Browse. Main handles L and R before this call.
  *
  * controls_read() resolves simultaneous presses before this call. For
  * example, Square and Cross together give us just the Stop action.
@@ -185,9 +186,9 @@ static void draw_cover(const TrackInfo *track, int themed) {
     if (track->cover) {
         framebuffer_draw_region(COVER_X, COVER_Y, track->cover);
     } else {
-        /* Pending, missing and unusable artwork all use this same fallback. No
-         * file lookup runs during rendering. */
-        framebuffer_text(77, 127, "PSPlayer", GRAY);
+        /* While art loads or if it is missing, center YAPMP at (103,131).
+         * Four 7-pixel steps plus the final 8-pixel letter span 36 pixels. */
+        framebuffer_text(COVER_X + (COVER_SIZE - 7 * (int)strlen(ui.brand) - 1) / 2, COVER_Y + (COVER_SIZE - 8) / 2, ui.brand, GRAY);
     }
 }
 
@@ -264,26 +265,26 @@ static void draw_device_status(void) {
      * Leave unknown readings blank. HOLD is visible only while engaged. */
     if (device.headphones == 1) {
         framebuffer_icon(ICON_HEADPHONES, 216, 209);
-        framebuffer_text(230, 205, "Headphones", GRAY);
+        framebuffer_text(230, 205, ui.headphones, GRAY);
     }
     /* Only a confirmed disconnected jack implies speakers. An error code
      * must leave both labels absent. */
     else if (device.headphones == 0) {
         framebuffer_icon(ICON_SPEAKER, 216, 209);
-        framebuffer_text(230, 205, "Speakers", GRAY);
+        framebuffer_text(230, 205, ui.speakers, GRAY);
     }
     /* HOLD can accompany either output device. Test it independently of
      * the jack label. */
     if (device.hold) {
         framebuffer_icon(ICON_LOCK, 312, 209);
-        framebuffer_text(323, 205, "HOLD", ACCENT);
+        framebuffer_text(323, 205, ui.hold, ACCENT);
     }
 
     /* Mute is a system flag, distinct from a volume setting of zero.
      * Neither mute nor a missing reading should draw a misleading level. */
     if (device.volume == PSP_VOLUME_MUTED) {
         framebuffer_icon(ICON_MUTE, 410, 209);
-        framebuffer_text(423, 205, "Muted", ACCENT);
+        framebuffer_text(423, 205, ui.muted, ACCENT);
         /* Muted already describes the output. Leave before the numeric
          * meter can overwrite that message. */
         return;
@@ -297,7 +298,7 @@ static void draw_device_status(void) {
      * two digits and the final zero needs one more byte. */
     char level[3];
     snprintf(level, sizeof(level), "%2d", device.volume);
-    framebuffer_text(364, 205, "Vol", GRAY);
+    framebuffer_text(364, 205, ui.volume, GRAY);
     /* At level zero the entire 60 × 5 track is visible. Supply the
      * usual empty gray track if the page did not load. */
     if (!framebuffer_background(BACKGROUND_VOLUME_TRACK, 390, 206)) {
@@ -322,7 +323,7 @@ static void draw_device_status(void) {
  * title next to the old artist.
  */
 void now_playing_render(void) {
-    /* Both screens use the same tab positions and L/R hints. The bar
+    /* All screens use the same tab positions and L/R hints. The bar
      * also selects this tab's palette before we read any colors. */
     int themed = tab_bar_render();
     /* Only an empty queue means no song. A stopped song still has its
@@ -330,17 +331,17 @@ void now_playing_render(void) {
      * timers, controls or a cover when there has been no selection. */
     if (!app_state.queue.count) {
         /* The player header ends before y = 31. Fill all 241 remaining
-         * rows to hide old list entries. Sixteen letters at a seven-pixel
+         * rows to hide old list entries. In English, sixteen letters at a seven-pixel
          * advance span 112 pixels, leaving (480 - 112) / 2 = 184 at left. */
         framebuffer_fill_rect(0, 31, 480, 241, theme_colors[COLOR_PLAYER_EMPTY]);
-        framebuffer_text(184, 147, "No song selected", INK);
+        framebuffer_text((480 - 7 * (int)strlen(ui.empty_player)) / 2, 147, ui.empty_player, INK);
         return;
     }
     /* Map the drawing calls below to a single 480 × 272 frame.
      * Numbers down the left are y coordinates. The gaps are intentional.
      *
      *     0 ┌───────────────────────────────────────────────────┐
-     *       │       Browse         │     Now Playing       L R  │
+     *       │ L   Now Playing   Playlist   Browse   Settings   R │
      *    30 ├───────────────────────────────────────────────────┤
      *    47 │  ┌──────────────────┐    Playing         2 of 8   │
      *    72 │  │                  │    Title                    │
@@ -363,7 +364,7 @@ void now_playing_render(void) {
     PlaybackState state = app_state.playback;
     /* Indexed by PlaybackState. Keep the order in sync with mp3_player.h
      * and the browser's status strip if a new state is added. */
-    const char *states[] = {"Ready", "Loading", "Playing", "Paused", "Finished", "Cannot play"};
+    const char *states[] = {ui.ready, ui.loading, ui.playing, ui.paused, ui.finished, ui.cannot_play};
     /* Reuse the same terminated buffer for the queue position and each text
      * field after drawing the preceding string. */
     char text[48];
@@ -388,7 +389,7 @@ void now_playing_render(void) {
         framebuffer_fill_rect(0, 250, 480, 22, 0xfff3f0ed);
     }
     /* Keep playback state above the song title, leaving the top bar
-     * identical on both tabs. State also indexes the labels above. */
+     * consistent on all tabs. State also indexes the labels above. */
     static const ThemeIcon symbols[] = {
         ICON_STOP, ICON_PLAY, ICON_PLAY, ICON_PAUSE, ICON_REPLAY, ICON_STOP
     };
@@ -397,7 +398,7 @@ void now_playing_render(void) {
     /* Keep the right edge fixed as the song count grows. Each letter
      * advances seven pixels, so a six-character label starts 42 pixels to
      * the left of 458. */
-    snprintf(text, sizeof(text), "%d of %d", app_state.queue.position, app_state.queue.count);
+    snprintf(text, sizeof(text), "%d %s %d", app_state.queue.position, ui.of, app_state.queue.count);
     framebuffer_text(458 - 7 * (int)strlen(text), 46, text, INK);
 
     draw_cover(track, themed);
@@ -408,15 +409,24 @@ void now_playing_render(void) {
     framebuffer_text(209, 72, text, INK);
     /* A zero in the first byte means an empty artist. Use a display-only fallback
      * without changing the stored tag. */
-    snprintf(text, sizeof(text), "%.35s", track->artist[0] ? track->artist : "Unknown artist");
+    snprintf(text, sizeof(text), "%.35s", track->artist[0] ? track->artist : ui.unknown_artist);
     framebuffer_text(208, 95, text, ACCENT);
     snprintf(text, sizeof(text), "%.35s", track->album);
     framebuffer_text(208, 114, text, GRAY);
     /* A 10-pixel strip occupies [127,137) above the rule on line 142.
-     * Start at 208 with the CPU alert for FLAC or ATRAC1. For WAV and
+     * Start at 208 with the CPU alert for Opus, Vorbis, FLAC or ATRAC1. For WAV and
      * native codecs move the two labels left by the unused chip and its gap. */
-    int badges_x = (track->format == AUDIO_FLAC || track->format == AUDIO_AT1) ? 208 : 194;
-    song_badges(track->format, track->rate, 0, badges_x, 132);
+    int badges_x = song_uses_cpu(track->format) ? 208 : 194;
+    /* A mono song needs 20 more pixels and a two-pixel gap.
+     * Starting at 208, mono FLAC shows chip, MONO, rate and FLAC.
+     * Mono WAV starts with MONO at the same left edge. */
+    if (track->mono) badges_x += 22;
+    /* Keep the first badge aligned with the title. The shared drawing
+     * code puts the FFmpeg symbol before the rate, so advance its reference by
+     * one symbol plus a gap. The chip stays at the left edge.
+     * [208,220) chip  [222,234) FFmpeg  [236,256) 48k  [258,278) AC3 */
+    if (audio_uses_ffmpeg(track->format)) badges_x += FFMPEG_BADGE_SPACE;
+    song_badges(track->format, track->rate, track->mono, 0, badges_x, 132);
     /* Pair each physical direction with its playback action. The center
      * button stays blue, with the same Cross key used to open a song. */
     framebuffer_icon(ICON_LEFT, 218, 174);
@@ -434,20 +444,20 @@ void now_playing_render(void) {
      * then back again. Keep Pause in both states, including repeated
      * skips. The status above the title still reports Loading until sound starts.
      *
-     * Each line below pairs a state with the next available action.
+     * Each address below stays valid across language changes and pairs a state with the next available action.
      * Stop returns to Idle. A failed open allows a retry with Play. */
     static const char *const actions[] = {
-        [PLAYBACK_IDLE]     = "Play",
-        [PLAYBACK_LOADING]  = "Pause",
-        [PLAYBACK_PLAYING]  = "Pause",
-        [PLAYBACK_PAUSED]   = "Resume",
-        [PLAYBACK_FINISHED] = "Replay",
-        [PLAYBACK_ERROR]    = "Play"
+        [PLAYBACK_IDLE]     = ui.play,
+        [PLAYBACK_LOADING]  = ui.pause,
+        [PLAYBACK_PLAYING]  = ui.pause,
+        [PLAYBACK_PAUSED]   = ui.resume,
+        [PLAYBACK_FINISHED] = ui.replay,
+        [PLAYBACK_ERROR]    = ui.play
     };
     /* A restored song is silent like Ready, but Cross continues from
      * the displayed time. Square clears that time and brings back Play. */
     const char *action = (state == PLAYBACK_IDLE || state == PLAYBACK_ERROR) && app_state.resume_seconds
-        ? "Resume" : actions[state];
+        ? ui.resume : actions[state];
     /* Center the pair at x = 333, allowing 26 pixels for the key and gap. */
     int left = 333 - (26 + 7 * (int)strlen(action)) / 2;
     /* For Pause, 26 + 5 × 7 = 61 pixels. Integer division gives a
@@ -469,7 +479,7 @@ void now_playing_render(void) {
     framebuffer_icon(ICON_CIRCLE, 23, 261);
     framebuffer_icon(ICON_SQUARE, 218, 261);
     framebuffer_icon(ICON_SELECT, 417, 261);
-    framebuffer_text(38, 257, "Browse", GRAY);
-    framebuffer_text(233, 257, "Stop", GRAY);
-    framebuffer_text(439, 257, "Exit", GRAY);
+    framebuffer_text(38, 257, ui.browse, GRAY);
+    framebuffer_text(233, 257, ui.stop, GRAY);
+    framebuffer_text(439, 257, ui.exit, GRAY);
 }

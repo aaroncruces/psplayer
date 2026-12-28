@@ -36,9 +36,19 @@
 typedef struct music_entry {
     char name[TRACK_NAME_SIZE]; /**< Name without the parent directory. */
     unsigned char format;       /**< Verified badge, one byte from the former folder flag. */
-    unsigned char folder;       /**< One for a directory, zero for a song. */
+    /* A colon followed by 1 gives each flag one bit in the same byte.
+     * Folder sorting and MONO can coexist without growing all 128 rows.
+     * These fields live in memory only. No stored file depends on bit order. */
+    unsigned char folder : 1;   /**< One for a directory, zero for a song. */
+    unsigned char mono : 1;     /**< One when playback uses one channel in both ears. */
     unsigned short rate;        /**< 44100 or 48000 for a badge, zero otherwise. */
 } MusicEntry;
+
+/** The worker reports what happened. Browse chooses the words when it
+ * draws, so switching languages also translates an existing error. */
+typedef enum {
+    FOLDER_OK, FOLDER_OPEN_ERROR, FOLDER_READ_ERROR, FOLDER_LONG_PATH
+} FolderNotice;
 
 /** After sorting, directories is the first possible song index. The last
  * row is count minus one. */
@@ -48,5 +58,5 @@ typedef struct music_folder {
     int count;                          /**< Rows retained, from 0 through 128. */
     int directories;                    /**< Index of the first song, or count. */
     int truncated;                      /**< Another matching entry existed. */
-    const char *notice;                 /**< Borrowed error literal or NULL. */
+    FolderNotice notice;                /**< Zero on success, otherwise the failed step. */
 } MusicFolder;

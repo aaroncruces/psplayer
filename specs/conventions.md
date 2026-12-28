@@ -1,4 +1,4 @@
-# PSPlayer development conventions
+# YAPMP development conventions
 
 ## Incremental development and review
 
