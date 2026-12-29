@@ -1,7 +1,8 @@
-# YAPMP library index v1
+# YAPMP library index
 
-The desktop inspector implements this format. The PSP scanner and reader
-are planned. Use the same format for the Memory Stick and PSPLink builds.
+The [startup scanner](library-refresh.md) writes version 2. The desktop
+inspector also reads the earlier version 1 design and its test fixtures.
+Both PSPLink and the installed player use the same writer.
 
 ## Storage and recovery
 
@@ -24,7 +25,31 @@ new file is installed and reopened successfully. On startup, prefer a valid
 `library.dat`, then a valid backup. If neither works, rebuild from music.
 Keep Files available if storage is full or read-only.
 
-## Binary layout
+## Version 2 used by Playlist
+
+All integers are unsigned and little endian. The header occupies bytes
+0 through 23. Paths begin at byte 24.
+
+| Offset | Width in bytes | Meaning |
+| ---: | ---: | --- |
+| 0 | 4 | ASCII `PSPL` |
+| 4 | 2 | Version 2 |
+| 6 | 2 | Reserved flags, zero |
+| 8 | 4 | Root 0 for `ms0:/MUSIC`, 1 for `ms0:/PSP/MUSIC`, 2 for `MUSIC` |
+| 12 | 4 | Saved playlist count |
+| 16 | 4 | Album count |
+| 20 | 4 | Total bytes of names in RAM, including a final zero for each |
+
+Read playlists first and albums second. Both sections sort by displayed
+name, with the complete path breaking ties. Each record has a two-byte
+length followed by that many path bytes without a final zero. For example,
+`ms0:/MUSIC/Eve` uses 14 path bytes, 16 bytes on disk and 15 bytes in RAM.
+With just this album, the complete file is 40 bytes. Allow 1,023 path
+bytes per row and 96 KiB in RAM for up to 1,024 rows across both groups.
+A header with zero rows and no names is a valid empty library.
+Songs, tags and images have their own readers.
+
+## Version 1 desktop fixture layout
 
 Use little-endian unsigned integers and no implicit padding. Write fields
 explicitly in C so compiler alignment and pointer sizes cannot affect the file.
@@ -56,7 +81,7 @@ Each index groups tracks by the corresponding table's row order. Ranges
 must be contiguous, cover the entire index, and list each track exactly
 once with the correct album or artist. An album may contain several artists.
 
-## PSP memory and validation
+## Version 1 memory and validation
 
 The exact file length is `24 + 28*T + 20*A + 12*R + S` bytes. Use checked
 64-bit arithmetic and reject invalid versions, lengths, references, ranges,

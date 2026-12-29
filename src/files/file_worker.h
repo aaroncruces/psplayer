@@ -9,6 +9,14 @@
  * waiting work as well as checking for answers. The list arrives first
  * so the listener can press Cross while the worker reads song headers.
  *
+ * Between polls, main can install a saved or refreshed library with
+ * file_worker_publish() when no menu borrows a filename. The worker
+ * prepares covers only after the final album numbers are known.
+ *
+ * To inspect a highlighted song, call file_worker_inspect() instead.
+ * Keep polling as usual, then check file_worker_information() in the
+ * menu. Only that menu receives this answer. The player keeps its song.
+ *
  * A NULL answer means there is nothing to read yet. When you get a
  * FileResult, handle a nonzero edit first. It answers file_worker_edit()
  * and has no track information. For other replies, redraw Playlist for tile_only. Otherwise look at its folder field. A folder address means a list of
@@ -95,6 +103,36 @@ void file_worker_cancel_scan(void);
  */
 int file_worker_track(const char *path);
 
+/** One answer shared by the worker and the menu at different times.
+ * The file closes before the menu sees this record. No cover is borrowed. */
+typedef struct song_details {
+    TrackInfo track; /**< Title, source rate and duration of the highlighted file. */
+    SongProperties properties; /**< Extra tags and measurements, zero when unknown. */
+    int opened; /**< Zero asks the menu to show a read error. */
+} SongDetails;
+
+/**
+ * @brief Ask for the highlighted song's tags without starting it.
+ *
+ * Main can close the panel immediately. A later inspection supersedes
+ * the old one even if the worker was still reading the earlier song.
+ *
+ * @param path Full filename with folder, copied before returning.
+ * @return One if queued, zero for a bad path or an unavailable worker.
+ */
+int file_worker_inspect(const char *path);
+
+/**
+ * @brief Check whether the most recent inspection finished.
+ *
+ * Call on main after requesting a song. For example, a non-NULL reply
+ * with opened equal to zero means the file disappeared. Stop waiting
+ * and display an error instead of retrying each frame.
+ *
+ * @return NULL while waiting, otherwise a borrowed record until the next inspection.
+ */
+const SongDetails *file_worker_information(void);
+
 /**
  * @brief Check for an answer and start the next job when the reader is free.
  *
@@ -121,3 +159,23 @@ const FileResult *file_worker_poll(void);
  * without trying to start another job.
  */
 void file_worker_shutdown(void);
+
+/**
+ * @brief Accept a saved or refreshed index on the main thread.
+ *
+ * Before polling, pass the Playlist cursor while all menus are closed.
+ * A new playlist above an album can move that album down one line.
+ * A removed album should take the listener back to the top-level list.
+ * @param row Highlight to update in place, with -1 reserved for the queue.
+ * @return Zero while busy, one on installation or two for a removed item.
+ */
+int file_worker_publish(int *row);
+
+/**
+ * @brief Choose the library label for the animated footer.
+ *
+ * Call on main. Once the walk has finished, the usual cover indicator
+ * can use the same space without adding another progress bar.
+ * @return One during discovery, zero when the library is idle.
+ */
+int file_worker_indexing(void);

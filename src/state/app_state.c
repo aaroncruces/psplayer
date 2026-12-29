@@ -23,6 +23,8 @@
 AppState app_state = {
     .active_screen = AUDIO_PLAYER,
     .startup = START_BEGINNING, /* Row one in C is the second visible choice. */
+    .power_ms = DEFAULT_POWER_MS, /* Already valid if a power event arrives early. */
+    .hold_volume = 1, /* Keep system sound controls available in a pocket. */
     .return_seconds = DEFAULT_RETURN_SECONDS
 };
 

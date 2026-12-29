@@ -28,8 +28,8 @@ Replay actually did anything.
 
 ```c
 void mp3_play(const char *path, unsigned int second) {
-    /* Only a restored selection may request a nonzero start time. */
-    assert(second == app_state.resume_seconds);
+    /* Even a restored selection starts at zero. */
+    assert(second == 0);
     /* Catch truncation or overflow at the caller's maximum supported size. */
     assert(strlen(path) < sizeof(requested));
     strcpy(requested, path);
@@ -180,11 +180,8 @@ int main(void) {
     assert(!folder_queue_skip(1));
     /* Stopping in another directory keeps the original shortcut. */
     assert(folder_queue_current() == album);
-    /* A request alone cannot prove the decoder started. Simulate the
-     * 00:25 bookmark and leave it available until the next actual skip. */
-    app_state.resume_seconds = 25;
+    /* Replay must request the same song at zero without reloading tags. */
     folder_queue_play();
-    assert(app_state.resume_seconds == 25);
     assert(!strcmp(requested, "ms0:/MUSIC/album/first.mp3"));
     assert(starts == 3 && loads == 1);
     /* Replay keeps the cover. At the end, the queue and audio should
@@ -193,7 +190,6 @@ int main(void) {
     assert(app_state.track.cover == &artwork);
     playback = PLAYBACK_FINISHED;
     assert(folder_queue_skip(1));
-    assert(app_state.resume_seconds == 0);
     assert(app_state.active_screen == FILE_BROWSER && app_state.queue.position == 2);
     assert(!strcmp(requested, "ms0:/MUSIC/album/last.mp3") && loads == 2);
     assert(!strcmp(app_state.track.title, "Opening"));
@@ -276,7 +272,7 @@ int main(void) {
     assert(folder_queue_current() == other);
     folder_queue_clear();
     assert(!folder_queue_current() && !app_state.queue.count && !app_state.queue.position);
-    assert(!app_state.track.title[0] && !app_state.track.cover && !app_state.resume_seconds);
+    assert(!app_state.track.title[0] && !app_state.track.cover);
     assert(other->count == FOLDER_CAPACITY);
     /* Start a saved list, then extend only its playing copy. Keep
      * the original rows unchanged even for an intentional repeat. */
@@ -318,15 +314,14 @@ int main(void) {
     assert(other->count == 2 && folder_queue_current()->directories == 0);
     assert(folder_queue_current()->entries[1].rate == 48000);
     assert(folder_queue_skip(1) && !strcmp(requested, "MUSIC/Live/B.mp3"));
-    /* Repeat the final B without a tag read or a jump to A. A bookmark
-     * of 17 seconds belongs only to the first pass through the song. */
+    /* Repeat the final B without a tag read or a jump to A. The stub
+     * above also checks the new request starts at zero. */
     app_state.repeat = REPEAT_ONE;
-    app_state.resume_seconds = 17;
     int reads = loads;
     before = starts;
     playback = PLAYBACK_FINISHED;
     assert(folder_queue_skip(1) && starts == before + 1 && loads == reads);
-    assert(app_state.queue.position == 2 && !app_state.resume_seconds);
+    assert(app_state.queue.position == 2);
     assert(!strcmp(requested, "MUSIC/Live/B.mp3"));
     /* Left must still reach A. Its own natural end repeats A, but
      * pressing Right during playback must reach B immediately. */

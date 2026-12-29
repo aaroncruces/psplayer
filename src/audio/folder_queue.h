@@ -53,10 +53,10 @@ MusicFolder *folder_queue_scan_target(const MusicFolder *other);
 void folder_queue_prepare_demo(const TrackInfo *info);
 
 /**
- * @brief Play the selected song from its saved time or the beginning.
+ * @brief Play the selected song from the beginning.
  *
- * The first Play can resume a bookmark. Stop and Finished reset it. To continue at a paused
- * position use mp3_toggle_pause(). An empty queue ignores this request.
+ * Use this after wake, Stop or a fresh launch. To continue at a live
+ * paused position use mp3_toggle_pause(). An empty queue ignores this request.
  */
 void folder_queue_play(void);
 

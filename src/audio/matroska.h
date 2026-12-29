@@ -61,6 +61,7 @@ int matroska_candidate(FILE *file);
  *
  * @param file Private binary file positioned at byte zero.
  * @param tags Optional destination for the selected track's text.
+ *        Initialize tags->credits to NULL or lend a cleared SongCredits for this call.
  * @param stream Optional playback cursor to keep with this open file.
  * @return Playback rate, estimated pairs, codec and Opus source Hz, or zeroes.
  */

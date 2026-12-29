@@ -58,7 +58,7 @@ Try `settings=Opciones del sistema` next. The tab has 100 pixels.
 The [width list](../../src/languages/labels.def) allows 13 letters, so
 the too-long caption leaves the bundled Spanish **Ajustes** in place.
 A missing file also leaves the original table intact. A dictionary can
-use up to 4 KiB, with each line shorter than 192 bytes before LF. Keep
+use up to 8 KiB, with each line shorter than 192 bytes before LF. Keep
 one assignment per line. The last valid value wins.
 
 The font supports printable ASCII plus **á é í ó ú ü ñ Ñ É** here.
@@ -147,8 +147,8 @@ void language_apply(Language choice) {
     /* The built-in copy also serves incomplete installations. */
     if (!file) return;
     /* Use temporary stack only while switching. One extra byte detects
-     * files larger than 4 KiB without accepting half a final phrase. */
-    unsigned char buffer[4096 + 1];
+     * files larger than 8 KiB without accepting half a final phrase. */
+    unsigned char buffer[8192 + 1];
     size_t count = fread(buffer, 1, sizeof(buffer), file);
     int complete = count < sizeof(buffer) && !ferror(file);
     fclose(file);

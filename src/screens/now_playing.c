@@ -1,5 +1,7 @@
 /**
  * @file now_playing.c
+ * Control examples use the defaults. The renderer looks up the physical
+ * key for each action at draw time, using the map loaded at startup.
  * @brief Show the selected song and handle the controls on Now Playing.
  *
  * Think of the screen as three sources of information. The file reader
@@ -120,7 +122,6 @@ int now_playing_update(InputAction action) {
         /* Square stops the current attempt but leaves the folder selection
          * available for replay. */
         /* A stopped song always replays from the beginning. */
-        app_state.resume_seconds = 0;
         mp3_stop();
     } else if (action == ACTION_PLAY_PAUSE) {
         /* Cross has different meanings depending on whether a worker already
@@ -201,7 +202,7 @@ static void draw_cover(const TrackInfo *track, int themed) {
  * That is why you can see a moving clock beside an empty bar.
  *
  * @param duration Whole seconds from TLEN, or zero for unknown duration.
- * @param elapsed Whole seconds from the saved position or live playback clock.
+ * @param elapsed Whole seconds of live playback, zero while idle.
  */
 static void draw_progress(unsigned int duration, unsigned int elapsed) {
     /* Format one time at a time into a local string. Division gives minutes
@@ -437,9 +438,9 @@ void now_playing_render(void) {
     if (audio_uses_ffmpeg(track->format)) badges_x += FFMPEG_BADGE_SPACE;
     song_badges(track->format, track->rate, track->mono, 0, badges_x, 132);
     /* Pair each physical direction with its playback action. The center
-     * button stays blue, with the same Cross key used to open a song. */
-    framebuffer_icon(ICON_LEFT, 218, 174);
-    framebuffer_icon(ICON_RIGHT, 448, 174);
+     * button stays blue, with the configured play or pause key. */
+    framebuffer_button(PLAYER_PREVIOUS, 218, 174);
+    framebuffer_button(PLAYER_NEXT, 448, 174);
     framebuffer_icon(ICON_PREVIOUS, 245, 174);
     framebuffer_icon(ICON_NEXT, 421, 174);
     /* The 108 × 30 button stays fixed even as its caption changes.
@@ -463,10 +464,8 @@ void now_playing_render(void) {
         [PLAYBACK_FINISHED] = ui.replay,
         [PLAYBACK_ERROR]    = ui.play
     };
-    /* A restored song is silent like Ready, but Cross continues from
-     * the displayed time. Square clears that time and brings back Play. */
-    const char *action = (state == PLAYBACK_IDLE || state == PLAYBACK_ERROR) && app_state.resume_seconds
-        ? ui.resume : actions[state];
+    /* Only a live pause offers Resume. Restored selections start at zero. */
+    const char *action = actions[state];
     /* Center the pair at x = 333, allowing 26 pixels for the key and gap. */
     int left = 333 - (26 + 7 * (int)strlen(action)) / 2;
     /* For Pause, 26 + 5 × 7 = 61 pixels. Integer division gives a
@@ -480,14 +479,14 @@ void now_playing_render(void) {
      *               icon center   first letter
      *
      * Resume has an extra letter. Recompute both positions together. */
-    framebuffer_icon(ICON_CROSS, left + 10, 174);
+    framebuffer_button(PLAYER_PLAY_PAUSE, left + 10, 174);
     framebuffer_text(left + 26, 170, action, BUTTON_TEXT);
     draw_device_status();
     draw_progress(track->duration, app_state.elapsed);
     /* A 20-pixel cell centered at 261 stays inside the 22-pixel footer. */
-    framebuffer_icon(ICON_CIRCLE, 23, 261);
-    framebuffer_icon(ICON_SQUARE, 218, 261);
-    framebuffer_icon(ICON_SELECT, 417, 261);
+    framebuffer_button(PLAYER_BACK, 23, 261);
+    framebuffer_button(PLAYER_STOP, 218, 261);
+    framebuffer_button(PLAYER_EXIT, 417, 261);
     framebuffer_text(38, 257, ui.browse, GRAY);
     framebuffer_text(233, 257, ui.stop, GRAY);
     framebuffer_text(439, 257, ui.exit, GRAY);

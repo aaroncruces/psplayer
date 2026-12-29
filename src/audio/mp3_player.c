@@ -17,6 +17,9 @@
  * The hardest case is Next. The PSP must finish with the old song before we
  * give its decoder to a new song. Look for retiring below. It means "we have
  * asked the old thread to stop and are still waiting for it".
+ * System sleep uses a separate signal. An MP3 worker closes the file
+ * before sleep and keeps the decoder until main asks it to stop on wake.
+ * The next worker starts the selected song from the beginning.
  */
 #include "mp3_player.h"
 #include "audio_output.h"
@@ -28,16 +31,18 @@
 #include <string.h>
 #include <unistd.h>
 
-/* Both threads use the same five on/off signals. The PSP groups them into
+/* Both threads use the same seven on/off signals. The PSP groups them into
  * an event flag, a number where each bit has its own meaning. Shifting 1u
- * to the left by 0, 1, 2, 3 and 4 places the ones at 1, 2, 4, 8 and 16.
+ * left by six places, for example, makes 64 for the final bit.
  * Several signals can be on at once without overwriting each other. */
 enum playback_event {
     AUDIO_RUN      = 1u << 0, /**< screen permits the next block. Pause clears it. */
     AUDIO_STOP     = 1u << 1, /**< screen cancels this worker, even while paused. */
     AUDIO_STARTED  = 1u << 2, /**< Worker submitted at least one block. */
     AUDIO_FINISHED = 1u << 3, /**< Natural end after closing the decoder. */
-    AUDIO_FAILED   = 1u << 4  /**< Cancelled or failed. Never auto-advance. */
+    AUDIO_FAILED   = 1u << 4, /**< Cancelled or failed. Never auto-advance. */
+    AUDIO_SLEEP    = 1u << 5, /**< Main asks the worker to close the file. */
+    AUDIO_PARKED   = 1u << 6  /**< Output and MP3 file closed, waiting for Stop. */
 };
 
 /* The PSP returns small numbers called IDs when we create a thread and
@@ -65,26 +70,25 @@ static atomic_uint seconds;
  *
  * Think about pressing Stop on a paused song. The thread is asleep, so
  * checking a variable inside its playing loop would be too late. The PSP can
- * wake it for either of two signals. RUN means continue the song. STOP means
- * leave the loop, even if RUN is also set.
+ * wake it for any of three signals. RUN means continue the song.
+ * STOP or SLEEP leaves the loop, even if RUN is also set.
  *
- * @return 1 to continue, 0 on Stop or kernel failure.
+ * @return 1 to continue, 0 on Stop, sleep or kernel failure.
  */
 static int wait_for_playback(void) {
     /* bits receives the signals that are on when we wake. During play RUN
      * stays on, so usually this function has no waiting to do. During
-     * Pause both bits are off and the PSP lets other threads use the
+     * Pause all three bits are off and the PSP lets other threads use the
      * processor. */
     u32 bits;
     /* Combining the bits with a vertical bar tells the PSP which signals
      * interest us. WAITOR means either one will do. The final NULL means
      * no time limit. If the wait itself fails, stop playing. */
-    if (sceKernelWaitEventFlag(events, AUDIO_RUN | AUDIO_STOP, PSP_EVENT_WAITOR,
+    if (sceKernelWaitEventFlag(events, AUDIO_RUN | AUDIO_STOP | AUDIO_SLEEP, PSP_EVENT_WAITOR,
                                &bits, NULL) < 0) return 0;
-    /* The & picks out just STOP. The ! turns zero into 1 and any other
-     * value into 0. That is why a simultaneous RUN and STOP still ends
-     * the loop. */
-    return !(bits & AUDIO_STOP);
+    /* Either exit bit wins over RUN. Sleep and Stop differ only after
+     * the speaker channel has finished with the last output block. */
+    return !(bits & (AUDIO_STOP | AUDIO_SLEEP));
 }
 
 /**
@@ -236,7 +240,8 @@ static int audio_thread(SceSize args, void *argp) {
         /* Main seeds the clock before starting this worker. The next
          * worker cannot change it until this one releases the decoder. */
         unsigned int second = atomic_load_explicit(&seconds, memory_order_relaxed);
-        /* An ordinary start gets one retry. A bookmark already has
+        /* The queue always starts at zero and gets one retry. The
+         * decoder interface still accepts a seek request, which has
          * its own recovery path, so never stack another restart on it.
          * Check Stop before each attempt, including after cleanup. */
         int attempts = second ? 1 : 2;
@@ -252,6 +257,18 @@ static int audio_thread(SceSize args, void *argp) {
              * close the old file, handle and pool before starting over. */
             if (rate > 0) {
                 result = output_track(rate, second);
+                u32 bits; /* The poll copies pending worker signals here. */
+                /* The output channel is now closed. A pending SLEEP lets
+                 * the worker put down the MP3 file before the PSP sleeps.
+                 * All other readers take their usual close path below. */
+                if (sceKernelPollEventFlag(events, AUDIO_SLEEP, PSP_EVENT_WAITOR, &bits) >= 0 &&
+                    decoder_prepare_sleep()) {
+                    /* Main may already have timed out. STOP remains set
+                     * until the thread ends, so even an early wake works.
+                     * A failed signal or wait falls through to cleanup. */
+                    if (sceKernelSetEventFlag(events, AUDIO_PARKED) >= 0)
+                        sceKernelWaitEventFlag(events, AUDIO_STOP, PSP_EVENT_WAITOR, &bits, NULL);
+                }
                 decoder_close();
             } else {
                 /* Setup already cleaned up. Preserve its reason for failing. */
@@ -413,11 +430,42 @@ void mp3_stop(void) {
 }
 
 /**
- * @brief Give the current song time to close before sleep or exit.
+ * @brief Close the file for sleep without unloading MP3 during the switch.
+ *
+ * A paused worker must also wake to release the file. The existing event
+ * lets either side arrive first. Main resumes its normal shutdown path
+ * after wake, or immediately if the worker already finished.
+ *
+ * @verbatim
+ * main sends SLEEP -> worker drains output and closes the MP3 file
+ * main sees PARKED <- worker waits with the codec still loaded
+ * main sends STOP  -> worker releases the codec on wake or exit
+ * @endverbatim
+ */
+void mp3_prepare_sleep(void) {
+    /* A previous Stop must finish normally. If the PSP rejects the new
+     * signal, still try the ordinary Stop path before going to sleep. */
+    if (worker < 0 || retiring || sceKernelSetEventFlag(events, AUDIO_SLEEP) < 0) {
+        mp3_shutdown();
+        return;
+    }
+    SceUInt timeout = 500000; /* Half a second, within the callback wait. */
+    u32 bits; /* The first reply tells us which cleanup path took effect. */
+    /* A parked MP3 keeps its resources. On timeout leave the live worker
+     * alone too. Main sends STOP in both cases when the system returns. */
+    if (sceKernelWaitEventFlag(events, AUDIO_PARKED | AUDIO_FINISHED | AUDIO_FAILED,
+                               PSP_EVENT_WAITOR, &bits, &timeout) < 0 ||
+        (bits & AUDIO_PARKED)) return;
+    /* A different format or an already finished song can close now. */
+    mp3_shutdown();
+}
+
+/**
+ * @brief Give the current song time to close after sleep or on exit.
  *
  * Main normally keeps checking for a finished worker as you browse.
- * During sleep it cannot keep checking. Wake even a paused worker so it
- * can close the song. If it takes too long, mp3_play() can queue a new
+ * After wake it needs the old worker to release its decoder. Stop also
+ * signals a parked worker so it can close the song. If it takes too long, mp3_play() can queue a new
  * request after wake, but only mp3_update() can finish the handover.
  */
 void mp3_shutdown(void) {

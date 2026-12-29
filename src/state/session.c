@@ -3,21 +3,18 @@
  * @brief Return to the last song even if its position in the album changed.
  *
  * Suppose you play B.mp3, move the highlight to C.mp3 and quit. Main
- * remembers B when sound starts and saves its time on exit. Next
+ * remembers B when sound starts and saves its path on exit. Next
  * launch, opening without a playlist skips the bookmark entirely.
  * Otherwise we check the path, ask the file worker for that album
  * and look for B by name. Adding A.mp3 moves B down one row. Removing
  * B or finishing the queue leaves Now Playing empty. Browse can still show the music root.
  *
- * For example, 01:58 becomes seconds=118 under [session] alongside
- * path=ms0:/MUSIC/Piano/B.mp3. By default Cross starts B at 00:00.
- * Resuming sends 118 to the player instead. Restarting the whole
- * playlist loads its first song at zero, even if B was song 19.
- * All three choices wait for Cross before making sound.
- * The path uses the same filename bytes
+ * For example, leave song 19 at 01:58. A new launch can select song 19
+ * or the first song at 00:00, or open without a playlist. The old time
+ * no longer affects playback. The path uses the same filename bytes
  * as the card, even if the current font cannot display the title.
  * On the first launch after an upgrade, an old binary bookmark can
- * supply both values. The next normal exit completes the conversion.
+ * supply the song path. The next normal exit completes the conversion.
  *
  * If you added C from another album, the bookmark also holds the order
  * under [queue]. In [session], loop=1 repeats the list and loop=one repeats the song.
@@ -54,57 +51,38 @@ _Static_assert(STORE_LINE_MAX >= MP3_PATH_SIZE + 7, "INI line must fit a complet
 static char song[MP3_PATH_SIZE];
 static RepeatMode saved_loop; /* Becomes live only after finding the bookmarked queue. */
 static int saved_row; /* Zero for ordinary bookmarks, otherwise a one-based queue position. */
-static unsigned int saved_seconds; /* Startup time for the song, before playback advances. */
 static int remembered;  /* Only a matching row or actual playback permits saving. */
 static int imported;    /* Keep the old file until the new one closes successfully. */
 static int had_bookmark; /* Only a previous path needs clearing on disk. */
 static int played;      /* A confirmed start can change the song even at the same time. */
 
 /**
- * @brief Recover the two lines that identify the song and its position.
+ * @brief Recover the song name from a current or older bookmark.
  *
- * Look up the path first. Rewind the same stream so either order of
- * the two lines works. In seconds=118, the digits build up 1, then
- * 11, then 118. Five digits cover every supported time below a day
- * and cannot overflow the unsigned counter.
+ * Older files can include seconds=118. Only the path identifies the
+ * song. Ignoring that key lets every decoder start from the beginning.
  *
  * @param file Open INI stream borrowed from session_scan().
- * @return 1 for a path and a decimal time, 0 for incomplete or invalid text.
+ * @return One if the path fits, zero if missing or too long.
  */
 static int read_session_ini(FILE *file) {
-    /* Keep spaces and equals signs inside the name. The shared reader
-     * rejects a value too long for the same buffer used by playback. */
-    if (!storeReadString(file, "session", "path", song, sizeof(song))) return 0;
-    /* A failed seek cannot safely search the portion already read. */
-    if (fseek(file, 0, SEEK_SET) != 0) return 0;
-    char text[6]; /* Five digits and the C string terminator. */
-    /* An empty time is different from an explicit zero after Stop. */
-    if (!storeReadString(file, "session", "seconds", text, sizeof(text)) || !text[0]) return 0;
-    saved_seconds = 0;
-    /* Advance by one decimal place until the end of the value. */
-    for (int i = 0; text[i]; ++i) {
-        /* Reject a sign or suffix instead of resuming at a guessed time. */
-        if (text[i] < '0' || text[i] > '9') return 0;
-        saved_seconds = saved_seconds * 10 + (unsigned int)(text[i] - '0');
-    }
-    /* The caller still has to check the folder and find this song. */
-    return 1;
+    /* Copy into permanent storage before the caller closes the stream.
+     * The caller will still reject paths outside the music folders. */
+    return storeReadString(file, "session", "path", song, sizeof(song));
 }
 
 /**
  * @brief Import a bookmark from a player that saved a binary record.
  *
  * The first eight bytes were PS1P or PS1B followed by four bytes of
- * time. Both versions reopen silently in Now Playing. For 300 seconds,
- * the first time byte is 44 and the second contributes 1 × 256.
- * The PSP stores these bytes in exactly the order used by unsigned int.
+ * time. Both versions reopen silently in Now Playing. Read all eight
+ * bytes to reach the filename, even though we discard the old clock.
  *
  * @param file Old stream at its first byte. The caller closes it.
  * @return 1 for one complete old record, 0 for a wrong or cut file.
  */
 static int read_old_session(FILE *file) {
     unsigned char header[8]; /* Four identifying bytes and four time bytes. */
-    _Static_assert(sizeof(saved_seconds) == 4, "Legacy PSP clock uses four bytes");
     /* A short header or another version gives no reliable path offset. */
     if (fread(header, 1, sizeof(header), file) != sizeof(header) ||
         (memcmp(header, "PS1P", 4) && memcmp(header, "PS1B", 4))) return 0;
@@ -113,7 +91,6 @@ static int read_old_session(FILE *file) {
      * full buffer alone cannot distinguish a perfect fit from overflow. */
     if (bytes < 2 || memchr(song, 0, bytes) != song + bytes - 1 ||
         fgetc(file) != EOF || ferror(file)) return 0;
-    memcpy(&saved_seconds, header + 4, sizeof(saved_seconds));
     /* Leave the original file in place until the new save succeeds. */
     return 1;
 }
@@ -298,12 +275,6 @@ int session_restore(const MusicFolder *album) {
         /* A mixed queue is never a directory. Browse will ask for
          * its own listing when the listener opens that tab. */
         if (album->kind == BROWSE_FOLDER) file_browser_accept(album, match);
-        /* Both restart options start at 00:00. Song 1 must never inherit
-         * song 3's 01:58. Compare against this zero on exit so visiting
-         * Settings alone does not overwrite the old 118 seconds. */
-        if (app_state.startup != START_SAVED) saved_seconds = 0;
-        /* A clock at or beyond one full day is treated as a bad save. */
-        app_state.resume_seconds = saved_seconds < 86400 ? saved_seconds : 0;
         /* Only this successfully reopened queue owns the saved flag.
          * A missing folder must not turn looping on for the next album. */
         app_state.repeat = saved_loop;
@@ -341,11 +312,11 @@ void session_remember(void) {
 }
 
 /**
- * @brief Save the last song and its position for the next silent launch.
+ * @brief Save the last song and its queue for the next silent launch.
  *
  * Main calls this only on normal exit. Leaving the selection untouched
  * needs no write unless this is the first conversion from session.bin.
- * A stopped song starts at zero. A pause at 01:58 saves seconds=118.
+ * Even if you quit while paused at 01:58, the next Play starts at zero.
  * Repeat adds loop=1 for the list or loop=one for this song. Off causes
  * this section to be rewritten without the line on normal exit.
  */
@@ -359,25 +330,16 @@ void session_save(void) {
     int clear = played && !remembered && had_bookmark;
     /* A line break in a real path would introduce unintended INI keys. */
     if (!clear && (!remembered || strpbrk(song, "\r\n"))) return;
-    /* A running or paused song keeps the last clock the listener saw.
-     * Reopening and quitting without pressing Play preserves the original
-     * time even on Browse, where the idle clock is hidden. Stop clears
-     * resume_seconds. A completed queue saves no time. */
-    unsigned int seconds = app_state.resume_seconds;
-    /* Only a live or paused worker has a useful running clock. */
-    if (app_state.playback == PLAYBACK_PLAYING || app_state.playback == PLAYBACK_PAUSED) {
-        seconds = app_state.elapsed;
-    }
-    /* A silent visit can still change the time, for example when a
-     * shorter replacement track resets the saved position to zero. */
-    if (!imported && !played && seconds == saved_seconds) return;
+    /* A visit without playback or edits leaves even a legacy clock
+     * untouched. A pending binary import still needs its first text save. */
+    if (!imported && !played) return;
 
     FILE *file = fopen(BOOKMARK, "wb");
     /* A read-only installation must still be able to close the player. */
     if (!file) return;
     /* The path is data for %s, so a percent sign in a title is literal.
-     * Ordinary album saves retain the two familiar keys. */
-    int written = clear ? fputs("[session]\n", file) : fprintf(file, "[session]\npath=%s\nseconds=%u\n", song, seconds);
+     * Keep seconds=0 so older players can still read the same selection. */
+    int written = clear ? fputs("[session]\n", file) : fprintf(file, "[session]\npath=%s\nseconds=0\n", song);
     const MusicFolder *queue = folder_queue_current();
     /* Write loop only for the queue that actually supplied this song.
      * Absence means off, so older bookmarks keep their original shape. */

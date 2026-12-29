@@ -79,8 +79,8 @@ An installation with no previous path needs no write.
 ## One startup walk
 
 [The file worker](005-file-worker.md#file_worker_poll) walks the first
-available music root, up to 64 directory entries per turn. It rebuilds
-the index in RAM on every launch. One supported filename directly inside
+available music root, up to 64 directory entries per turn. A
+[saved list](library-refresh.md) lets you open an album during that walk. One supported filename directly inside
 a folder qualifies that folder. An artist directory containing only albums
 has no row. Artwork is optional. Loose songs in the root form a MUSIC row.
 Adding an album requires a restart. Discovery writes nothing into the music tree.
@@ -255,14 +255,14 @@ individually.
 
 ## Function review
 
-Start at [cover_step](006-artwork.md#cover_step), then follow the
+Start at [collections_scan](library-refresh.md#collections_scan), then follow the
 discovery and drawing functions below. [The shared key handler](002-folder-playback.md#file_browser_screen_update)
 and [row renderer](002-folder-playback.md#file_browser_screen_render)
 also serve Browse. [Queue selection](002-folder-playback.md#folder_queue_start)
 and [skip](002-folder-playback.md#folder_queue_skip) compare the actual
 song folders before releasing a cover.
 
-### [`collections_add`](../src/files/collections.c#L68)
+### [`collections_add`](../src/files/collections.c#L97)
 
 The first song adds its parent once. Each list takes a pointer from the far end of the array, so discovering a late mix costs one copy of its own name.
 
@@ -270,7 +270,7 @@ The first song adds its parent once. Each list takes a pointer from the far end 
 <summary>Read the full function</summary>
 
 ```c
-void collections_add(const char *folder, const char *name) {
+static void collections_add(const char *folder, const char *name) {
     /* Only local playlist files get a row of their own. */
     if (name) {
         const char *dot = strrchr(name, '.');
@@ -280,9 +280,9 @@ void collections_add(const char *folder, const char *name) {
     size_t bytes = strlen(folder) + 1 + (name ? strlen(name) + 1 : 0);
     /* Include the final zero and any slash. A cut name could open a
      * different file, so leave this row out and flag the count. */
-    if (collections.count == COLLECTION_LIMIT || bytes > PATH_BUDGET - used ||
+    if (pending.count == COLLECTION_LIMIT || bytes > PATH_BUDGET - pending_bytes ||
         bytes > MUSIC_PATH_SIZE) {
-        collections.truncated = 1;
+        pending.truncated = 1;
         return;
     }
     /* Allocate only the bytes this path needs inside the existing 4 MiB
@@ -290,27 +290,27 @@ void collections_add(const char *folder, const char *name) {
     char *path = malloc(bytes);
     /* Keep previously discovered names usable under memory pressure. */
     if (!path) {
-        collections.truncated = 1;
+        pending.truncated = 1;
         return;
     }
-    used += bytes;
+    pending_bytes += bytes;
     strcpy(path, folder);
     /* The first mix occupies the last slot. The second takes its neighbor. */
     if (name) {
         strcat(path, "/");
         strcat(path, name);
-        collections.paths[COLLECTION_LIMIT - ++collections.mixes] = path;
+        pending.paths[COLLECTION_LIMIT - ++pending.mixes] = path;
     } else {
         /* Each preceding mix counts toward the total but occupies no album slot. */
-        collections.paths[collections.count - collections.mixes] = path;
+        pending.paths[pending.count - pending.mixes] = path;
     }
-    ++collections.count;
+    ++pending.count;
 }
 ```
 
 </details>
 
-### [`compare_collection`](../src/files/collections.c#L52)
+### [`compare_collection`](../src/files/collections.c#L81)
 
 Live sorts under L even if it sits inside Artist. When two albums are both called Live, their parent paths break the tie.
 
@@ -329,29 +329,47 @@ static int compare_collection(const void *a, const void *b) {
 
 </details>
 
-### [`collections_publish`](../src/files/collections.c#L118)
+### [`collections_publish`](../src/files/collections.c#L192)
 
-With one mix and two albums, sort albums in slots 0 and 1. The mix stays in slot 1023. [Translate the visible row](playlist-menu.md#collections_path) so the mix appears first and no album has to move during an edit.
+After sorting, a mix in slot 1023 puts the first album at display row 1. Remember the old selection by path before freeing the old names. [Translate the visible row](playlist-menu.md#collections_path) so the mix appears first and no album has to move during an edit.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-void collections_publish(void) {
-    collections.albums = collections.count - collections.mixes;
-    const char **rows = collections.paths;
-    /* Sort each occupied range only. The intervening gap has no names. */
-    qsort(rows, collections.albums, sizeof(*rows), compare_collection);
-    qsort(rows + COLLECTION_LIMIT - collections.mixes, collections.mixes,
-          sizeof(*rows), compare_collection);
-    /* Release makes every preceding write visible to a successful acquire. */
+int collections_publish(int row) {
+    int next = row;
+    /* A shortcut has no path. Empty lists may still have a cursor at zero. */
+    if (row >= 0 && row < collections.count) {
+        const char *old = collections_path(row);
+        next = -2;
+        /* Only compare items of the same kind. A directory called X.m3u
+         * must not inherit a deleted mix's Remove command. */
+        int first = row < collections.mixes ? COLLECTION_LIMIT - pending.mixes : 0;
+        int end = row < collections.mixes ? COLLECTION_LIMIT : pending.albums;
+        /* Follow the occupied slots until a match or the end of this section. */
+        for (int i = first; i < end; ++i) {
+            /* Return display order, with saved playlists before albums. */
+            if (!strcmp(old, pending.paths[i])) {
+                next = row < collections.mixes ? i - first : pending.mixes + i;
+                break;
+            }
+        }
+    }
+    clear_index(&collections);
+    collections = pending; /* Transfer the strings themselves, copying only their pointers. */
+    used = pending_bytes;
+    pending = (CollectionIndex){0};
+    pending_bytes = 0;
     atomic_store_explicit(&published, 1, memory_order_release);
+    /* The browser can now refit its window against the new count. */
+    return next;
 }
 ```
 
 </details>
 
-### [`collections_ready`](../src/files/collections.c#L136)
+### [`collections_ready`](../src/files/collections.c#L549)
 
 Before publication a count of zero can still change. After publication zero means an empty library and the listener can see the empty message.
 
@@ -366,7 +384,7 @@ int collections_ready(void) {
 
 </details>
 
-### [`resolve_song`](../src/files/collections.c#L232)
+### [`resolve_song`](../src/files/collections.c#L645)
 
 Try ../Artist/Live/Test tone.mp3 from Mixes. The first parent removes Mixes. A second parent there would remove MUSIC, so the worker rejects that line.
 
@@ -422,7 +440,7 @@ static int resolve_song(char *path, const char *mix, char *line) {
 
 </details>
 
-### [`collections_read_mix`](../src/files/collections.c#L443)
+### [`collections_read_mix`](../src/files/collections.c#L856)
 
 The first and third lines can point at the same song. Keep two rows so that starting the last one does not accidentally restart the list.
 
@@ -507,7 +525,7 @@ static void make_album_tile(void) {
 
 </details>
 
-### [`cover_tile`](../src/audio/cover.c#L156)
+### [`cover_tile`](../src/audio/cover.c#L155)
 
 Row 8 reuses the space once used by row 0. Until the new image arrives a folder icon avoids showing the previous album there.
 
@@ -527,7 +545,7 @@ int cover_tile(int index, int line, TextureRegion *region) {
 
 </details>
 
-### [`cover_request_tile`](../src/audio/cover.c#L172)
+### [`cover_request_tile`](../src/audio/cover.c#L171)
 
 Main checks eight small numbers. A verified cover for a requested row creates one read job. A missing cover leaves time for other work.
 
@@ -554,7 +572,7 @@ int cover_request_tile(void) {
 
 </details>
 
-### [`cover_read_tile`](../src/audio/cover.c#L195)
+### [`cover_read_tile`](../src/audio/cover.c#L194)
 
 Skip 168 colors in each of the first four rows. Four strips of 64 colors make 256, exactly enough for the little square.
 
@@ -586,7 +604,7 @@ void cover_read_tile(void) {
 
 </details>
 
-### [`cover_accept_tile`](../src/audio/cover.c#L222)
+### [`cover_accept_tile`](../src/audio/cover.c#L221)
 
 Scroll by eight items while a read is in progress. The slot now wants a different album. The obsolete answer must never replace the new picture.
 
@@ -610,7 +628,7 @@ void cover_accept_tile(void) {
 
 </details>
 
-### [`update_collections`](../src/screens/file_browser_screen.c#L319)
+### [`update_collections`](../src/screens/file_browser_screen.c#L324)
 
 With two lists the second mix and first album are adjacent choices. One Down crosses the Albums heading. A second press is needed to open the folder.
 
@@ -667,7 +685,7 @@ static int update_collections(unsigned int actions) {
 
 </details>
 
-### [`draw_collection`](../src/screens/file_browser_screen.c#L557)
+### [`draw_collection`](../src/screens/file_browser_screen.c#L591)
 
 Both repeat icons use the same 12-pixel space and five-pixel gap. Only
 the Now Playing heading reserves those 17 pixels, and only while a repeat
@@ -767,7 +785,7 @@ static void draw_collection(int line, int y, int active, CollectionLayout map) {
 
 </details>
 
-### [`checkPlaylists`](../tests/ppsspp-navigation.mjs#L1617)
+### [`checkPlaylists`](../tests/ppsspp-navigation.mjs#L1651)
 
 First create Playlist 01 on the temporary emulator card. Check the header, save the next number and try Cancel on the deletion prompt. Remove that new file and compare every pixel with the original two-mix screen. Then play songs with the same filename from two different albums. The cover changes from blue to red to blue. The paused shortcut highlights row 3 despite the matching name in row 1.
 
@@ -817,7 +835,7 @@ async function checkPlaylists() {
     // Browse supplies the first entry. Cancelling must leave just the
     // header. Two deliberate confirmations must produce two full lines.
     for (const key of ['rtrigger', 'right', 'start']) await press(key);
-    const actions = await capture('songActions', 'd1dd8011b65cc1ce5957f6e13668405823e52258194c64bb7678e0cad1e9ac07');
+    const actions = await capture('songActions', '0e0e84edba7e7def5d038c5c7c18ad919143681101546418d47bdb1574977655');
     await press('cross');
     await capture('picker', 'b52caaf123aa75d63b2fa6ba83a4d06e293324daa8d4db919256cab8b4d7ba54');
     await press('circle');
@@ -1028,7 +1046,7 @@ const MusicFolder *folder_queue_current(void) {
 
 </details>
 
-### [`collection_layout`](../src/screens/file_browser_screen.c#L283)
+### [`collection_layout`](../src/screens/file_browser_screen.c#L288)
 
 With one queue, two mixes and one album, the shortcut is on line 1, the mixes start at 3 and the album starts at 6. Removing the mixes moves the album to line 3.
 
@@ -1050,7 +1068,7 @@ static CollectionLayout collection_layout(void) {
 
 </details>
 
-### [`collection_line`](../src/screens/file_browser_screen.c#L303)
+### [`collection_line`](../src/screens/file_browser_screen.c#L308)
 
 Down from the shortcut moves from item −1 to 0. With two mixes the blue bar jumps from line 1 to 3, skipping the Playlists label.
 
@@ -1068,7 +1086,7 @@ static int collection_line(CollectionLayout map, int item) {
 
 </details>
 
-### [`queued_album`](../src/screens/file_browser_screen.c#L527)
+### [`queued_album`](../src/screens/file_browser_screen.c#L561)
 
 A mix points at songs from several folders. Only a folder queue uses this search. The complete path distinguishes two identically named albums.
 
@@ -1078,8 +1096,8 @@ A mix points at songs from several folders. Only a folder queue uses this search
 ```c
 static int queued_album(const char *path) {
     static int last = -1; /* Main remembers one index, never a reusable folder address. */
-    /* Verify the name in case the listener started a different album. */
-    if (last >= 0 && !strcmp(path, collections.paths[last])) return last;
+    /* Check the new length before reading a slot from the previous list. */
+    if (last >= 0 && last < collections.albums && !strcmp(path, collections.paths[last])) return last;
     /* Skip mixes and try one album per pass until a match or the end. */
     for (int i = 0; i < collections.albums; ++i) {
         /* Save the match for next frame and stop looking immediately. */
@@ -1095,7 +1113,7 @@ static int queued_album(const char *path) {
 
 </details>
 
-### [`folder_queue_clear`](../src/audio/folder_queue.c#L395)
+### [`folder_queue_clear`](../src/audio/folder_queue.c#L386)
 
 A zero count makes Now Playing use its empty view. Clearing the pointer leaves the album entries intact, so Browse can still highlight a song.
 
@@ -1111,13 +1129,12 @@ void folder_queue_clear(void) {
     app_state.repeat = REPEAT_OFF; /* An empty player has nothing to repeat. */
     app_state.queue = (QueueSelection){0};
     app_state.track = (TrackInfo){0};
-    app_state.resume_seconds = 0;
 }
 ```
 
 </details>
 
-### [`file_browser_queue_ended`](../src/screens/file_browser_screen.c#L926)
+### [`file_browser_queue_ended`](../src/screens/file_browser_screen.c#L960)
 
 Try letting a song finish inside the shortcut. Item −1 disappears with the queue. The same song opened through Albums has a real catalog index and can keep its list open.
 

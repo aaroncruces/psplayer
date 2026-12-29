@@ -215,6 +215,8 @@ static void label(FILE *file, MkvRange field, char *out, size_t capacity) {
 
 ### [`credits`](../src/audio/matroska.c#L175)
 
+A file may spell the same credit ALBUM_ARTIST or ALBUMARTIST. Both fill the band row. The track artist can still name a guest.
+
 Try an MKV with a video title and an audio title. Read each tag target before the text so a tag for a different track cannot supply the song name. Untargeted album credits can still be used.
 
 <details>
@@ -263,6 +265,28 @@ static void credits(FILE *file, MkvRange list, uint64_t uid, AudioTags *tags) {
             else if (!strcasecmp(name, "ALBUM")) label(file, text, tags->album, sizeof(tags->album));
             /* A title can replace the default track name. */
             else if (!strcasecmp(name, "TITLE")) label(file, text, tags->title, sizeof(tags->title));
+            /* The same value can supply another credit when a listener
+             * asks for details. Unknown names are harmless and skipped. */
+            else if (tags->credits) {
+                char *out = NULL;
+                /* Match the name inside this tag to a single text row. */
+                if (!strcasecmp(name, "ALBUMARTIST") || !strcasecmp(name, "ALBUM_ARTIST"))
+                    out = tags->credits->album_artist;
+                /* A composer may be different from the track artist. */
+                else if (!strcasecmp(name, "COMPOSER")) out = tags->credits->composer;
+                /* Genre is descriptive text, so preserve its spelling. */
+                else if (!strcasecmp(name, "GENRE")) out = tags->credits->genre;
+                /* Accept either spelling used for the release date. */
+                else if (!strcasecmp(name, "DATE_RELEASED") || !strcasecmp(name, "DATE")) out = tags->credits->date;
+                /* Some writers use the generic part number for a song. */
+                else if (!strcasecmp(name, "PART_NUMBER") || !strcasecmp(name, "TRACK")) out = tags->credits->track;
+                /* A disc can have the same track number as another disc. */
+                else if (!strcasecmp(name, "DISC")) out = tags->credits->disc;
+                /* Do not treat a free-form comment as a title. */
+                else if (!strcasecmp(name, "COMMENT")) out = tags->credits->comment;
+                /* All rows have the same capacity as the ordinary title. */
+                if (out) label(file, text, out, sizeof(tags->title));
+            }
         }
     }
 }
@@ -270,7 +294,7 @@ static void credits(FILE *file, MkvRange list, uint64_t uid, AudioTags *tags) {
 
 </details>
 
-### [`setup_packets`](../src/audio/matroska.c#L233)
+### [`setup_packets`](../src/audio/matroska.c#L255)
 
 Find the three packets in CodecPrivate. Each full 255-byte piece of the second length means another piece follows. A packet too large for the scratch space fails before any copy.
 
@@ -324,7 +348,7 @@ static unsigned int setup_packets(FILE *file, MkvRange data, MatroskaStream *str
 
 </details>
 
-### [`music_track`](../src/audio/matroska.c#L330)
+### [`music_track`](../src/audio/matroska.c#L352)
 
 A video track comes first in Gunjo Sanka. Its type is 1, so skip it. The second entry has type 2, the name A_VORBIS and stereo headers. Save its track number for subsequent blocks.
 For A_OPUS, [opus_setup](opus-playback.md#opus_setup) also returns the
@@ -391,7 +415,7 @@ static AudioHeader music_track(FILE *file, MkvRange list, uint64_t *uid,
 
 </details>
 
-### [`matroska_header`](../src/audio/matroska.c#L396)
+### [`matroska_header`](../src/audio/matroska.c#L419)
 
 Find the Segment, examine its track list, and stop at its first Cluster. The default tick is one millisecond. A 3,000-tick segment at 48 kHz estimates 144,000 stereo pairs. Missing timing leaves a blank duration.
 
@@ -426,7 +450,7 @@ AudioHeader matroska_header(FILE *file, AudioTags *tags, MatroskaStream *stream)
     uint64_t uid = 0, scale = 1000000; /* Nanoseconds per tick. */
     double ticks = 0;
     /* The two callers may independently omit either result. */
-    if (tags) *tags = (AudioTags){0};
+    if (tags) *tags = (AudioTags){.credits = tags->credits};
     /* A new decoder starts with no buffered packets. */
     if (stream) *stream = (MatroskaStream){0};
     /* Inspect only the fields preceding the first Cluster. Large pictures
@@ -487,7 +511,7 @@ AudioHeader matroska_header(FILE *file, AudioTags *tags, MatroskaStream *stream)
 
 </details>
 
-### [`split_block`](../src/audio/matroska.c#L495)
+### [`split_block`](../src/audio/matroska.c#L518)
 
 For a 300-byte block payload with two fixed-size packets, keep lengths 150 and 150. With 301 bytes an exact split is impossible, so reject it before reading any audio.
 
@@ -554,7 +578,7 @@ static int split_block(FILE *file, MkvRange block, int mode, MatroskaStream *str
 
 </details>
 
-### [`matroska_packet`](../src/audio/matroska.c#L564)
+### [`matroska_packet`](../src/audio/matroska.c#L587)
 
 The first three calls deliver setup packets. Next, an incoming video block can be skipped after reading its track number. A block from the selected track can supply several calls. End of segment means normal completion, while a partial packet stops the queue.
 

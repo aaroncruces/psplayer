@@ -8,7 +8,59 @@ value of `active` under `[theme]`. The reader copies the name before the
 caller closes the file. A name still has to pass the
 [folder name check](#issafethemename) before it can become part of a path.
 
+## HOLD behavior
+
+Open the fourth row. Right opens either setting and Left cancels a preview.
+Confirm a value and the same setting stays highlighted. Left again returns
+to HOLD behavior on the main list. These are the same themed rows as Browse.
+
+- **Ignore POWER after HOLD** offers Off, 0.5, 1, 2 or 3 seconds. The default
+  gives you one second to reach POWER. [The guard](../hold-guard.md) then
+  allows up to three seconds from the first press for the PSP to ask about sleep.
+- **Volume and mute during HOLD** starts on Accept. Ignore skips all sound
+  key reads by the player. Normal controls return on unlock in either mode.
+
+[Startup](#read_hold) accepts this example in either key order. Main
+[saves changes](#settings_save_hold) only when leaving the app normally.
+
+```ini
+[hold]
+power_ms=1000
+volume_keys=accept
+```
+
+See the [emulator and PSP results](../hold-guard.md#configurable-hold-checks).
+The PSPLink checks used a separate profile from the listening player.
+
+## v0.2 on the PSP
+
+In [v0.2](../../README.md#installing-v02), press L from Now Playing and
+move down three times to reach HOLD. Open it with Confirm. With the
+Japanese mapping this is Circle. Cross takes you back to the four
+categories, with HOLD still highlighted. On a fresh installation the
+default buttons are reversed. The version change updates the module
+label in [main.c](../../src/main.c#L67) and the [PSP Information
+version](../../makefile#L16). The executable uses the same HOLD and
+volume services as the development player.
+
+* PPSSPP passed eight Settings cases and three button layouts with the
+  executable from the extracted archive. Both PPSSPP and the PSP-3000
+  handled 31 simulated switch glitches without flicker in the recorded
+  state, including one after the picture turned black. A fresh R press
+  reached Playlist on both.
+* PSPLink screenshots showed the Spanish empty player, a one-second
+  guard and Aceptar for the sound keys. Circle opened HOLD and Cross
+  returned to Ajustes. This replay does not exercise physical sound keys.
+* The ZIP has 35 files. The upgrade retained four personal INIs and four
+  covers, and supplied the Japanese mapping in the new controls file.
+  All 43 files matched on readback. The previous installation was
+  upgraded in place. The separate Wake Test folder was removed after
+  verification. The [sleep failure](../003-device-status.md#wake-3--restart-from-zero)
+  remains open.
+
 ## v0.1 on the PSP
+
+The following checks describe the earlier three-row release.
 
 Press L from Now Playing. Two Down presses move from Display to Language.
 Try one more. The cursor stays at Language, because the [input function](#settings_screen_update)
@@ -23,7 +75,7 @@ There are no inactive categories or leftover placeholder strings.
 * On the PSP-3000 the USB test opened all three categories. A third Down
   stopped at Language. Selecting Español redrew the rows in Spanish.
   SELECT saved `choice=es` in the isolated test profile.
-* The [standalone package](../../README.md#installing-v01) has 32 files.
+* The v0.1 standalone package had 32 files.
   The PSP received those and eight personal files, four preference and
   session files and four cover caches. All 40 matched on readback from
   `ms0:/PSP/GAME/TOOLS/YAPMP`. The archive excludes the personal files.
@@ -34,7 +86,7 @@ There are no inactive categories or leftover placeholder strings.
 Press L from Now Playing and open **Playback** with × or Right. In Spanish
 the path is **Ajustes → Reproducción → Al iniciar**. Up and Down preview a
 choice. Circle or Left cancels. × or Right applies it for the next launch.
-The song you are hearing continues. All four options open Now Playing
+The song you are hearing continues. All three options open Now Playing
 silently. Press × to hear a selected song.
 
 Suppose you left song 3 at 01:58. That is 60 + 58 = 118 seconds.
@@ -43,7 +95,6 @@ Suppose you left song 3 at 01:58. That is 60 + 58 = 118 seconds.
 | --- | --- | --- |
 | Restart playlist from the first song | `first` | Song 1 at 00:00, using the saved order. |
 | Restart the last song at 00:00 (default) | `beginning` | Song 3 at 00:00. |
-| Resume last song where I left off | `saved_time` | Song 3 at 01:58. |
 | Open without a playlist | `empty` | No song selected and no Now Playing shortcut. |
 
 [read_startup](#read_startup) treats a missing or unknown value as
@@ -57,15 +108,16 @@ song from the music root. Finishing the queue clears the selection.
 
 [settings_save_playback](#settings_save_playback) writes `store/playback.ini`
 only on normal exit and only for a changed choice. The queue lives in
-`store/session.ini`. Change modes without playing and the original 118 seconds
-remain available when you choose to resume. Waking from sleep does
-not run the startup picker.
+`store/session.ini`. An old `saved_time` preference falls back to `beginning`.
+An old `seconds=118` entry has no effect. Sleep keeps the selected song,
+independently of the startup choice. Playback restarts at zero only if
+the song was playing. An ordinary pause still resumes at the same point.
 
 **First listener review.** The original short labels depended on the footer.
 The listener requested separate options to restart the whole playlist or
 only the last song. Each row now explains the action on its own.
 
-**PPSSPP.** The nine Settings launches passed on retry after a debugger
+**Previous four-choice version.** The nine Settings launches passed on retry after a debugger
 memory read timed out. Song 2 opened at 00:00 and 01:58. Restarting the
 playlist selected song 1. An empty launch showed no song. All four kept
 the original bookmark unchanged and waited for input. The English and
@@ -361,7 +413,7 @@ int storeReadString(
 
 ## `src/state/settings.c`
 
-### [`isSafeThemeName`](../../src/state/settings.c#L176)
+### [`isSafeThemeName`](../../src/state/settings.c#L253)
 
 A name like blue_2 fits between themes/ and the image filename. A slash
 would introduce another folder and two dots could point to a parent. Allow
@@ -414,7 +466,7 @@ static int isSafeThemeName(const char *themeName) {
 
 </details>
 
-### [`initSettingsState`](../../src/state/settings.c#L223)
+### [`initSettingsState`](../../src/state/settings.c#L300)
 
 Try following a file that says `active=../blue`. Opening it sets `opened`
 to one. Reading the text succeeds, but the dots and slash fail the folder
@@ -429,6 +481,7 @@ uses `default`. Only a first launch with no readable file reaches creation.
 void initSettingsState(void) {
 	/* Load before the theme search. Finding a theme can return early
 	 * and must never prevent a saved Off or longer delay from applying. */
+	read_hold();
 	original_start = app_state.startup = read_startup();
 	saved_seconds = read_delay();
 	app_state.return_seconds = saved_seconds;
@@ -489,7 +542,7 @@ void initSettingsState(void) {
 
 </details>
 
-### [`getActiveThemeName`](../../src/state/settings.c#L292)
+### [`getActiveThemeName`](../../src/state/settings.c#L370)
 
 This array lives outside any function. Returning the address of its first
 character is enough to let the theme loader read the name after this call
@@ -507,7 +560,7 @@ const char *getActiveThemeName(void) {
 
 </details>
 
-### [`read_delay`](../../src/state/settings.c#L106)
+### [`read_delay`](../../src/state/settings.c#L108)
 
 Read the decimal text from the display file. A value of 15 matches
 the fourth choice. A missing value, 14 or a long string leaves the
@@ -543,7 +596,7 @@ static unsigned int read_delay(void) {
 
 </details>
 
-### [`settings_save_display`](../../src/state/settings.c#L138)
+### [`settings_save_display`](../../src/state/settings.c#L140)
 
 Apply Off and exit. The live value is zero, so a previous value
 of five causes one save. Starting with Off and cancelling a preview
@@ -576,11 +629,11 @@ int settings_save_display(void) {
 
 </details>
 
-### [`settings_screen_update`](../../src/screens/settings_screen.c#L58)
+### [`settings_screen_update`](../../src/screens/settings_screen.c#L73)
 
-At the root, index 2 means Language. Adding one would give 3, equal to
-CATEGORY_COUNT. The strict less-than check rejects the move before any
-array access. Inside Display, index 3 is valid because there are six delays.
+At the root, index 2 means Language. Index 3 now opens HOLD behavior.
+That list has just two rows. Confirm its second row and the next index
+zero means Accept. Back moves up one level each time.
 
 Suppose the live setting is 5. Enter Display and the cursor starts at
 index 1. Down moves it to 2, which means 10. Circle discards that
@@ -593,54 +646,74 @@ menu is open tells Confirm which choice to apply and which row to return to.
 
 ```c
 int settings_screen_update(unsigned int action) {
-    /* Stop at the last real choice. The root and Language both have
-     * three rows today, but adding a translation changes only Language. */
-    int count = menu == DELAY_MENU ? SETTINGS_DELAY_COUNT
-              : menu == PLAYBACK_MENU ? START_MODE_COUNT
-              : menu == LANGUAGE_MENU ? LANGUAGE_COUNT : CATEGORY_COUNT;
+    /* Rendering uses the same lengths, so Down cannot select a blank row. */
+    int count = counts[menu];
     /* Row zero has no predecessor. Never let Up produce index -1. */
     if (action == ACTION_UP && cursor > 0) {
         --cursor;
     } else if (action == ACTION_DOWN && cursor + 1 < count) {
         /* The next row exists, so advancing cannot go beyond the array. */
         ++cursor;
+    } else if (menu == HOLD_MENU && action == ACTION_CONFIRM) {
+        /* Open the relevant picker at its applied choice. The first
+         * sound row means Accept, so a true preference selects zero. */
+        if (cursor == SOUND_ROW) {
+            menu = SOUND_MENU;
+            cursor = !app_state.hold_volume;
+        } else {
+            /* Look up milliseconds so a file value of 500 selects row 1. */
+            menu = POWER_MENU;
+            unsigned int ms = atomic_load(&app_state.power_ms);
+            cursor = 0;
+            /* Stop on the matching delay, keeping the index in bounds. */
+            while (cursor + 1 < counts[menu] && settings_power_ms[cursor] != ms)
+                ++cursor;
+        }
     } else if (menu != ROOT && (action == ACTION_BACK || action == ACTION_CONFIRM)) {
-        /* Only confirmation changes a preference. Back leaves all preferences alone. */
+        /* Back skips the write, even when leaving the HOLD category itself. */
         if (action == ACTION_CONFIRM) {
-            /* The language rows use the same order as the saved choices. */
-            if (menu == LANGUAGE_MENU) language_apply((Language)cursor);
-            /* Rows use the same numbers as the four launch modes. */
+            /* The picker decides what a row number means. For example
+             * row 1 is Ignore in Sound and half a second in POWER. */
+            if (menu == POWER_MENU) atomic_store(&app_state.power_ms, settings_power_ms[cursor]);
+            /* Only row zero permits any locked sound reads. */
+            else if (menu == SOUND_MENU) app_state.hold_volume = cursor == 0;
+            /* Load the selected dictionary before drawing the parent. */
+            else if (menu == LANGUAGE_MENU) language_apply((Language)cursor);
+            /* Launch modes already have the same numbers as their rows. */
             else if (menu == PLAYBACK_MENU) app_state.startup = (PlaybackStart)cursor;
-            /* A delay row holds an index. Row two means ten seconds. */
+            /* Display uses seconds, so index 2 becomes 10. */
             else app_state.return_seconds = settings_delays[cursor];
         }
-        /* Return to the category that opened this list, even on cancel. */
-        cursor = menu == LANGUAGE_MENU ? LANGUAGE_ROW : menu == PLAYBACK_MENU ? PLAYBACK_ROW : DISPLAY_ROW;
-        menu = ROOT;
-    } else if (cursor == PLAYBACK_ROW && action == ACTION_CONFIRM) {
-        /* The current choice starts highlighted even after cancelling. */
-        menu = PLAYBACK_MENU;
-        cursor = app_state.startup;
-    } else if (cursor == LANGUAGE_ROW && action == ACTION_CONFIRM) {
-        /* Show the applied row. System remains distinct from an explicit
-         * English or Spanish choice on a console using that language. */
-        menu = LANGUAGE_MENU;
-        cursor = language_choice;
-    } else if (cursor == DISPLAY_ROW && action == ACTION_CONFIRM) {
-        /* Only a confirmation at the root reaches this branch. Opening
-         * Display starts at Off unless a delay below matches. */
-        menu = DELAY_MENU;
-        /* Each step compares one delay, ending after the 60-second row. */
-        for (int i = 0; i < SETTINGS_DELAY_COUNT; ++i) {
-            /* Return immediately once the visible cursor is ready. */
-            if (settings_delays[i] == app_state.return_seconds) {
-                cursor = i;
-                return 1;
-            }
+        /* A nested choice belongs to HOLD. All other lists belong to
+         * the root, where Display (menu 1) corresponds to row zero. */
+        if (menu == POWER_MENU || menu == SOUND_MENU) {
+            cursor = menu == POWER_MENU ? POWER_ROW : SOUND_ROW;
+            menu = HOLD_MENU;
+        } else {
+            /* Restore the category that opened this list. */
+            cursor = menu - 1;
+            menu = ROOT;
+        }
+    } else if (action == ACTION_CONFIRM) {
+        /* Only the root remains. The four categories start at menu 1. */
+        menu = cursor + 1;
+        /* HOLD opens on its first setting. Each direct picker instead
+         * highlights the confirmed value, even after a cancelled preview. */
+        if (menu == HOLD_MENU) cursor = POWER_ROW;
+        /* The startup choice is independent of the current song. */
+        else if (menu == PLAYBACK_MENU) cursor = app_state.startup;
+        /* System stays distinct from the language it selected. */
+        else if (menu == LANGUAGE_MENU) cursor = language_choice;
+        else {
+            /* A stored number of seconds belongs to the matching row.
+             * Advance only while another choice remains. */
+            cursor = 0;
+            /* Each step skips one shorter delay. Stop at the saved number. */
+            while (cursor + 1 < counts[menu] && settings_delays[cursor] != app_state.return_seconds)
+                ++cursor;
         }
     } else {
-        /* A boundary or Back at the root does
-         * nothing. Leave the previous frame and the playing song alone. */
+        /* A boundary or Back at the root leaves the frame unchanged. */
         return 0;
     }
     /* A move or a change of menu needs one new picture. */
@@ -650,7 +723,7 @@ int settings_screen_update(unsigned int action) {
 
 </details>
 
-### [`settings_screen_render`](../../src/screens/settings_screen.c#L129)
+### [`settings_screen_render`](../../src/screens/settings_screen.c#L164)
 
 The shared bar chooses the page of list images. Notice the difference
 between a highlighted row and the Current label. One follows the cursor
@@ -682,16 +755,15 @@ void settings_screen_render(void) {
     /* The heading identifies the current set of choices. Keep
      * the arrows beside this title or the root's footer hint, so they
      * never overlap a category name or its current value. */
-    if (choosing) framebuffer_text(12, 35, menu == DELAY_MENU ? ui.delay_title :
-                                   menu == PLAYBACK_MENU ? ui.startup_title : ui.language, ink);
+    if (choosing) framebuffer_text(12, 35, titles[menu], ink);
     int arrows_y = choosing ? 39 : 230;
-    framebuffer_icon(ICON_UP, 436, arrows_y);
-    framebuffer_icon(ICON_DOWN, 456, arrows_y);
+    framebuffer_button(NAV_UP, 436, arrows_y);
+    framebuffer_button(NAV_DOWN, 456, arrows_y);
 
     /* Only fetch labels for rows present in the visible list. */
-    int count = menu == DELAY_MENU ? SETTINGS_DELAY_COUNT
-              : menu == PLAYBACK_MENU ? START_MODE_COUNT
-              : menu == LANGUAGE_MENU ? LANGUAGE_COUNT : CATEGORY_COUNT;
+    int count = counts[menu];
+    /* HOLD itself lists two settings. Only the final choices show Current. */
+    int picking = choosing && menu != HOLD_MENU;
     /* Advance 20 pixels per row. Paint all eight slots, even empty ones. */
     for (int i = 0; i < 8; ++i) {
         int y = first_y + i * 20;
@@ -711,7 +783,8 @@ void settings_screen_render(void) {
         /* At the root the row number names the category. Inside a
          * submenu the row describes one possible value for that category. */
         int category = !choosing ? i : menu == DELAY_MENU ? DISPLAY_ROW :
-                       menu == PLAYBACK_MENU ? PLAYBACK_ROW : LANGUAGE_ROW;
+                       menu == PLAYBACK_MENU ? PLAYBACK_ROW :
+                       menu == LANGUAGE_MENU ? LANGUAGE_ROW : HOLD_ROW;
         const char *value;
         int current;
         /* Even a ten-digit number, space, eight letters and zero fit. */
@@ -732,14 +805,38 @@ void settings_screen_render(void) {
              * each row names a choice, even while previewing another. */
             value = startup[choosing ? i : (int)app_state.startup];
             current = i == (int)app_state.startup;
+        } else if (category == HOLD_ROW) {
+            /* The root has one arrow for two preferences. Inside HOLD
+             * show both applied values, then alternatives inside a picker. */
+            current = 0;
+            /* A single value here would hide the second option. */
+            if (menu == ROOT) value = "";
+            /* Both the Sound picker and the second HOLD row use Accept or Ignore. */
+            else if (menu == SOUND_MENU || (menu == HOLD_MENU && i == SOUND_ROW)) {
+                /* Accept lives at row zero, Ignore at row one. */
+                value = sound[picking ? i : !app_state.hold_volume];
+                current = i == !app_state.hold_volume;
+            } else {
+                /* Store milliseconds but print seconds. Half a second
+                 * uses the dictionary's decimal separator in each language. */
+                unsigned int applied = atomic_load(&app_state.power_ms);
+                unsigned int ms = picking ? settings_power_ms[i] : applied;
+                value = ms ? ui.half_second : ui.off;
+                /* Every remaining choice is a whole number of seconds. */
+                if (ms >= 1000) {
+                    snprintf(delay, sizeof(delay), "%u %s", ms / 1000, ui.second_unit);
+                    value = delay;
+                }
+                current = ms == applied;
+            }
         } else {
-            /* Language is the third and last category. Its list always includes the native names English
+            /* Language always includes the native names English
              * and Español so a listener can recover from a wrong choice. */
             value = languages[choosing ? i : (int)language_choice];
             current = i == (int)language_choice;
         }
         /* Keep the Current marker on the applied row during a preview. */
-        if (choosing) {
+        if (picking) {
             framebuffer_text(16, y + 6, value, text);
             /* A highlighted alternative must not claim to be active. */
             if (current) framebuffer_text(416, y + 6, ui.current, note);
@@ -750,7 +847,9 @@ void settings_screen_render(void) {
              * at x=16 and ends before the arrow at 460. Short settings
              * keep their existing column at 375. */
             int value_x = category == PLAYBACK_ROW ? 452 - 7 * (int)strlen(value) : 375;
-            framebuffer_text(16, y + 6, categories[i], text);
+            /* The two HOLD rows reuse the titles of their pickers. */
+            const char *label = menu == HOLD_MENU ? titles[POWER_MENU + i] : categories[i];
+            framebuffer_text(16, y + 6, label, text);
             framebuffer_text(value_x, y + 6, value, note);
             framebuffer_text(460, y + 6, ui.arrow, text);
         }
@@ -761,29 +860,32 @@ void settings_screen_render(void) {
     const char *hint = menu == DELAY_MENU ? ui.delay_info
         : menu == PLAYBACK_MENU ? hints[cursor]
         : menu == LANGUAGE_MENU ? ui.system_hint
+        : menu == SOUND_MENU || (menu == HOLD_MENU && cursor == SOUND_ROW) ? ui.sound_hint
+        : menu == POWER_MENU || menu == HOLD_MENU ? ui.power_hint
+        : cursor == HOLD_ROW ? ui.hold_hint
         : cursor == PLAYBACK_ROW ? ui.startup_title
         : cursor == DISPLAY_ROW ? ui.delay_hint
         : ui.language_hint;
     framebuffer_text(12, 226, hint, ink);
     /* Every row now accepts either key. On the root they open a picker.
      * Inside the picker they apply the highlighted value. */
-    framebuffer_icon(ICON_CROSS, 21, 255);
-    framebuffer_icon(ICON_RIGHT, 44, 255);
-    framebuffer_text(59, 251, choosing ? ui.apply : ui.open, muted);
+    framebuffer_button(NAV_CONFIRM, 21, 255);
+    framebuffer_button(NAV_OPEN_FOLDER, 44, 255);
+    framebuffer_text(59, 251, picking ? ui.apply : ui.open, muted);
     /* Back cancels a pending change and has no job at the root. */
     if (choosing) {
-        framebuffer_icon(ICON_CIRCLE, 140, 255);
-        framebuffer_icon(ICON_LEFT, 163, 255);
+        framebuffer_button(NAV_BACK, 140, 255);
+        framebuffer_button(NAV_PARENT, 163, 255);
         framebuffer_text(178, 251, ui.back, muted);
     }
-    framebuffer_icon(ICON_SELECT, 422, 255);
+    framebuffer_button(NAV_EXIT, 422, 255);
     framebuffer_text(442, 251, ui.exit, muted);
 }
 ```
 
 </details>
 
-### [`read_startup`](../../src/state/settings.c#L58)
+### [`read_startup`](../../src/state/settings.c#L60)
 
 Try startup=empty and then startup=empty2. The second name is unknown, so the selected track opens at zero.
 
@@ -795,7 +897,7 @@ static PlaybackStart read_startup(void) {
     FILE *file = fopen(PLAYBACK_PATH, "r");
     /* No file is needed for the default setting. */
     if (!file) return START_BEGINNING;
-    char name[16]; /* The longest valid value uses ten bytes plus a zero. */
+    char name[16]; /* Room for old words as well as the current choices. */
     int found = storeReadString(file, "playback", "startup", name, sizeof(name));
     fclose(file);
     /* Examine one disk word per row. A missing key skips the loop. */
@@ -803,14 +905,14 @@ static PlaybackStart read_startup(void) {
         /* An exact match is enough. Later choices are distinct. */
         if (!strcmp(name, startup_names[i])) return (PlaybackStart)i;
     }
-    /* Unknown modes from another version get the same safe default. */
+    /* Older saved_time settings now select the last song at 00:00. */
     return START_BEGINNING;
 }
 ```
 
 </details>
 
-### [`settings_save_playback`](../../src/state/settings.c#L82)
+### [`settings_save_playback`](../../src/state/settings.c#L84)
 
 Choose Open without a playlist and then restart the last song instead before exit. The comparison skips the write. Leave the empty option confirmed instead and only playback.ini changes.
 
@@ -836,9 +938,9 @@ int settings_save_playback(void) {
 
 </details>
 
-### [`checkStartup`](../../tests/ppsspp-navigation.mjs#L1859)
+### [`checkStartup`](../../tests/ppsspp-navigation.mjs#L1892)
 
-The same 118-second bookmark is reused across four launches. A quiet visit to change the preference must leave that clock intact.
+A saved queue names song 2 and includes seconds=118. All three startup choices ignore that clock. Visit each choice and verify the selection stays silent and changing preferences leaves the song file alone.
 
 <details>
 <summary>Read the full function</summary>
@@ -851,9 +953,8 @@ async function checkStartup() {
     const before = readFileSync(store + 'session.ini', 'utf8');
     assert.match(before, /seconds=118/);
     const states = {
-        'settings-begin': ['b291febb485b2566d6795b9936e8d5e0898cd7ec65cdcae55dd27c58ae6516a2', 'empty', ['down','down']],
-        'settings-empty': [emptyPlayer, 'saved_time', ['up']],
-        'settings-time': ['858936f028639b5c89736cd39e1078745520f991af6fa5465a4160e4d2a644c1', 'first', ['up', 'up']],
+        'settings-begin': ['b291febb485b2566d6795b9936e8d5e0898cd7ec65cdcae55dd27c58ae6516a2', 'empty', ['down']],
+        'settings-empty': [emptyPlayer, 'first', ['up', 'up']],
         'settings-first': ['3d5f0e405c0a47008f38c3506e7b207691d75a70ee75050f9edfbdbf6dd43dbf', 'beginning', ['down']],
     };
     const [expected, choice, steps] = states[mode];
@@ -861,10 +962,9 @@ async function checkStartup() {
     for (const key of ['ltrigger', 'down', 'cross', ...steps, 'cross']) await press(key);
     // After confirmation, the full phrase must also fit on the root row.
     const applied = {
-        first: '02ab533499a3e8b6cb67e3449754f04ca82b9920fedb72436d11d13bd04c0103',
-        beginning: 'cc8790970ee52268a9811309b1a755ed7af5c835977e28b1866aef71d14c2c92',
-        saved_time: 'e67faf949e54165cb127f93efcfc431a0f2c89bc1ea2f8032f0dd835d6a4dea3',
-        empty: 'd48543a3dfc4fbb203d21b012fe3b06182cf3d458702f0f682d49c9b6bdf1b2a',
+        first: '20a73c7236da8a8c1b885c2c8324bf9ded75a6d55904ac7b7729d45dda0c6a98',
+        beginning: '415477c5ccf96b4a237378b60ccbfe397600e1f24c540b4812520841364fbd2e',
+        empty: '30ab659c20a01985e93c9987ff15003d3e7eaca978d5408a5fe555d29dfc9c3e',
     };
     await capture('applied-' + choice, applied[choice]);
     assert.equal(outputs().length, 0);
@@ -874,6 +974,80 @@ async function checkStartup() {
     assert.equal(readFileSync(file, 'utf8'), '[playback]\nstartup=' + choice + '\n');
     assert.equal(readFileSync(store + 'session.ini', 'utf8'), before);
     console.log('PASS', mode, 'to', choice);
+}
+```
+
+</details>
+
+### [`read_hold`](../../src/state/settings.c#L175)
+
+Try putting volume_keys=ignore first and power_ms=500x last. The complete number fails validation. Rewinding lets the reader find Ignore regardless of line order. The result is one second with sound keys ignored.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static void read_hold(void) {
+    FILE *file = fopen(HOLD_PATH, "r");
+    /* Start each load with independent defaults, even after a retry. */
+    saved_power = DEFAULT_POWER_MS;
+    saved_volume = 1;
+    /* A missing file is normal until the listener changes a choice. */
+    if (file) {
+        char text[12]; /* Ten decimal digits or a short word and its final zero. */
+        /* A missing delay leaves the default and still allows Ignore below. */
+        if (storeReadString(file, "hold", "power_ms", text, sizeof(text))) {
+            /* Compare one menu value per step until the first match or the end. */
+            for (int i = 0; i < SETTINGS_POWER_COUNT; ++i) {
+                char number[12];
+                snprintf(number, sizeof(number), "%u", settings_power_ms[i]);
+                /* An exact match identifies a unique row. Skip later choices. */
+                if (!strcmp(text, number)) {
+                    saved_power = settings_power_ms[i];
+                    break;
+                }
+            }
+        }
+        /* A hand-edited file can list the keys in either order. */
+        rewind(file);
+        /* Only a complete Ignore disables sound buttons. */
+        if (storeReadString(file, "hold", "volume_keys", text, sizeof(text)))
+            saved_volume = strcmp(text, "ignore") != 0;
+        fclose(file);
+    }
+    /* The power callback reads this one word. Main alone reads the key choice. */
+    atomic_store(&app_state.power_ms, saved_power);
+    app_state.hold_volume = saved_volume;
+}
+```
+
+</details>
+
+### [`settings_save_hold`](../../src/state/settings.c#L215)
+
+Choose 2 seconds, then switch back to 1 before quitting. When the saved pair still matches the live pair, main never opens the file for writing. A failed close keeps the old comparison values.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+int settings_save_hold(void) {
+    unsigned int ms = atomic_load(&app_state.power_ms);
+    int volume = app_state.hold_volume;
+    /* Leave an unchanged file, including any personal comments, intact. */
+    if (ms == saved_power && volume == saved_volume) return 1;
+    sceIoMkdir("store", 0777); /* Harmless if another preference created it. */
+    FILE *file = fopen(HOLD_PATH, "w");
+    /* Other exit saves can still proceed on a failed open. */
+    if (!file) return 0;
+    int written = fprintf(file, "[hold]\npower_ms=%u\nvolume_keys=%s\n",
+                          ms, volume ? "accept" : "ignore");
+    /* Flush buffered characters even when the earlier write failed. */
+    if (fclose(file) || written < 0) return 0;
+    saved_power = ms;
+    saved_volume = volume;
+    /* A second save can now skip both values. */
+    return 1;
 }
 ```
 

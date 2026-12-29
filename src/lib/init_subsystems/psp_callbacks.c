@@ -14,27 +14,49 @@
  * in use. Sleep is different. Keep the player alive and let main close
  * the current stream. If the system wakes before main checks again,
  * both notifications survive together until main collects them.
+ * On the first ordinary POWER press, ask the PSP to defer sleep while
+ * main tries to stop playback. Give the switch back when main replies
+ * or the wait runs out. The listener still gets the requested sleep.
+ * If the PSP declines the lock, main still tries to close the file.
+ * A brief POWER press when leaving HOLD is the exception. First let
+ * the guard check the switch. A protected press leaves audio running.
+ * A real suspend notification always reaches main, even during grace.
  */
 #include "psp_callbacks.h"
 
 #include <pspkernel.h>
 #include <psppower.h>
 #include <stdatomic.h>
-#ifdef PSPLAYER_POWER_GUARD
-#include "power_guard.h"
-#endif
+#include "lib/psp_status.h"
 
 /* The callback thread adds bits and main takes them away. An atomic
  * operation finishes the whole change even if the threads trade turns.
- * Only these bits cross threads. The song and queue stay with main. */
+ * The song and queue stay with main. Three numbers coordinate sleep.
+ *
+ * callback                         main
+ * ask for power lock, if eligible
+ * mark reply due, send sleep  -->  keep selection, close song file
+ * wait in short sleeps        <--  clear reply due after stop attempt
+ * release any lock                 wait for wake or fallback
+ *                                  allow the next POWER cycle
+ */
 static atomic_uint power_events;
+static atomic_uint reply_due; /* Zero at launch and after main answers. */
+/* One switch flick can produce a press and a later suspend notice.
+ * Keep this set until main finishes recovery, even after we unlock.
+ * It records the cycle, never ownership of a firmware lock. */
+static atomic_uint sleep_active;
 
 /**
  * @brief Record sleep and wake without taking the decoder away from its owner.
  *
  * The power service can combine several flags in one call. An ordinary
  * change to the battery or HOLD must leave the current stream alone.
- * A wake can arrive in two stages. Main accepts only one per sleep.
+ * A wake can arrive in two stages. Keep them distinct so main can
+ * wait for the second. At suspend, even 150 ms of audio cleanup would
+ * outlast a fixed 100 ms delay. Let main tell us when it has tried.
+ * Waiting only pauses this thread. The separate power lock asks the
+ * PSP to postpone the switch request during that same bounded wait.
  *
  * @param count Number of notifications combined by the PSP, unused.
  * @param flags System power bits supplied by the SDK.
@@ -44,33 +66,64 @@ static atomic_uint power_events;
 static int power_callback(int count, int flags, void *common) {
 	(void)count;
 	(void)common;
-#ifdef PSPLAYER_POWER_GUARD
-	/* Only the temporary PSPLink build has a say in whether to sleep.
-	 * If the battery check fails, treat it as low and let POWER through. */
+	/* The PSP can request sleep when the slider springs back. Check
+	 * battery safety on the earlier press. Even an unknown reading
+	 * must cancel any permission to decline that request. */
 	if ((flags & PSP_POWER_CB_POWER_SWITCH) && scePowerIsLowBattery() != 0) {
 		flags |= PSP_POWER_CB_BATTERY_LOW;
 	}
 	/* An accidental press leaves audio alone. A real suspend notification
 	 * always comes through, even if the earlier switch press was guarded. */
-	if (psplayer_guard_switch(flags)) return 0;
-#endif
+	if (psp_status_guard(flags)) return 0;
 	/* Start empty. The physical switch and automatic suspend both
 	 * invalidate a live audio stream. HOLD has its own unrelated bit. */
 	unsigned int events = 0;
 	if (flags & (PSP_POWER_CB_POWER_SWITCH | PSP_POWER_CB_SUSPENDING)) {
-		/* Ask main to save the clock before collecting any audio error. */
+		/* Ask main to keep the song before collecting any audio error. */
 		events |= PLAYER_SLEEP;
 	}
-	/* Some systems deliver the completion flag later with another event.
-	 * Let main start its short wait for storage at the first wake notice. */
-	if (flags & (PSP_POWER_CB_RESUMING | PSP_POWER_CB_RESUME_COMPLETE)) {
-		events |= PLAYER_WAKE;
+	/* Either stage can arrive alone. In particular, completion alone
+	 * must still allow a waiting player to recover. */
+	if (flags & PSP_POWER_CB_RESUMING) events |= PLAYER_WAKE;
+	/* Keep this bit even when the earlier notice is still pending. */
+	if (flags & PSP_POWER_CB_RESUME_COMPLETE) events |= PLAYER_WAKE_COMPLETE;
+
+	/* Only wait on the way into sleep. A combined wake means the PSP
+	 * already came back. Never delay a low battery notification. */
+	int wait = events == PLAYER_SLEEP && !(flags & PSP_POWER_CB_BATTERY_LOW);
+	/* Claim the first sleep notice before publishing it to main. A second
+	 * notification can arrive when we give the switch back. It must not
+	 * start a new lock. The exchange returns the previous value, so zero
+	 * means we just began a cycle. Wake alone leaves this flag untouched. */
+	int first = (events & PLAYER_SLEEP) && !atomic_exchange(&sleep_active, 1);
+	int locked = 0; /* Only this callback can release a lock it obtained. */
+	/* The switch press is our early opportunity. SUSPENDING alone or
+	 * together with the press means shutdown is already under way. Low
+	 * battery and combined wake were excluded by the wait test above. */
+	if (first && wait && (flags & PSP_POWER_CB_POWER_SWITCH) &&
+	    !(flags & PSP_POWER_CB_SUSPENDING)) {
+		/* The SDK requires argument zero. A zero result means success.
+		 * On failure continue normal cleanup without owing an unlock. */
+		locked = scePowerLock(0) == 0;
 	}
-	/* OR preserves an earlier sleep request if main has not seen it yet. */
+	/* Mark the reply due first or a fast main loop could answer before
+	 * we start waiting and have its answer overwritten here. */
+	if (wait) atomic_store(&reply_due, 1);
+	/* OR keeps an earlier sleep bit if wake arrives before main runs. */
 	if (events) atomic_fetch_or(&power_events, events);
-	/* Give the UI and audio threads up to a tenth of a second to start
-	 * closing before this callback returns. Never wait for a busy driver. */
-	if (events == PLAYER_SLEEP) sceKernelDelayThread(100000);
+	/* Yield in 5 ms slices. Stop at the first reply or after 110 slices
+	 * (550 ms requested, allowing 50 ms beyond the worker's 500 ms wait).
+	 * The callback never frees audio resources, even on timeout. */
+	if (wait) {
+		/* Each sleep allows lower priority main and audio to make progress. */
+		for (int left = 110; left > 0 && atomic_load(&reply_due); --left) {
+			sceKernelDelayThread(5000);
+		}
+	}
+	/* A pending switch request may take effect immediately on unlock.
+	 * Both the reply and timeout paths reach this single release. Never
+	 * unlock after a failed request or retry against someone else's lock. */
+	if (locked) scePowerUnlock(0);
 	/* Keep receiving notifications for the rest of the session. */
 	return 0;
 }
@@ -87,6 +140,31 @@ static int power_callback(int count, int flags, void *common) {
 unsigned int psp_take_power_events(void) {
 	/* The returned bits now belong to main. New arrivals start at zero. */
 	return atomic_exchange(&power_events, 0);
+}
+
+/**
+ * @brief Release the callback once main has attempted to close audio.
+ *
+ * An idle player can answer immediately. If a slow driver outlasted
+ * the callback's wait, clearing this flag still leaves any pending wake
+ * bits untouched. Only the audio code decides when a worker is gone.
+ */
+void psp_sleep_prepared(void) {
+	/* The callback sees zero on its next check and returns to firmware. */
+	atomic_store(&reply_due, 0);
+}
+
+/**
+ * @brief Allow the next switch press to protect a fresh audio shutdown.
+ *
+ * Main calls this when it leaves the wake wait, including the fallback
+ * for a missing wake notice. Waiting until now keeps two messages from
+ * one press from requesting two locks. The callback already handles
+ * the actual unlock, even if the player never receives a wake message.
+ */
+void psp_sleep_finished(void) {
+	/* The next sleep notification will see zero and begin its own cycle. */
+	atomic_store(&sleep_active, 0);
 }
 
 /* The flag starts at zero and exists for the whole run. volatile tells

@@ -17,6 +17,8 @@
  */
 #pragma once
 
+#include <stdatomic.h>
+
 #include "audio/mp3_player.h"
 #include "audio/track_info.h"
 #include "input/controls.h"
@@ -52,7 +54,6 @@ typedef struct queue_selection {
 typedef enum playback_start {
     START_FIRST,     /**< Select the first song in the saved order at zero. */
     START_BEGINNING, /**< Keep the selected song and queue, rewind to zero. */
-    START_SAVED,     /**< Keep the selected occurrence and its saved second. */
     START_EMPTY,     /**< Skip the saved queue completely on this launch. */
     START_MODE_COUNT /**< End of the list, never a selectable choice. */
 } PlaybackStart;
@@ -67,6 +68,10 @@ typedef struct app_state {
     unsigned int fade_alpha; /**< Black over the current screen, from clear (0) to solid (255). */
     unsigned int art_phase; /**< Main owns the footer indicator. Zero hides it, 1 through 8 move its leading dot. */
     ActiveScreen active_screen; /**< Which screen should handle the next button and draw the next picture? */
+    /* Main confirms both choices. The power callback can interrupt a
+     * redraw, so give it one complete number even during a change. */
+    atomic_uint power_ms; /**< Milliseconds after unlock in which a POWER push may start. */
+    int hold_volume; /**< Main polls the three sound buttons while locked only when set. */
     HoldPhase hold;             /**< Live switch and display phase, never saved with the song. */
     QueueSelection queue;       /**< Preserved across Stop and browsing. */
     TrackInfo track;            /**< Title, artist and album text plus the address of the cover. */
@@ -74,7 +79,6 @@ typedef struct app_state {
      * trip through main's loop. A change to either tells main to draw
      * again. */
     PlaybackState playback;     /**< Status used for the last screen update. */
-    unsigned int resume_seconds; /**< Saved clock until sound starts, Stop or a different song. */
     unsigned int elapsed;       /**< Displayed whole seconds, zero when hidden. */
 } AppState;
 

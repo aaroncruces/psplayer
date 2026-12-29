@@ -1,5 +1,10 @@
 /**
  * @file file_browser_screen.c
+ * During startup the listener may already have opened an album from
+ * the last good library. Between worker jobs file_browser_refresh()
+ * follows that album by full name if new entries shift its position.
+ * Control examples use the defaults. The renderer looks up the physical
+ * key for each action at draw time, using the map loaded at startup.
  * @brief Let the listener browse folders and choose songs without
  *        interrupting playback.
  *
@@ -363,6 +368,35 @@ static int update_collections(unsigned int actions) {
 }
 
 /**
+ * @brief Keep the open album and selection aligned with a refreshed index.
+ *
+ * Suppose a new mix appears above Kaizin. The file worker moves Kaizin's
+ * cursor down one row, but the open songs keep their own names. If the
+ * folder vanished, return to the collection list without stopping music
+ * or letting the next menu edit another list at the same row number.
+ * @return One when the screen may need repainting, zero while waiting.
+ */
+int file_browser_refresh(void) {
+    /* A confirmation dialog can still refer to an old filename.
+     * Defer the swap until the menu has released every borrowed name. */
+    if (playlist_menu_active()) return 0;
+    int change = file_worker_publish(&collection_row);
+    /* Most frames have no new library and need no scrolling calculations. */
+    if (!change) return 0;
+    /* A removed item no longer has a safe parent row. Do not free its
+     * songs here since the audio queue may still be using that list. */
+    if (change == 2) {
+        inside = 0;
+        songs = (ListCursor){0};
+    }
+    collection_first = 0;
+    /* Preserve -1 for the current queue or the initial top position.
+     * Only an ordinary row may need to scroll past a new heading. */
+    if (collection_row >= 0) update_collections(0);
+    return 1;
+}
+
+/**
  * @brief Move the highlight, go back, open a folder or start a song.
  *
  * Read this in the order a press takes effect. Left or Circle works while we
@@ -520,14 +554,14 @@ int file_browser_screen_update(unsigned int actions) {
  *
  * Two artists may both have an album called Live. Compare the full folder
  * path. Remember the last successful index so regular redraws need only
- * one comparison. Album slots stay in place until shutdown.
+ * one comparison. Refresh can move an album or shorten the list.
  * @param path Borrowed album directory from the playing order.
  * @return Published index or -1 when a full catalog left this album out.
  */
 static int queued_album(const char *path) {
     static int last = -1; /* Main remembers one index, never a reusable folder address. */
-    /* Verify the name in case the listener started a different album. */
-    if (last >= 0 && !strcmp(path, collections.paths[last])) return last;
+    /* Check the new length before reading a slot from the previous list. */
+    if (last >= 0 && last < collections.albums && !strcmp(path, collections.paths[last])) return last;
     /* Skip mixes and try one album per pass until a match or the end. */
     for (int i = 0; i < collections.albums; ++i) {
         /* Save the match for next frame and stop looking immediately. */
@@ -738,8 +772,8 @@ void file_browser_screen_render(void) {
     framebuffer_text(12, 35, line, INK);
     /* Up and Down only have a job when there is another row to reach. */
     if (count > 1) {
-        framebuffer_icon(ICON_UP, 371, 39);
-        framebuffer_icon(ICON_DOWN, 390, 39);
+        framebuffer_button(NAV_UP, 371, 39);
+        framebuffer_button(NAV_DOWN, 390, 39);
     }
     /* The listener counts from one. An empty list has no first item.
      * Leave room for 128/128+ when more entries exist than we can keep. */
@@ -865,24 +899,24 @@ void file_browser_screen_render(void) {
     }
     /* The six groups share one center line at y = 255. The D-pad pair
      * and the wider SELECT key need more room than the round buttons.
-     * Cross follows the selected row. Square always controls playback. */
-    framebuffer_icon(ICON_CROSS, 21, 255);
+     * Confirm follows the selected row. Play/Pause always controls playback. */
+    framebuffer_button(NAV_CONFIRM, 21, 255);
     /* There is no parent above the collection list. */
-    if (!root) framebuffer_icon(ICON_CIRCLE, 92, 255);
+    if (!root) framebuffer_button(NAV_BACK, 92, 255);
     /* Subir takes five cells instead of two for Up. Move the Square
      * group six pixels into the spare space before Triangle. Its longest
      * label then ends at 173 + 6 × 7 = 215, before Triangle at 233. */
     int square_x = strlen(ui.up) > 4 ? 158 : 152;
-    framebuffer_icon(ICON_SQUARE, square_x, 255);
-    framebuffer_icon(ICON_TRIANGLE, 233, 255);
+    framebuffer_button(NAV_PLAY_PAUSE, square_x, 255);
+    framebuffer_button(NAV_STOP, 233, 255);
     /* Right opens a collection. Within an album only Back applies. */
     if (!playlist || root) {
         /* Only Browse can go both up and down a directory tree. */
-        if (!root) framebuffer_icon(ICON_LEFT, 306, 255);
-        framebuffer_icon(ICON_RIGHT, 326, 255);
+        if (!root) framebuffer_button(NAV_PARENT, 306, 255);
+        framebuffer_button(NAV_OPEN_FOLDER, 326, 255);
         framebuffer_text(341, 251, root ? ui.open : ui.folders, MUTED);
     }
-    framebuffer_icon(ICON_SELECT, 422, 255);
+    framebuffer_button(NAV_EXIT, 422, 255);
     /* Keep the legend in step with the input rule. Resume and Seguir are six letters
      * wide, ending before the Circle key. Other rows still say Open. */
     const char *confirm = ui.open;

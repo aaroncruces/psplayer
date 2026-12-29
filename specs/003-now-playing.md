@@ -88,11 +88,11 @@ and saves `loop=1`. Repeat song restarts the current row and saves `loop=one`.
 
 Exit with SELECT at 05:00. [Settings → Playback](functions/settings.md#playback-on-startup)
 controls what happens next. Opening without a playlist skips the bookmark.
-Restarting the playlist selects its first playable song. The two last-song
-choices look up the saved filename and, for repeated entries, the saved
+Restarting the playlist selects its first playable song. The last-song
+choice looks up the saved filename and, for repeated entries, the saved
 position. If adding a file changes an album's order, the cursor follows the
 song. Now Playing opens silently. Press Cross to hear the selected song
-from 00:00 or near 05:00 if you chose to resume.
+from 00:00. Only an ordinary pause keeps the live playback position.
 
 ```mermaid
 flowchart TD
@@ -108,29 +108,26 @@ flowchart TD
     C -->|No| E
     C -->|Yes| D[Pin album and load tags and cover]
     D --> F[Show Now Playing in silence]
-    F -->|Cross| G[Start at zero or the saved position]
+    F -->|Cross| G[Start at zero]
     G --> H[Keep song and clock in RAM]
     H -->|Normal exit| I[Write store/session.ini once]
     H -->|Last song ends| L[Clear the selection in memory]
     L -->|Exit with old bookmark| M[Keep only the session heading]
-    F -->|Exit without playing| J{Imported or time changed?}
+    F -->|Exit without playing| J{Imported or edited?}
     J -->|Yes| I
     J -->|No| K[Leave the file alone]
 ```
 
-Open `store/session.ini` after that exit. Five minutes is 5 × 60 seconds.
+Open `store/session.ini` after that exit. The clock field stays at zero for older readers.
 
 ```ini
 [session]
 path=ms0:/MUSIC/Album/Test tone.mp3
-seconds=300
+seconds=0
 ```
 
-Try changing `300` to `118` with the player closed. The next launch
-should show **01:58** if that song exists and lasts longer than 118 seconds.
-A missing song or an invalid time such as `118s` leaves the player empty.
-The reader accepts one to five decimal digits. A time of a day or more
-resets to zero, as does a time beyond a known song length.
+Try changing `seconds=0` to `seconds=118`. The selected song should
+still appear at **00:00**. Only a matching path can restore the row.
 
 For a saved mix or an edited album order, the same file also holds a
 [private queue](playlist-menu.md#now-playing-is-independent). Under
@@ -150,11 +147,16 @@ Both old tab letters work. A successful normal exit closes the written
 INI before removing the old file. A failed import write leaves the binary
 in place. A broken INI takes precedence over a stale binary.
 
-Playback and browsing update RAM only. A silent visit with unchanged time
+Playback and browsing update RAM only. A silent visit without edits
 leaves an existing INI untouched. Exit after confirmed playback writes once,
 even if you played a different song for exactly the same number of seconds.
 A forced shutdown skips the save. A card failure during an ordinary
 overwrite can leave a partial file.
+
+### Earlier seek implementation
+
+The decoder still accepts offsets internally. The queue, startup and wake
+paths always pass zero. The notes below describe earlier offset tests.
 
 [Resuming an MP3](playback-review.md#resume_start) uses the decoder's existing
 16 KiB input area only after Play. On a constant-rate song with a usable
@@ -168,15 +170,6 @@ the first silent packet asks for 470 bytes from before the jump. The player
 It keeps the compressed data for later packets. The music file and the
 bookmark format stay unchanged. Protected packets keep their checksum and
 original data. See the [timings on a PSP-3000](003-playback-tests.md#mp3-resume-delay).
-
-A known shorter duration clears
-the bookmark time before drawing. For an unknown length the decoder checks
-the stream. If starting inside the song fails, the worker makes one
-[recovery attempt](playback-review.md#recover_position) from the beginning,
-discarding samples silently until the saved second. This can take longer.
-A failed start preserves the requested time for a retry.
-Unsupported packet headers start at zero. Manual Stop keeps the selection
-at zero. Finishing the last song with loop off clears it.
 
 ## Demo
 
@@ -237,7 +230,7 @@ from **Playing** because these are separate steps. See the
 Expand each function to read the implementation. The name above each
 excerpt links to the same function in the source file.
 
-### [`session_scan`](../src/state/session.c#L161)
+### [`session_scan`](../src/state/session.c#L138)
 
 Opening without a playlist skips this read. Otherwise [read the text](#read_session_ini) or import the old bookmark if the text file is missing.
 For `ms0:/MUSIC/Album/B.mp3`, temporarily replacing the last slash with
@@ -329,12 +322,9 @@ int session_scan(void) {
 
 </details>
 
-### [`session_restore`](../src/state/session.c#L251)
+### [`session_restore`](../src/state/session.c#L228)
 
-Suppose Added.mp3 now sorts before B.mp3. Restarting the playlist selects
-Added.mp3 at zero. Restarting the last song finds B.mp3 in its new row.
-If the old album is missing and the worker returns a listing from the
-music root, neither mode should silently switch you to that folder.
+Suppose Added.mp3 now sorts before B.mp3. Restart playlist takes the first song. Last song still selects B by name. Both begin at zero, even with a leftover time in the INI.
 
 <details>
 <summary>Read the full function</summary>
@@ -390,12 +380,6 @@ int session_restore(const MusicFolder *album) {
         /* A mixed queue is never a directory. Browse will ask for
          * its own listing when the listener opens that tab. */
         if (album->kind == BROWSE_FOLDER) file_browser_accept(album, match);
-        /* Both restart options start at 00:00. Song 1 must never inherit
-         * song 3's 01:58. Compare against this zero on exit so visiting
-         * Settings alone does not overwrite the old 118 seconds. */
-        if (app_state.startup != START_SAVED) saved_seconds = 0;
-        /* A clock at or beyond one full day is treated as a bad save. */
-        app_state.resume_seconds = saved_seconds < 86400 ? saved_seconds : 0;
         /* Only this successfully reopened queue owns the saved flag.
          * A missing folder must not turn looping on for the next album. */
         app_state.repeat = saved_loop;
@@ -410,7 +394,7 @@ int session_restore(const MusicFolder *album) {
 
 </details>
 
-### [`session_remember`](../src/state/session.c#L325)
+### [`session_remember`](../src/state/session.c#L296)
 
 A confirmed start copies the path. After the last song, main calls again
 with an empty queue. Now played is true but remembered is false. That
@@ -442,14 +426,9 @@ void session_remember(void) {
 
 </details>
 
-### [`session_save`](../src/state/session.c#L352)
+### [`session_save`](../src/state/session.c#L323)
 
-Pause at 05:00 and exit from Browse. The saved line reads `seconds=300`.
-When restarting a song the displayed clock is zero. Comparing it to the initial
-zero in RAM lets a silent visit leave the 300 on disk untouched.
-A legacy import still needs conversion.
-Stop keeps the song and changes the next start to zero. With repeat off, natural completion
-leaves just the section heading if the file contained a bookmark.
+Pause at 05:00 and exit from Browse. The saved path identifies the song and `seconds=0` keeps older readers compatible. A quiet launch without an edit leaves the file untouched. A finished queue still clears the bookmark.
 
 <details>
 <summary>Read the full function</summary>
@@ -465,25 +444,16 @@ void session_save(void) {
     int clear = played && !remembered && had_bookmark;
     /* A line break in a real path would introduce unintended INI keys. */
     if (!clear && (!remembered || strpbrk(song, "\r\n"))) return;
-    /* A running or paused song keeps the last clock the listener saw.
-     * Reopening and quitting without pressing Play preserves the original
-     * time even on Browse, where the idle clock is hidden. Stop clears
-     * resume_seconds. A completed queue saves no time. */
-    unsigned int seconds = app_state.resume_seconds;
-    /* Only a live or paused worker has a useful running clock. */
-    if (app_state.playback == PLAYBACK_PLAYING || app_state.playback == PLAYBACK_PAUSED) {
-        seconds = app_state.elapsed;
-    }
-    /* A silent visit can still change the time, for example when a
-     * shorter replacement track resets the saved position to zero. */
-    if (!imported && !played && seconds == saved_seconds) return;
+    /* A visit without playback or edits leaves even a legacy clock
+     * untouched. A pending binary import still needs its first text save. */
+    if (!imported && !played) return;
 
     FILE *file = fopen(BOOKMARK, "wb");
     /* A read-only installation must still be able to close the player. */
     if (!file) return;
     /* The path is data for %s, so a percent sign in a title is literal.
-     * Ordinary album saves retain the two familiar keys. */
-    int written = clear ? fputs("[session]\n", file) : fprintf(file, "[session]\npath=%s\nseconds=%u\n", song, seconds);
+     * Keep seconds=0 so older players can still read the same selection. */
+    int written = clear ? fputs("[session]\n", file) : fprintf(file, "[session]\npath=%s\nseconds=0\n", song);
     const MusicFolder *queue = folder_queue_current();
     /* Write loop only for the queue that actually supplied this song.
      * Absence means off, so older bookmarks keep their original shape. */
@@ -528,7 +498,7 @@ void session_save(void) {
 
 </details>
 
-### [`main`](../src/main.c#L362)
+### [`main`](../src/main.c#L394)
 
 Try changing tabs while the Art dots move. The same main loop updates
 the [dots in the footer](#render_art_status) on all four screens. A late picture reply changes only the address
@@ -582,7 +552,7 @@ before allowing another track to replace the cover pixels.
 
 ```c
 int main(void) {
-	/* is_running starts at 1. SELECT changes it to 0. The PSP can also ask us
+	/* is_running starts at 1. Exit changes it to 0. The PSP can also ask us
 	 * to quit through a separate function, called a callback. */
 	int is_running = 1;
 
@@ -599,6 +569,9 @@ int main(void) {
 	 * the stick coordinates that no control uses. */
 	sceCtrlSetSamplingCycle(0);
 	sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
+	/* Install both button maps before any screen asks for a prompt.
+	 * Only new presses use them. The HOLD latch remains a system bit. */
+	controls_load();
 
 	/* All screens share the same resources. Initialization prepares
 	 * the font and loads Classic once before any screen draws.
@@ -667,13 +640,6 @@ int main(void) {
 					/* A pinned queue identifies the reply to that metadata
 					 * request. Even an unreadable tag supplies filename defaults. */
 					app_state.track = reply->track;
-					/* A shorter file may have replaced the original song.
-					 * Never show 05:00 beside a known length of 01:34.
-					 * Zero means unknown, so the decoder checks on Play. */
-					if (app_state.track.duration &&
-					    app_state.resume_seconds >= app_state.track.duration) {
-						app_state.resume_seconds = 0;
-					}
 				} else if (reply->opened) {
 					/* The standalone demo keeps its own silent launch path. */
 					folder_queue_prepare_demo(&reply->track);
@@ -725,9 +691,7 @@ int main(void) {
 		/* Remember only a confirmed start. A failed or cancelled open
 		 * must not replace the last song we actually heard. */
 		if (opening && (status == PLAYBACK_PLAYING || status == PLAYBACK_FINISHED)) {
-			/* A successful start hands timing to the audio worker.
-			 * Until this point a failed attempt can still be retried. */
-			app_state.resume_seconds = 0;
+			/* Save only a song whose audio worker confirmed playback. */
 			session_remember();
 		}
 		/* A natural end normally advances to the next song. A manual
@@ -750,14 +714,10 @@ int main(void) {
 
 		/* Apply file results after selection changes. A newer request
 		 * invalidates old work before it can reach the visible state. */
+		/* Accept a cached list or its replacement before handing the
+		 * worker another job. A hidden tab will draw it on the next visit. */
+		if (file_browser_refresh() && app_state.active_screen == PLAYLIST) redraw = 1;
 		const FileResult *files = file_worker_poll();
-		static int published; /* Remember the one change from scanning to ready. */
-		/* Discovery can finish with zero albums, so count alone cannot signal it. */
-		if (!published && collections_ready()) {
-			published = 1;
-			/* A hidden tab draws the final list on its next visit. */
-			if (app_state.active_screen == PLAYLIST) redraw = 1;
-		}
 		/* Only a finished edit can add or release a playlist name. */
 		if (files && files->edit) {
 			file_browser_edit_done(files->edit);
@@ -803,7 +763,11 @@ int main(void) {
 
 		/* Sample the worker once per turn. A change back to zero erases
 		 * the dots. The normal HOLD check below still keeps the LCD dark. */
-		unsigned int phase = cover_spinner();
+		/* A directory has no known total until it closes. Move one dot
+		 * every eighth of a second, just as during artwork conversion.
+		 * The remainder gives 0..7. Adding one leaves zero for idle. */
+		unsigned int phase = file_worker_indexing() ?
+		    1 + (sceKernelGetSystemTimeLow() / 125000u) % 8 : cover_spinner();
 		/* Skip duplicate samples of the same dot to save a full frame. */
 		if (phase != app_state.art_phase) {
 			app_state.art_phase = phase;
@@ -815,10 +779,8 @@ int main(void) {
 		 * also shows progress when paused. */
 		if (app_state.active_screen == AUDIO_PLAYER ||
 		    (status != PLAYBACK_IDLE && status != PLAYBACK_ERROR)) {
-			/* Before the first Play the saved clock belongs to the
-			 * selection. Once sound starts the audio worker owns it. */
-			elapsed = (status == PLAYBACK_IDLE || status == PLAYBACK_ERROR)
-				? app_state.resume_seconds : mp3_seconds();
+			/* The worker clock already returns zero for idle and failed songs. */
+			elapsed = mp3_seconds();
 		}
 		/* Use one reading for the whole screen. If the sound thread counts
 		 * another second while we draw, we will notice on the next trip. This
@@ -891,6 +853,8 @@ int main(void) {
 	/* Opening Playback never writes to the card. Commit its choice
 	 * even if the listener left Now Playing empty for this session. */
 	settings_save_playback();
+	/* Keep switch preferences separate from the current queue. */
+	settings_save_hold();
 	/* Even without a selected song, keep an explicit language change. */
 	language_save();
 	/* Finish the last drawing commands before returning to the system. */
@@ -929,9 +893,9 @@ void folder_queue_prepare_demo(const TrackInfo *info) {
 
 </details>
 
-### [`service_sleep`](../src/main.c#L82)
+### [`service_sleep`](../src/main.c#L86)
 
-At 00:25, save 25 in RAM and ask the old audio worker to stop. Its last message belongs to the cancelled stream. Wake opens that same file once if it was playing. A paused song keeps the saved second until Cross. If the Memory Stick is unavailable, the retry still has the bookmark.
+At 00:25 main remembers the selected song and whether it should play. The worker closes the MP3 file and waits. After the wake wait, main sends Stop to finish cleanup. Play starts the same row at zero, while a paused selection stays silent. A missing wake notice still has a bounded fallback.
 
 <details>
 <summary>Read the full function</summary>
@@ -939,42 +903,66 @@ At 00:25, save 25 in RAM and ask the old audio worker to stop. Its last message 
 ```c
 static int service_sleep(int *redraw) {
 	/* Only the main thread uses these values. Zero means there is no
-	 * interrupted session. A second sleep notice must not erase the time. */
+	 * interrupted session. A duplicate notice must preserve the original intent. */
 	static int waiting;
 	static int play_again;
-	static unsigned int began; /* Low 32 bits of the clock in microseconds. */
+	static unsigned int began; /* Start of the current wait, in microseconds. */
+	static unsigned int wake; /* Wake stages seen since the last sleep notice. */
 	unsigned int events = psp_take_power_events();
 	/* The usual path needs no clock query or audio operation. */
 	if (!waiting && !(events & PLAYER_SLEEP)) return 0;
 
-	/* The first sleep notice owns the bookmark. Main has not collected
-	 * a failure from the outgoing worker yet, so its clock is still valid. */
+	/* Remember whether sound should return before asking the worker
+	 * to stop. A second notice must leave this decision alone. */
 	if (!waiting) {
 		PlaybackState state = mp3_state();
 		play_again = state == PLAYBACK_PLAYING || state == PLAYBACK_LOADING;
-		/* Paused also has an open file. Keep its time, but leave the
-		 * queue ready for Cross rather than playing without permission. */
+		/* Paused also has an open file. Close it too, but leave the
+		 * queue ready for Play after wake without making sound. */
 		if (play_again || state == PLAYBACK_PAUSED) {
-			app_state.resume_seconds = mp3_seconds();
-			/* Stop wakes a paused worker. The wait is bounded to 500 ms.
-			 * A slow worker keeps ownership until normal cleanup finishes. */
-			mp3_shutdown();
+			mp3_prepare_sleep();
 		}
-		began = sceKernelGetSystemTimeLow();
 		waiting = 1;
 	}
-	/* Wait in short sleeps so an exit request can still reach main. If
-	 * firmware omits the wake notice, two seconds of running clock time
-	 * prevent the player from staying stuck here indefinitely. */
-	if (!(events & PLAYER_WAKE) && sceKernelGetSystemTimeLow() - began < 2000000u) {
+	/* A switch press and the actual suspend can arrive separately.
+	 * Answer both, keeping the original selection. A second sleep while
+	 * storage is settling cancels any earlier permission to restart. */
+	if (events & PLAYER_SLEEP) {
+		wake = 0;
+		began = sceKernelGetSystemTimeLow();
+		psp_sleep_prepared();
+	}
+	/* Start the storage wait on the first wake signal. If completion
+	 * comes 700 ms later, storage has already had the initial 500 ms.
+	 * A duplicate notice must not push the deadline farther away. */
+	unsigned int now = sceKernelGetSystemTimeLow();
+	unsigned int stages = events & (PLAYER_WAKE | PLAYER_WAKE_COMPLETE);
+	/* A combined sleep and wake also starts here, after audio cleanup. */
+	if (!wake && stages) began = now;
+	wake |= stages;
+
+	/* The SDK warns that completion may arrive with a much later event.
+	 * Allow a second for an early signal alone. With neither signal keep
+	 * the previous 2 s fallback plus 0.5 s for the Memory Stick. */
+	unsigned int delay = wake ? 1000000u : 2500000u;
+	/* Even a completed wake gets at least half a second from first notice. */
+	if (wake & PLAYER_WAKE_COMPLETE) delay = 500000u;
+	/* Unsigned subtraction measures elapsed microseconds even across a
+	 * clock wrap. Yield for 20 ms, then let main check for exit or a new
+	 * power message before spending more time here. */
+	if (now - began < delay) {
 		sceKernelDelayThread(20000);
 		return 1;
 	}
-	/* A second wake notification without another sleep is harmless.
-	 * Give the Memory Stick time to come back before asking for the file. */
+	/* Ignore any more wake notices until a fresh sleep starts a cycle. */
 	waiting = 0;
-	sceKernelDelayThread(500000);
-	/* A real failure leaves the bookmark intact for a manual retry.
+	/* Even if firmware skipped the wake notices, the next POWER press
+	 * now belongs to a new song shutdown and may need its own lock. */
+	psp_sleep_finished();
+	/* Release any waiting MP3 worker, including one paused before sleep.
+	 * A slow close retains ownership until mp3_update can collect it. */
+	mp3_shutdown();
+	/* A failed open leaves the selection available for a manual retry.
 	 * Keep a paused song silent and never start audio on the way out. */
 	if (play_again && !psp_exit_requested()) folder_queue_play();
 	/* Time spent asleep does not count as reading a folder. Restart
@@ -988,7 +976,7 @@ static int service_sleep(int *redraw) {
 
 </details>
 
-### [`update_current_screen`](../src/main.c#L145)
+### [`update_current_screen`](../src/main.c#L173)
 
 Cross opens an album or selects a song inside it. If we acted on every
 reading of a held button, one long press could do both. We remember which
@@ -1015,7 +1003,9 @@ The function returns whether the application should continue. Its pointer
 parameter lets the caller keep a pending redraw while input adds another
 reason to draw. Ignored input leaves that flag untouched.
 The [device poll](003-device-status.md#now_playing_poll) receives the
-current position of HOLD so the label stays visible until release.
+confirmed position of HOLD. If the latch briefly reads open during
+dimming, the [input reader](functions/controls.md#controls_read) keeps
+reporting locked. Main retains the padlock and the same dimming deadline.
 
 ```c
 static int update_current_screen(int *redraw, int preparing) {
@@ -1032,10 +1022,14 @@ static int update_current_screen(int *redraw, int preparing) {
 	if (!controls_read(&input, playlist_menu_active())) return 1;
 
 	/* The switch belongs to all tabs. Skip the clock read during normal
-	 * use. The first unlocked reading also comes here to cancel the timer. */
+	 * use. A confirmed release also comes here to cancel the timer. */
 	if (input.hold || app_state.hold != HOLD_OPEN) {
-		HoldPhase next = controls_hold_phase(app_state.hold, input.hold,
-		                                    sceKernelGetSystemTimeLow());
+		/* Share one microsecond reading between the screen and sound keys. */
+		unsigned int now = sceKernelGetSystemTimeLow();
+		HoldPhase next = controls_hold_phase(app_state.hold, input.hold, now);
+		/* Keep listening after the screen goes black. A new lock first
+		 * discards any key held over from ordinary unlocked operation. */
+		if (input.hold) psp_status_hold_sound(app_state.hold == HOLD_OPEN, now);
 		/* Even a paused tab needs one fresh picture on lock or unlock. */
 		if (next != app_state.hold) *redraw = 1;
 		app_state.hold = next;
@@ -1128,8 +1122,6 @@ static int update_current_screen(int *redraw, int preparing) {
 	/* Browse owns all four directions. Only Now Playing can request a
 	 * track change. Triangle still stops the song while looking around. */
 	if (actions & ACTION_STOP) {
-		/* A deliberate Stop also clears a pending restart position. */
-		app_state.resume_seconds = 0;
 		mp3_stop();
 	}
 
@@ -1143,7 +1135,7 @@ static int update_current_screen(int *redraw, int preparing) {
 
 </details>
 
-### [`now_playing_update`](../src/screens/now_playing.c#L105)
+### [`now_playing_update`](../src/screens/now_playing.c#L107)
 
 Cross means Pause while playing, Resume while paused and Play when
 stopped. After the final song, the empty player ignores Cross. A second Cross while the file is still opening should
@@ -1182,7 +1174,6 @@ int now_playing_update(InputAction action) {
         /* Square stops the current attempt but leaves the folder selection
          * available for replay. */
         /* A stopped song always replays from the beginning. */
-        app_state.resume_seconds = 0;
         mp3_stop();
     } else if (action == ACTION_PLAY_PAUSE) {
         /* Cross has different meanings depending on whether a worker already
@@ -1252,7 +1243,7 @@ let metadata parsing stop early without moving the audio stream.
 | TLEN | Whole seconds converted from milliseconds | Empty progress bar and `--:--` |
 | `cover.jpg`, `cover.jpeg`, then `cover.png` | Square RGB565 thumbnail | YAPMP placeholder |
 
-### [`track_info_defaults`](../src/audio/track_info.c#L416)
+### [`track_info_defaults`](../src/audio/track_info.c#L481)
 
 Erase the previous song's details first. Otherwise a song without an artist
 could appear to be by the previous singer. Looking for the last slash gives
@@ -1279,7 +1270,9 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path) 
 
 </details>
 
-### [`read_credits`](../src/audio/track_info.c#L208)
+### [`read_credits`](../src/audio/track_info.c#L257)
+
+The same position 3/7 can turn up as TRACKNUMBER in FLAC or IPRT in WAV. Both select the track text. Normal playback stops comparing keys after the first three.
 
 A WAV artist begins with IART. A FLAC artist begins with artist=. Both feed the same text conversion, keeping the filename if the field is empty.
 
@@ -1287,7 +1280,7 @@ A WAV artist begins with IART. A FLAC artist begins with artist=. Both feed the 
 <summary>Read the full function</summary>
 
 ```c
-static void read_credits(TrackInfo *info, FILE *file, unsigned int left) {
+static void read_credits(TrackInfo *info, FILE *file, unsigned int left, SongCredits *extra) {
     int wav = info->format == AUDIO_WAV;
     unsigned char field[8];
     unsigned int count = 128; /* Bound work on damaged files with many tiny labels. */
@@ -1330,15 +1323,29 @@ static void read_credits(TrackInfo *info, FILE *file, unsigned int left) {
         if (fread(data + 1, 1, take, file) != take ||
             (span > take && fseek(file, span - take, SEEK_CUR))) return;
         data[1 + take] = 0;
-        /* Pair the three names for each format. All destination arrays
+        /* Pair equivalent names for each format. All destination arrays
          * have the same capacity. Unknown keys leave every label intact. */
         static const char *const keys[][2] = {
-            {"title=", "INAM"}, {"artist=", "IART"}, {"album=", "IPRD"}
+            {"title=", "INAM"}, {"artist=", "IART"}, {"album=", "IPRD"},
+            {"tracknumber=", "ITRK"}, {"discnumber=", "IDIS"}, {"genre=", "IGNR"},
+            {"composer=", "IMUS"}, {"date=", "ICRD"}, {"comment=", "ICMT"},
+            {"albumartist=", NULL}, {"album artist=", NULL}, {"description=", NULL},
+            {"track=", "IPRT"} /* Some WAV writers use part number for the song position. */
         };
-        char *labels[] = {info->title, info->artist, info->album};
-        /* Try each of the three keys once, stopping on a match. */
-        for (int k = 0; k < 3; ++k) {
+        /* The two columns name equivalent fields in Vorbis comments and
+         * RIFF. Aliases share a destination. Only the first three entries
+         * are examined while loading Now Playing. */
+        char *labels[] = {info->title, info->artist, info->album,
+            extra ? extra->track : NULL, extra ? extra->disc : NULL, extra ? extra->genre : NULL,
+            extra ? extra->composer : NULL, extra ? extra->date : NULL, extra ? extra->comment : NULL,
+            extra ? extra->album_artist : NULL, extra ? extra->album_artist : NULL, extra ? extra->comment : NULL,
+            extra ? extra->track : NULL};
+        size_t limit = extra ? sizeof(keys) / sizeof(keys[0]) : 3;
+        /* Move down one row per attempt, stopping on a match or the last key. */
+        for (size_t k = 0; k < limit; ++k) {
             const char *key = keys[k][wav];
+            /* A missing WAV spelling cannot describe this field. */
+            if (!key) continue;
             unsigned int offset = wav ? 0 : strlen(key);
             /* FLAC keys ignore case. WAV stores the four letters separately. */
             if (wav ? memcmp(field, key, 4) : strncasecmp((char *)data + 1, key, offset)) continue;
@@ -1358,7 +1365,7 @@ static void read_credits(TrackInfo *info, FILE *file, unsigned int left) {
 
 </details>
 
-### [`find_credits`](../src/audio/track_info.c#L375)
+### [`find_credits`](../src/audio/track_info.c#L440)
 
 Jump over complete sections to reach the list of credits. A recording can have none, in which case the filename remains useful.
 
@@ -1366,7 +1373,7 @@ Jump over complete sections to reach the list of credits. A recording can have n
 <summary>Read the full function</summary>
 
 ```c
-static void find_credits(TrackInfo *info, FILE *file) {
+static void find_credits(TrackInfo *info, FILE *file, SongCredits *extra) {
     int wav = info->format == AUDIO_WAV;
     unsigned char header[8];
     unsigned int width = wav ? 8 : 4;
@@ -1385,7 +1392,7 @@ static void find_credits(TrackInfo *info, FILE *file) {
         if (bytes >= INT32_MAX) return;
         /* FLAC type four and WAV LIST can carry our text. */
         if (wav ? !memcmp(header, "LIST", 4) : (header[0] & 127) == 4) {
-            read_credits(info, file, bytes);
+            read_credits(info, file, bytes, extra);
             return;
         }
         /* Never search through the sound itself for text. */
@@ -1398,7 +1405,9 @@ static void find_credits(TrackInfo *info, FILE *file) {
 
 </details>
 
-### [`track_info_load`](../src/audio/track_info.c#L446)
+### [`track_info_load`](../src/audio/track_info.c#L642)
+
+Opening details for B while listening to A passes a private properties record. The reader closes B without calling cover_load. Only a playback request passes NULL and can exchange the picture of A.
 
 Start a mono song before its Browse badge has appeared. The separate
 header read for Now Playing supplies the same mono flag. A failed
@@ -1423,13 +1432,16 @@ For Kotonoha, copy 44,100 into the visible record for the label. Keep
 
 ```c
 int track_info_load(TrackInfo *info, const char *folder, const char *path,
-                    const atomic_uint *cancelled) {
+                    const atomic_uint *cancelled, SongProperties *extra) {
+    /* A failed open must not carry over the previous song's properties. */
+    if (extra) *extra = (SongProperties){0};
+    SongCredits *credits = extra ? &extra->credits : NULL;
     track_info_defaults(info, folder, path);
     /* Open a separate read stream so seeking here cannot disturb audio.
      * Failure leaves the defaults in place and skips the cover lookup. */
     FILE *file = fopen(path, "rb");
     /* A NULL handle cannot be read or closed. Return zero to the startup
-     * probe with the path-based defaults intact. */
+     * or inspection request with the path-based defaults intact. */
     if (!file) return 0;
     /* Read speed from the actual file. A duration of 96,000 pairs at
      * 48,000 per second is two seconds. Unknown rates must skip division. */
@@ -1439,7 +1451,8 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     int movie = info->format == AUDIO_CONTAINER && matroska_candidate(file);
     /* Only a selected track needs the text fields. Read them alongside
      * speed and duration so a single pass through the header suffices. */
-    AudioTags tags;
+    AudioTags tags = {.credits = credits};
+    unsigned int width = 0; /* Bytes for one instant across all WAV channels. */
     int tagged = movie || info->format == AUDIO_WMA || info->format == AUDIO_AAC;
     /* The file suffix cannot tell us which Sony format to draw. */
     AtracLayout layout;
@@ -1453,6 +1466,7 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
                          info->format == AUDIO_WMA ? audio_wma(file, &tags) :
                          movie ? matroska_header(file, &tags, NULL) :
                          ogg ? audio_ogg(file, &comments) :
+                         info->format == AUDIO_WAV ? audio_wave(file, &width) :
                          audio_probe(file, info->format);
     /* Only a complete probe initializes the packet description. */
     if (header.rate && atrac) info->format = layout.format;
@@ -1461,7 +1475,7 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
      * Unknown Ogg and Matroska tracks keep no badge. */
     if (movie || ogg || header.codec) info->format = header.codec;
     /* An identified Ogg stream supplies its own stream number and prefix. */
-    if (ogg && header.rate) header.frames = ogg_details(info, file, comments);
+    if (ogg && header.rate) header.frames = ogg_details(info, file, comments, credits);
     /* A 44.1k Opus badge describes the recording. Its 48,000 decoded
      * pairs still last one second. Use header.rate below for the clock. */
     info->rate = audio_badge_rate(header);
@@ -1480,7 +1494,7 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     if (info->format == AUDIO_MP3 || info->format == AUDIO_ADTS ||
         info->format == AUDIO_AT3 || info->format == AUDIO_AT3PLUS) {
         /* Keep the filename if we cannot rewind to the ID3 header. */
-        if (!fseek(file, 0, SEEK_SET)) read_tags(info, file, cancelled);
+        if (!fseek(file, 0, SEEK_SET)) read_tags(info, file, cancelled, credits);
     } else if (header.rate && tagged) {
         /* Keep the filename and folder when either label is missing.
          * The artist starts empty so the screen can supply its fallback. */
@@ -1489,17 +1503,22 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
         if (tags.artist[0]) strcpy(info->artist, tags.artist);
         /* Without an album tag the folder name still identifies this record. */
         if (tags.album[0]) strcpy(info->album, tags.album);
-    } else if (header.rate && !atrac && !ogg) {
+    } else if (header.rate && (info->format == AUDIO_FLAC || info->format == AUDIO_WAV)) {
         /* MiniDisc keeps the filename. Some encoders put a generic
          * test label in every AEA file, hiding the real title. */
         /* A recognized WAV or FLAC can still have no credits at all. */
-        find_credits(info, file);
+        find_credits(info, file, credits);
+    }
+    /* The information panel can seek freely until this handle closes. */
+    if (extra) {
+        extra->matroska = movie;
+        read_properties(file, info, extra, header, width);
     }
     fclose(file);
     /* A skip during tag parsing cancels this cache read too. A miss
      * still leaves the title usable. The independent startup walk can
      * supply the picture later without reading these tags again. */
-    info->cover = cover_load(folder, cancelled);
+    if (!extra) info->cover = cover_load(folder, cancelled);
     /* Opening the track is enough for success even when artwork is missing. */
     return 1;
 }
@@ -1507,7 +1526,7 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
 
 </details>
 
-### [`decode_label`](../src/audio/track_info.c#L70)
+### [`decode_label`](../src/audio/track_info.c#L72)
 
 Take the nine bytes `01 FF FE 45 00 76 00 65 00`. The first three
 tell us to read the low byte of each UTF-16 pair first. The remaining
@@ -1575,7 +1594,9 @@ static void decode_label(char *text, size_t capacity, const unsigned char *data,
 
 </details>
 
-### [`read_tags`](../src/audio/track_info.c#L133)
+### [`read_tags`](../src/audio/track_info.c#L136)
+
+A song can credit a guest with TPE1 and the band with TPE2. Keep the band in the separate album-artist row even when it arrives after the guest. A comment skips its language and description first.
 
 An ID3 tag is a group of small records called frames. Here a frame means a
 named piece of information, such as the title. Each starts with a ten-byte
@@ -1599,7 +1620,7 @@ The cover still comes from the folder. The embedded frame is skipped.
 <summary>Read the full function</summary>
 
 ```c
-static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled) {
+static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled, SongCredits *extra) {
     /* The tag and its frame headers are both ten bytes. Keep the version
      * and remaining byte count before reusing this space for a frame. */
     unsigned char header[10];
@@ -1634,7 +1655,10 @@ static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled)
         size_t take = 0;
         /* Four bytes per character cover the longest UTF-8 spelling.
          * Read only what could contribute to a label on the LCD. */
-        if (header[0] == 'T' && !header[9]) {
+        int comment = extra && !memcmp(header, "COMM", 4);
+        /* Ignore compressed or encrypted frames. A comment also carries
+         * a language and a description before the text we want. */
+        if ((header[0] == 'T' || comment) && !header[9]) {
             take = size < sizeof(data) ? size : sizeof(data);
             /* Never display text from a partial file read. */
             if (fread(data, 1, take, file) != take) break;
@@ -1644,9 +1668,51 @@ static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled)
         if (size > take && fseek(file, (long)(size - take), SEEK_CUR)) break;
         /* Non-text frames are now behind us. Read the next header. */
         if (!take) continue;
+        /* Some writers use a custom text key instead of COMM. In Latin-1
+         * and UTF-8 the prefix is [encoding][comment][0]. Check all nine
+         * bytes before borrowing the separator for the encoding. */
+        if (extra && !memcmp(header, "TXXX", 4) && take > 9 &&
+            (data[0] == 0 || data[0] == 3) && !strncasecmp((char *)data + 1, "comment", 7) && !data[8]) {
+            data[8] = data[0];
+            decode_label(extra->comment, sizeof(extra->comment), data + 8, take - 8);
+            /* A named comment should never be mistaken for a normal title. */
+            continue;
+        }
+        /* COMM contains encoding, three language bytes, then a terminated
+         * description. For example [3][eng][0][Hi] leaves the word Hi. */
+        if (comment) {
+            size_t step = data[0] == 1 || data[0] == 2 ? 2 : 1;
+            size_t pos = 4;
+            /* Advance one complete letter until the description ends.
+             * In UTF-16 both bytes must be zero to end a string. */
+            while (pos + step <= take && (data[pos] || (step == 2 && data[pos + 1]))) pos += step;
+            pos += step;
+            /* A missing terminator or empty comment leaves the row hidden. */
+            if (pos >= take) continue;
+            data[pos - 1] = data[0];
+            decode_label(extra->comment, sizeof(extra->comment), data + pos - 1, take - pos + 1);
+            /* The next frame will have a fresh identifier and encoding. */
+            continue;
+        }
         decode_label(text, sizeof(text), data, take);
         /* An empty field should not erase a useful fallback. */
         if (!text[0]) continue;
+        /* Keep the album artist even when a track names a guest singer.
+         * Each destination has the same capacity as the decoded text. */
+        if (extra) {
+            /* These frame names describe credits, with two spellings for date. */
+            if (!memcmp(header, "TPE2", 4)) strcpy(extra->album_artist, text);
+            /* The writer need not be the performer named by TPE1. */
+            else if (!memcmp(header, "TCOM", 4)) strcpy(extra->composer, text);
+            /* Keep the genre string, including numeric ID3 codes. */
+            else if (!memcmp(header, "TCON", 4)) strcpy(extra->genre, text);
+            /* The slash in 3/12 carries the album length in songs. */
+            else if (!memcmp(header, "TRCK", 4)) strcpy(extra->track, text);
+            /* A disc position such as 1/2 is separate from the song. */
+            else if (!memcmp(header, "TPOS", 4)) strcpy(extra->disc, text);
+            /* Older tags have just a year, newer ones may have a full date. */
+            else if (!memcmp(header, "TYER", 4) || !memcmp(header, "TDRC", 4)) strcpy(extra->date, text);
+        }
 
         /* All three labels have the same capacity as text. A zero result
          * from memcmp means that all four frame-name bytes matched. */
@@ -1665,7 +1731,7 @@ static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled)
 
 </details>
 
-### [`read_size`](../src/audio/track_info.c#L39)
+### [`read_size`](../src/audio/track_info.c#L41)
 
 Some tag versions use seven bits of each byte for a number and others use
 all eight. Take the four bytes 0, 0, 1, 0. With seven bits per step they
@@ -1703,7 +1769,7 @@ the complete JPEG and PNG functions, a worked crop and the texture lifetime.
 
 ## Drawing the screen
 
-### [`render_current_screen`](../src/main.c#L316)
+### [`render_current_screen`](../src/main.c#L348)
 
 Now Playing draws either the selected song or its empty message.
 Browse waits for its rows or an error message. Playlist draws album rows, a mix or a loading message. [Settings](functions/settings.md#settings_screen_render)
@@ -1752,7 +1818,7 @@ static void render_current_screen(void) {
 
 </details>
 
-### [`tab_bar_render`](../src/screens/tab_bar.c#L38)
+### [`tab_bar_render`](../src/screens/tab_bar.c#L40)
 
 Press R on Now Playing. Playlist lights up in columns 140 through 239.
 The [header renderer](functions/framebuffer.md#framebuffer_tab_header)
@@ -1803,8 +1869,8 @@ int tab_bar_render(void) {
     }
     /* Each key sits halfway across its own 40-pixel margin. Their
      * centers stay 20 pixels from the corresponding edge on every tab. */
-    framebuffer_icon(ICON_L, LEFT / 2, 13);
-    framebuffer_icon(ICON_R, 480 - LEFT / 2, 13);
+    framebuffer_button(active == AUDIO_PLAYER ? PLAYER_TAB_LEFT : NAV_TAB_LEFT, LEFT / 2, 13);
+    framebuffer_button(active == AUDIO_PLAYER ? PLAYER_TAB_RIGHT : NAV_TAB_RIGHT, 480 - LEFT / 2, 13);
     /* Callers can now draw the body without clearing these labels. */
     return themed;
 }
@@ -1812,7 +1878,7 @@ int tab_bar_render(void) {
 
 </details>
 
-### [`now_playing_render`](../src/screens/now_playing.c#L325)
+### [`now_playing_render`](../src/screens/now_playing.c#L326)
 
 In 2 of 8, the number starts at x = 416. A 12-pixel repeat icon centered
 at 404 leaves six pixels before the number. Choosing Off skips the draw
@@ -1838,7 +1904,7 @@ sampled. There is no second state to update on a rapid skip.
 | --- | --- | ---: | ---: |
 | Ready or Cannot play at 00:00 | Play | 316 | 332 |
 | Loading or Playing | Pause | 313 | 329 |
-| Paused, Ready or Cannot play with saved time | Resume | 309 | 325 |
+| Paused during ordinary playback | Resume | 309 | 325 |
 | Finished (internal transition before drawing) | No visible button | — | — |
 
 Follow the first three draws in Classic. The shared tabs cover
@@ -1990,9 +2056,9 @@ void now_playing_render(void) {
     if (audio_uses_ffmpeg(track->format)) badges_x += FFMPEG_BADGE_SPACE;
     song_badges(track->format, track->rate, track->mono, 0, badges_x, 132);
     /* Pair each physical direction with its playback action. The center
-     * button stays blue, with the same Cross key used to open a song. */
-    framebuffer_icon(ICON_LEFT, 218, 174);
-    framebuffer_icon(ICON_RIGHT, 448, 174);
+     * button stays blue, with the configured play or pause key. */
+    framebuffer_button(PLAYER_PREVIOUS, 218, 174);
+    framebuffer_button(PLAYER_NEXT, 448, 174);
     framebuffer_icon(ICON_PREVIOUS, 245, 174);
     framebuffer_icon(ICON_NEXT, 421, 174);
     /* The 108 × 30 button stays fixed even as its caption changes.
@@ -2016,10 +2082,8 @@ void now_playing_render(void) {
         [PLAYBACK_FINISHED] = ui.replay,
         [PLAYBACK_ERROR]    = ui.play
     };
-    /* A restored song is silent like Ready, but Cross continues from
-     * the displayed time. Square clears that time and brings back Play. */
-    const char *action = (state == PLAYBACK_IDLE || state == PLAYBACK_ERROR) && app_state.resume_seconds
-        ? ui.resume : actions[state];
+    /* Only a live pause offers Resume. Restored selections start at zero. */
+    const char *action = actions[state];
     /* Center the pair at x = 333, allowing 26 pixels for the key and gap. */
     int left = 333 - (26 + 7 * (int)strlen(action)) / 2;
     /* For Pause, 26 + 5 × 7 = 61 pixels. Integer division gives a
@@ -2033,14 +2097,14 @@ void now_playing_render(void) {
      *               icon center   first letter
      *
      * Resume has an extra letter. Recompute both positions together. */
-    framebuffer_icon(ICON_CROSS, left + 10, 174);
+    framebuffer_button(PLAYER_PLAY_PAUSE, left + 10, 174);
     framebuffer_text(left + 26, 170, action, BUTTON_TEXT);
     draw_device_status();
     draw_progress(track->duration, app_state.elapsed);
     /* A 20-pixel cell centered at 261 stays inside the 22-pixel footer. */
-    framebuffer_icon(ICON_CIRCLE, 23, 261);
-    framebuffer_icon(ICON_SQUARE, 218, 261);
-    framebuffer_icon(ICON_SELECT, 417, 261);
+    framebuffer_button(PLAYER_BACK, 23, 261);
+    framebuffer_button(PLAYER_STOP, 218, 261);
+    framebuffer_button(PLAYER_EXIT, 417, 261);
     framebuffer_text(38, 257, ui.browse, GRAY);
     framebuffer_text(233, 257, ui.stop, GRAY);
     framebuffer_text(439, 257, ui.exit, GRAY);
@@ -2205,7 +2269,7 @@ void song_badges(AudioFormat format, unsigned int rate, int mono, int selected, 
 
 </details>
 
-### [`draw_cover`](../src/screens/now_playing.c#L166)
+### [`draw_cover`](../src/screens/now_playing.c#L167)
 
 The photo starts at LCD position (19, 47). The shadow and border extend past
 that square. The body PNG includes both. Its first row on page A lands at y = 31,
@@ -2259,7 +2323,7 @@ static void draw_cover(const TrackInfo *track, int themed) {
 
 </details>
 
-### [`draw_progress`](../src/screens/now_playing.c#L206)
+### [`draw_progress`](../src/screens/now_playing.c#L207)
 
 The audio thread knows how many seconds it has sent to the PSP. The total
 length is a separate piece of text inside some MP3s. We can always show
@@ -2324,16 +2388,16 @@ fallback and transparency. On the [PSP-3000](003-playback-tests.md#psp-3000-list
 the first run stalled at 00:05. The retry reached 01:34 with audible piano,
 stable PNG artwork, working pause and resume, and a clean exit with START.
 
-### [`render_art_status`](../src/main.c#L275)
+### [`render_art_status`](../src/main.c#L305)
 
-While a cover is converting, open Browse. The current song summary ends
+Open Browse while **Scan** checks the library or **Art** converts a cover. The current song summary ends
 by column 341 and the first dot starts at 352. The clock begins at 416.
 [Browse](002-folder-playback.md#file_browser_screen_render) only shortens
 its temporary label. The file path stays intact. Settings also leaves a gap above the buttons. Playlist uses the same clock area as Browse.
 On Now Playing the same dots fit in the lowest row. If the worker is idle, the
 function leaves the newly drawn footer alone.
 
-The Spanish label **Arte** uses four cells instead of three. Starting
+The Spanish labels **Leer** and **Arte** each use four cells. Starting
 at 370 it ends before column 398, still clear of the SELECT key.
 
 <details>
@@ -2346,13 +2410,13 @@ static void render_art_status(void) {
 	/* Zero means idle. Leave the freshly painted footer untouched. */
 	if (!phase) return;
 
-	/* Browse, Playlist and Settings have a row of keys. Art shares the line above
+	/* Browse, Playlist and Settings have a row of keys. Scan or Art shares the line above
 	 * them with the clock. On the other screens the gap before
 	 * SELECT leaves room in the bottom row itself.
 	 *
-	 *             352       365 370    391       x (end excluded)
-	 * Lists  224   [ dots   )    [ Art )    clock at x = 416
-	 * Others 255   [ dots   )    [ Art )    SELECT centered at 417
+	 *             352       365 370     398       x (end excluded)
+	 * Lists  224   [ dots   )    [ Scan )    clock at x = 416
+	 * Others 255   [ dots   )    [ Scan )    SELECT centered at 417
 	 *
 	 * Each dot starts at an offset inside a 13 by 13 pixel square.
 	 * Starting at its top, follow the rim clockwise in eight steps. */
@@ -2370,14 +2434,16 @@ static void render_art_status(void) {
 		framebuffer_fill_rect(352 + dots[index][0], top + dots[index][1],
 		                      3 - i, 3 - i, accent);
 	}
-	/* Align the letters with the clock or the other control labels. */
-	framebuffer_text(370, top + 2, ui.art, theme_colors[COLOR_BROWSE_INK]);
+	/* The library and artwork jobs run in order. Both use the same
+	 * four-cell slot [370,398) before SELECT. No second texture is needed. */
+	const char *label = file_worker_indexing() ? ui.scan : ui.art;
+	framebuffer_text(370, top + 2, label, theme_colors[COLOR_BROWSE_INK]);
 }
 ```
 
 </details>
 
-### [`app_state_idle`](../src/state/app_state.c#L47)
+### [`app_state_idle`](../src/state/app_state.c#L49)
 
 Imagine reading a folder during playback and pressing Down after 5.075 seconds. The
 screen is halfway to black. The busy branch clears the shade, leaves
@@ -2440,42 +2506,24 @@ int app_state_idle(int busy, unsigned int now) {
 
 </details>
 
-### [`read_session_ini`](../src/state/session.c#L74)
+### [`read_session_ini`](../src/state/session.c#L68)
 
-Try moving `seconds=118` above the path. Looking up the path leaves the
-file open just after that line. Rewinding lets the same reader find the
-earlier time. Each digit moves the running total one decimal place. After
-11, the final 8 gives 11 × 10 + 8 = 118. An extra letter rejects the save
-before the player opens a folder.
+Try moving `seconds=118` before the path or deleting the time entirely. The reader needs only the name, so both versions select the same row at zero. A missing path still fails.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 static int read_session_ini(FILE *file) {
-    /* Keep spaces and equals signs inside the name. The shared reader
-     * rejects a value too long for the same buffer used by playback. */
-    if (!storeReadString(file, "session", "path", song, sizeof(song))) return 0;
-    /* A failed seek cannot safely search the portion already read. */
-    if (fseek(file, 0, SEEK_SET) != 0) return 0;
-    char text[6]; /* Five digits and the C string terminator. */
-    /* An empty time is different from an explicit zero after Stop. */
-    if (!storeReadString(file, "session", "seconds", text, sizeof(text)) || !text[0]) return 0;
-    saved_seconds = 0;
-    /* Advance by one decimal place until the end of the value. */
-    for (int i = 0; text[i]; ++i) {
-        /* Reject a sign or suffix instead of resuming at a guessed time. */
-        if (text[i] < '0' || text[i] > '9') return 0;
-        saved_seconds = saved_seconds * 10 + (unsigned int)(text[i] - '0');
-    }
-    /* The caller still has to check the folder and find this song. */
-    return 1;
+    /* Copy into permanent storage before the caller closes the stream.
+     * The caller will still reject paths outside the music folders. */
+    return storeReadString(file, "session", "path", song, sizeof(song));
 }
 ```
 
 </details>
 
-### [`read_old_session`](../src/state/session.c#L105)
+### [`read_old_session`](../src/state/session.c#L84)
 
 An old bookmark for 05:00 stores the time as four bytes, 44, 1, 0 and 0.
 On the PSP these mean 44 + 256 = 300 seconds. The last byte of the
@@ -2488,7 +2536,6 @@ the reader leaves the old file alone and the player opens empty.
 ```c
 static int read_old_session(FILE *file) {
     unsigned char header[8]; /* Four identifying bytes and four time bytes. */
-    _Static_assert(sizeof(saved_seconds) == 4, "Legacy PSP clock uses four bytes");
     /* A short header or another version gives no reliable path offset. */
     if (fread(header, 1, sizeof(header), file) != sizeof(header) ||
         (memcmp(header, "PS1P", 4) && memcmp(header, "PS1B", 4))) return 0;
@@ -2497,7 +2544,6 @@ static int read_old_session(FILE *file) {
      * full buffer alone cannot distinguish a perfect fit from overflow. */
     if (bytes < 2 || memchr(song, 0, bytes) != song + bytes - 1 ||
         fgetc(file) != EOF || ferror(file)) return 0;
-    memcpy(&saved_seconds, header + 4, sizeof(saved_seconds));
     /* Leave the original file in place until the new save succeeds. */
     return 1;
 }

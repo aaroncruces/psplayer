@@ -5,8 +5,9 @@ PSP_EXPORT_FUNC_HASH(module_stop)
 PSP_EXPORT_VAR_HASH(module_info)
 PSP_EXPORT_END
 
-# The guarded PSPLink build passes switch flags, never an address.
+# Each launch path passes switch flags, never an address.
 PSP_EXPORT_START(PSPlayerGuard, 0, 0x4001)
 PSP_EXPORT_FUNC_HASH(psplayer_guard_switch)
+PSP_EXPORT_FUNC_HASH(psplayer_guard_sound)
 PSP_EXPORT_END
 PSP_END_EXPORTS

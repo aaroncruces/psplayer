@@ -2,6 +2,8 @@
  * @file framebuffer.c
  * @brief Draw the player's screens with the PSP graphics chip.
  *
+ * For a control hint, framebuffer_button() first looks up the physical
+ * key from the launch settings. The same icon sheet serves both layouts.
  * When the listener presses Pause, the LCD must keep showing a complete
  * picture while we prepare the new one. We use two areas of video memory,
  * each large enough for one screen. Such an area is a framebuffer. One is on
@@ -1077,6 +1079,47 @@ void framebuffer_icon(ThemeIcon icon, int x, int y) {
 	 * at 44 - 8 = 36. Using half the sheet width would put it at 28
 	 * on top of a three-digit song number. The GE reads the crop directly. */
 	framebuffer_draw_region(x - cell->width / 2, y - cell->height / 2, cell);
+}
+
+/**
+ * @brief Draw the current physical key in the existing space for a prompt.
+ *
+ * A round key uses 20 visible pixels. A shoulder needs 26 and SELECT
+ * needs 32. Keep the wide drawings in the tab and exit slots. In smaller
+ * slots use their short dictionary captions so adjacent keys stay legible.
+ * START has no original atlas cell and always uses its caption.
+ *
+ * @param role The action this screen promises, such as NAV_CONFIRM.
+ * @param x Center column of the prompt in LCD pixels.
+ * @param y Center row in LCD pixels.
+ */
+void framebuffer_button(ControlRole role, int x, int y) {
+	/* This table lives beside the atlas lookup. START takes the text
+	 * branch below and never uses the out-of-range ICON_COUNT marker. */
+	static const ThemeIcon pictures[CONTROL_BUTTON_COUNT] = {
+		[BUTTON_CROSS] = ICON_CROSS, [BUTTON_CIRCLE] = ICON_CIRCLE,
+		[BUTTON_SQUARE] = ICON_SQUARE, [BUTTON_TRIANGLE] = ICON_TRIANGLE,
+		[BUTTON_UP] = ICON_UP, [BUTTON_DOWN] = ICON_DOWN,
+		[BUTTON_LEFT] = ICON_LEFT, [BUTTON_RIGHT] = ICON_RIGHT,
+		[BUTTON_L] = ICON_L, [BUTTON_R] = ICON_R,
+		[BUTTON_START] = ICON_COUNT, [BUTTON_SELECT] = ICON_SELECT
+	};
+	ControlButton button = controls_button(role);
+	/* The tabs and exit prompts have at least 32 pixels to spare.
+	 * Adjacent direction prompts have centers just 19 pixels apart. */
+	int wide = role == NAV_TAB_LEFT || role == NAV_TAB_RIGHT || role == NAV_EXIT ||
+	           role == PLAYER_TAB_LEFT || role == PLAYER_TAB_RIGHT || role == PLAYER_EXIT;
+	/* Use local short names where a full button would cover a neighbor. */
+	if (button == BUTTON_START || (!wide && (button == BUTTON_SELECT ||
+	                                      button == BUTTON_L || button == BUTTON_R))) {
+		const char *label = button == BUTTON_START ? ui.icon_start : icons[pictures[button]].label;
+		/* The center action sits on blue. Use its theme text color there. */
+		unsigned int color = theme_colors[role == PLAYER_PLAY_PAUSE ? COLOR_PLAYER_BUTTON : COLOR_BROWSE_INK];
+		framebuffer_text(x - (int)strlen(label) * GLYPH_STEP / 2, y - GLYPH_SIZE / 2, label, color);
+		return;
+	}
+	/* The original call also handles a missing theme with a short label. */
+	framebuffer_icon(pictures[button], x, y);
 }
 
 /**

@@ -2,15 +2,21 @@
  * @file check-controls.c
  * @brief Try short sequences of button presses without needing a PSP.
  *
- * Start at main(). Each expect_input() gives the real controls_read() one
- * reading. Unlock and press Cross on the very next reading. The player
- * should pause immediately. Keep Cross down through unlock instead and the
- * song must continue. Supply the display clock directly to the timer.
+ * Use a disposable working folder for controls.ini so a test can never
+ * change the real player settings. Start at main(). Each expect_input()
+ * gives the real controls_read() one reading and saves the display phase
+ * just as the player does. Advance the pretend clock by hand to try a
+ * loose contact. After 59 ms open the picture must still be dark. At
+ * 60 ms it can wake. A new Cross press can then pause the song.
  *
  * These variables live only in the desktop test. The player links the PSP
  * controller library and never includes this file.
  */
+/* Request a private temporary directory for the simulated application. */
+#define _POSIX_C_SOURCE 200809L
 #include "input/controls.h"
+#include <stdlib.h>
+#include <unistd.h>
 #include "state/app_state.h"
 #include <assert.h>
 #include <pspctrl.h>
@@ -20,6 +26,22 @@
  * supplies that reading. Zero means no data and a negative result fails. */
 static unsigned int buttons;
 static int result = 1;
+
+/* Only this program controls time. Two calls can share a timestamp. */
+static unsigned int clock_us;
+
+/**
+ * @brief Let each test choose the exact tick of a switch reading.
+ *
+ * The PSP clock normally advances between button samples. Returning the
+ * value set by the test lets us inspect both sides of a deadline without
+ * relying on how long the desktop takes to run the previous assertion.
+ * @return Low 32 bits of the simulated time in microseconds.
+ */
+unsigned int sceKernelGetSystemTimeLow(void) {
+    /* Reading the clock twice must never extend a simulated lock. */
+    return clock_us;
+}
 
 /**
  * @brief Supply a controller reading from the test instead of hardware.
@@ -50,7 +72,7 @@ int sceCtrlReadBufferPositive(SceCtrlData *pad, int count) {
  *
  * @param down PSP button bits to supply together, or zero to release all.
  * @param actions Expected action bits. An extra action also fails the test.
- * @param hold Expected switch position, 1 for on or 0 for off.
+ * @param hold Expected confirmed position, 1 for on or 0 for off.
  */
 static void expect_input(unsigned int down, unsigned int actions, int hold) {
     /* Use fresh storage. The input reader itself must remember the last
@@ -60,8 +82,12 @@ static void expect_input(unsigned int down, unsigned int actions, int hold) {
     assert(controls_read(&sample, 0) == 1);
     assert(sample.actions == actions);
     assert(sample.hold == hold);
-    /* Even the second reading of a held key must keep the list open. */
-    if (down) assert(sample.active);
+    /* Keep the idle timer reset through release, even if the PSP
+     * reports no buttons for several turns while confirming unlock. */
+    if (down || app_state.hold != HOLD_OPEN) assert(sample.active);
+    /* Main stores the new phase before asking for the next reading.
+     * Keeping it here lets the next test step see a dim or black screen. */
+    app_state.hold = controls_hold_phase(app_state.hold, sample.hold, clock_us);
 }
 
 /**
@@ -74,6 +100,12 @@ static void expect_input(unsigned int down, unsigned int actions, int hold) {
  * @return Zero after every check passes. A failed assertion stops the test.
  */
 int main(void) {
+    /* Create the first editable copy away from any real settings. The
+     * operating system replaces XXXXXX with a unique directory suffix. */
+    char dir[] = "/tmp/yapmp-keys-XXXXXX";
+    assert(mkdtemp(dir) && chdir(dir) == 0);
+    controls_load();
+    assert(access("store/controls.ini", R_OK) == 0);
     /* Start where the user starts. A shoulder takes precedence over Cross,
      * and a held shoulder cannot pass through two tabs in one press. */
     assert(app_state.active_screen == AUDIO_PLAYER);
@@ -155,26 +187,58 @@ int main(void) {
     expect_input(PSP_CTRL_RTRIGGER | PSP_CTRL_CROSS, ACTION_TAB_RIGHT, 0);
     app_state.active_screen = AUDIO_PLAYER;
     expect_input(PSP_CTRL_RTRIGGER, 0, 0);
-    /* Pocket presses must stay harmless on both sides of unlock. Even a
-     * failed read cannot make SELECT look like a fresh request to exit. */
-    expect_input(PSP_CTRL_HOLD | PSP_CTRL_CROSS | PSP_CTRL_SELECT, 0, 1);
+    /* A momentary lock blocks SELECT immediately but never dims.
+     * A second press hidden by the switch cannot skip on release. */
+    expect_input(PSP_CTRL_HOLD | PSP_CTRL_SELECT, 0, 0);
+    clock_us = 29999;
+    expect_input(PSP_CTRL_HOLD, 0, 0);
+    expect_input(PSP_CTRL_RIGHT, 0, 0);
+    assert(app_state.hold == HOLD_OPEN);
+    expect_input(0, 0, 0);
+
+    /* A real lock begins at 100 ms and dims at 130 ms. Interrupt
+     * release just before its deadline, then check that the original
+     * countdown still turns the picture black at 10.130 seconds. */
+    clock_us = 100000;
+    expect_input(PSP_CTRL_HOLD | PSP_CTRL_SELECT, 0, 0);
+    clock_us += 30000;
+    expect_input(PSP_CTRL_HOLD, 0, 1);
+    assert(app_state.hold == HOLD_DIM);
+    clock_us = 10000000;
+    expect_input(0, 0, 1);
+    clock_us += 59999;
+    expect_input(PSP_CTRL_RIGHT, 0, 1);
+    expect_input(PSP_CTRL_HOLD, 0, 1);
+    clock_us = 10129999;
+    expect_input(PSP_CTRL_HOLD, 0, 1);
+    assert(app_state.hold == HOLD_DIM);
+    clock_us++;
+    expect_input(PSP_CTRL_HOLD, 0, 1);
+    assert(app_state.hold == HOLD_DARK);
+
+    /* A failed read breaks the streak of open samples. The next good
+     * one must begin another 60 ms wait, even while SELECT is held. */
+    expect_input(0, 0, 1);
     result = -1;
     assert(!controls_read(&untouched, 0));
     result = 1;
-    expect_input(PSP_CTRL_HOLD | PSP_CTRL_RIGHT, 0, 1);
-    /* Unlock immediately. Right was already down, so there is no skip.
-     * A different key pressed on the next reading must work right away. */
-    expect_input(PSP_CTRL_RIGHT, 0, 0);
-    expect_input(PSP_CTRL_CROSS, ACTION_PLAY_PAUSE, 0);
-    expect_input(0, 0, 0);
-    /* A missed reading cannot turn SELECT into an exit on unlock.
-     * Releasing and pressing it again must work without a timer. */
+    clock_us += 60000;
+    expect_input(PSP_CTRL_SELECT, 0, 1);
+    assert(app_state.hold == HOLD_DARK);
     expect_input(PSP_CTRL_HOLD, 0, 1);
-    result = 0;
-    assert(!controls_read(&untouched, 0));
-    result = 1;
+
+    /* Start 30 ms before wrap. At 29,999 after wrap only 59,999 us
+     * have passed. Keep SELECT down through wake, then use a fresh
+     * Cross immediately. Only a later new SELECT should request exit. */
+    clock_us = 0u - 30000u;
+    expect_input(0, 0, 1);
+    clock_us = 29999;
+    expect_input(PSP_CTRL_SELECT, 0, 1);
+    assert(app_state.hold == HOLD_DARK);
+    clock_us++;
     expect_input(PSP_CTRL_SELECT, 0, 0);
-    expect_input(PSP_CTRL_SELECT, 0, 0);
+    assert(app_state.hold == HOLD_OPEN);
+    expect_input(PSP_CTRL_SELECT | PSP_CTRL_CROSS, ACTION_PLAY_PAUSE, 0);
     expect_input(0, 0, 0);
     expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
     expect_input(0, 0, 0);
@@ -269,7 +333,42 @@ int main(void) {
     assert(!app_state_idle(0, 121999999u));
     assert(app_state_idle(0, 122150000u) && app_state.fade_alpha == 255);
     assert(app_state.active_screen == AUDIO_PLAYER);
+    /* The player should pause on Square,
+     * but a menu covering that player should confirm with Circle. */
+    FILE *mapping = fopen("store/controls.ini", "w");
+    assert(mapping);
+    fputs("[navigation]\r\nconfirm = circle ; accept\r\nback=CROSS\r\n"
+          "[now_playing]\nplay_pause=SQUARE\nstop=CROSS", mapping);
+    assert(fclose(mapping) == 0);
+    controls_load();
+    app_state.active_screen = AUDIO_PLAYER;
+    expect_input(0, 0, 0);
+    expect_input(PSP_CTRL_SQUARE, ACTION_PLAY_PAUSE, 0);
+    expect_input(PSP_CTRL_CROSS, ACTION_STOP, 0);
+    buttons = PSP_CTRL_CIRCLE;
+    assert(controls_read(&menu, 1) && menu.actions == ACTION_CONFIRM);
+    assert(controls_button(NAV_CONFIRM) == BUTTON_CIRCLE);
+    assert(controls_button(PLAYER_PLAY_PAUSE) == BUTTON_SQUARE);
+    /* Crossing the menu boundary while holding Circle must not go Back. */
+    expect_input(PSP_CTRL_CIRCLE, 0, 0);
+    /* Conflict with an omitted default, bad name, duplicate role and
+     * extra value all invalidate navigation while preserving playback. */
+    const char *bad[] = {"confirm=CIRCLE", "stop=HOLD", "up=UP\nup=DOWN", "back=CROSS CIRCLE"};
+    /* Each launch supplies one bad setting beside a valid swap. */
+    for (unsigned int i = 0; i < sizeof(bad) / sizeof(*bad); ++i) {
+        mapping = fopen("store/controls.ini", "w");
+        assert(mapping);
+        fprintf(mapping, "[navigation]\nup=DOWN\ndown=UP\n%s\n"
+                         "[now_playing]\nplay_pause=TRIANGLE\n", bad[i]);
+        assert(fclose(mapping) == 0);
+        controls_load();
+        assert(controls_button(NAV_UP) == BUTTON_UP);
+        assert(controls_button(PLAYER_PLAY_PAUSE) == BUTTON_TRIANGLE);
+    }
+    /* Remove only the files created under this test's private name. */
+    assert(unlink("store/controls.ini") == 0 && rmdir("store") == 0);
+    assert(chdir("/") == 0 && rmdir(dir) == 0);
     /* Reaching this line means every requested action matched exactly. */
-    puts("PASS screen controls, held buttons, failed reads, HOLD, idle fade and simultaneous presses");
+    puts("PASS mappings, section fallback, screen controls, held buttons, failed reads, HOLD, idle fade and simultaneous presses");
     return 0;
 }

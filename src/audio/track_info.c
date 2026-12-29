@@ -12,7 +12,9 @@
  * For M4A, WAV, WMA, Opus, Vorbis and FLAC, read the speed, duration and list of credits.
  * The worker opens each song separately from the sound decoder. Each open file
  * keeps its own place. Reading the title at the beginning here cannot send
- * the music back to the start.
+ * the music back to the start. When START requests details, the caller
+ * lends a second record for optional text and numbers. Skip cover.c then
+ * so browsing another folder leaves the visible picture alone.
  */
 #include "track_info.h"
 #include "m4a.h"
@@ -128,9 +130,10 @@ static void decode_label(char *text, size_t capacity, const unsigned char *data,
  *
  * @param[in,out] info Selected track with fallback labels already in place.
  * @param file Stream at byte zero, opened and closed by track_info_load().
+ * @param extra Optional empty credits supplied only for Song information.
  * @param cancelled File worker flag set when another track takes priority.
  */
-static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled) {
+static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled, SongCredits *extra) {
     /* The tag and its frame headers are both ten bytes. Keep the version
      * and remaining byte count before reusing this space for a frame. */
     unsigned char header[10];
@@ -165,7 +168,10 @@ static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled)
         size_t take = 0;
         /* Four bytes per character cover the longest UTF-8 spelling.
          * Read only what could contribute to a label on the LCD. */
-        if (header[0] == 'T' && !header[9]) {
+        int comment = extra && !memcmp(header, "COMM", 4);
+        /* Ignore compressed or encrypted frames. A comment also carries
+         * a language and a description before the text we want. */
+        if ((header[0] == 'T' || comment) && !header[9]) {
             take = size < sizeof(data) ? size : sizeof(data);
             /* Never display text from a partial file read. */
             if (fread(data, 1, take, file) != take) break;
@@ -175,9 +181,51 @@ static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled)
         if (size > take && fseek(file, (long)(size - take), SEEK_CUR)) break;
         /* Non-text frames are now behind us. Read the next header. */
         if (!take) continue;
+        /* Some writers use a custom text key instead of COMM. In Latin-1
+         * and UTF-8 the prefix is [encoding][comment][0]. Check all nine
+         * bytes before borrowing the separator for the encoding. */
+        if (extra && !memcmp(header, "TXXX", 4) && take > 9 &&
+            (data[0] == 0 || data[0] == 3) && !strncasecmp((char *)data + 1, "comment", 7) && !data[8]) {
+            data[8] = data[0];
+            decode_label(extra->comment, sizeof(extra->comment), data + 8, take - 8);
+            /* A named comment should never be mistaken for a normal title. */
+            continue;
+        }
+        /* COMM contains encoding, three language bytes, then a terminated
+         * description. For example [3][eng][0][Hi] leaves the word Hi. */
+        if (comment) {
+            size_t step = data[0] == 1 || data[0] == 2 ? 2 : 1;
+            size_t pos = 4;
+            /* Advance one complete letter until the description ends.
+             * In UTF-16 both bytes must be zero to end a string. */
+            while (pos + step <= take && (data[pos] || (step == 2 && data[pos + 1]))) pos += step;
+            pos += step;
+            /* A missing terminator or empty comment leaves the row hidden. */
+            if (pos >= take) continue;
+            data[pos - 1] = data[0];
+            decode_label(extra->comment, sizeof(extra->comment), data + pos - 1, take - pos + 1);
+            /* The next frame will have a fresh identifier and encoding. */
+            continue;
+        }
         decode_label(text, sizeof(text), data, take);
         /* An empty field should not erase a useful fallback. */
         if (!text[0]) continue;
+        /* Keep the album artist even when a track names a guest singer.
+         * Each destination has the same capacity as the decoded text. */
+        if (extra) {
+            /* These frame names describe credits, with two spellings for date. */
+            if (!memcmp(header, "TPE2", 4)) strcpy(extra->album_artist, text);
+            /* The writer need not be the performer named by TPE1. */
+            else if (!memcmp(header, "TCOM", 4)) strcpy(extra->composer, text);
+            /* Keep the genre string, including numeric ID3 codes. */
+            else if (!memcmp(header, "TCON", 4)) strcpy(extra->genre, text);
+            /* The slash in 3/12 carries the album length in songs. */
+            else if (!memcmp(header, "TRCK", 4)) strcpy(extra->track, text);
+            /* A disc position such as 1/2 is separate from the song. */
+            else if (!memcmp(header, "TPOS", 4)) strcpy(extra->disc, text);
+            /* Older tags have just a year, newer ones may have a full date. */
+            else if (!memcmp(header, "TYER", 4) || !memcmp(header, "TDRC", 4)) strcpy(extra->date, text);
+        }
 
         /* All three labels have the same capacity as text. A zero result
          * from memcmp means that all four frame-name bytes matched. */
@@ -203,9 +251,10 @@ static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled)
  *
  * @param info Selected track, with fallback labels already installed.
  * @param file Borrowed stream at the first text payload after the section header.
+ * @param extra Optional empty credits supplied only for Song information.
  * @param left Bytes remaining inside that section, excluding outside padding.
  */
-static void read_credits(TrackInfo *info, FILE *file, unsigned int left) {
+static void read_credits(TrackInfo *info, FILE *file, unsigned int left, SongCredits *extra) {
     int wav = info->format == AUDIO_WAV;
     unsigned char field[8];
     unsigned int count = 128; /* Bound work on damaged files with many tiny labels. */
@@ -248,15 +297,29 @@ static void read_credits(TrackInfo *info, FILE *file, unsigned int left) {
         if (fread(data + 1, 1, take, file) != take ||
             (span > take && fseek(file, span - take, SEEK_CUR))) return;
         data[1 + take] = 0;
-        /* Pair the three names for each format. All destination arrays
+        /* Pair equivalent names for each format. All destination arrays
          * have the same capacity. Unknown keys leave every label intact. */
         static const char *const keys[][2] = {
-            {"title=", "INAM"}, {"artist=", "IART"}, {"album=", "IPRD"}
+            {"title=", "INAM"}, {"artist=", "IART"}, {"album=", "IPRD"},
+            {"tracknumber=", "ITRK"}, {"discnumber=", "IDIS"}, {"genre=", "IGNR"},
+            {"composer=", "IMUS"}, {"date=", "ICRD"}, {"comment=", "ICMT"},
+            {"albumartist=", NULL}, {"album artist=", NULL}, {"description=", NULL},
+            {"track=", "IPRT"} /* Some WAV writers use part number for the song position. */
         };
-        char *labels[] = {info->title, info->artist, info->album};
-        /* Try each of the three keys once, stopping on a match. */
-        for (int k = 0; k < 3; ++k) {
+        /* The two columns name equivalent fields in Vorbis comments and
+         * RIFF. Aliases share a destination. Only the first three entries
+         * are examined while loading Now Playing. */
+        char *labels[] = {info->title, info->artist, info->album,
+            extra ? extra->track : NULL, extra ? extra->disc : NULL, extra ? extra->genre : NULL,
+            extra ? extra->composer : NULL, extra ? extra->date : NULL, extra ? extra->comment : NULL,
+            extra ? extra->album_artist : NULL, extra ? extra->album_artist : NULL, extra ? extra->comment : NULL,
+            extra ? extra->track : NULL};
+        size_t limit = extra ? sizeof(keys) / sizeof(keys[0]) : 3;
+        /* Move down one row per attempt, stopping on a match or the last key. */
+        for (size_t k = 0; k < limit; ++k) {
             const char *key = keys[k][wav];
+            /* A missing WAV spelling cannot describe this field. */
+            if (!key) continue;
             unsigned int offset = wav ? 0 : strlen(key);
             /* FLAC keys ignore case. WAV stores the four letters separately. */
             if (wav ? memcmp(field, key, 4) : strncasecmp((char *)data + 1, key, offset)) continue;
@@ -340,10 +403,11 @@ static uint64_t ogg_length(FILE *file, unsigned int serial) {
  *
  * @param info Pending details owned by the file worker until DONE.
  * @param file Borrowed stream at the comment packet if bytes is nonzero.
+ * @param extra Optional empty credits supplied only for Song information.
  * @param comments Music stream number and bytes available on this page.
  * @return Total pairs for the clock, or zero for an unavailable duration.
  */
-static uint64_t ogg_details(TrackInfo *info, FILE *file, OggComments comments) {
+static uint64_t ogg_details(TrackInfo *info, FILE *file, OggComments comments, SongCredits *extra) {
     /* OpusTags takes eight bytes. Vorbis uses type 3 plus six letters.
      * After either signature the FLAC comment reader can use the same
      * length-prefixed fields. Never read into a following video page. */
@@ -354,7 +418,7 @@ static uint64_t ogg_details(TrackInfo *info, FILE *file, OggComments comments) {
      * final audio page can still tell us how long the recording lasts. */
     if (comments.bytes >= prefix && fread(signature, 1, prefix, file) == prefix &&
         !memcmp(signature, opus ? "OpusTags" : "\3vorbis", prefix)) {
-        read_credits(info, file, comments.bytes - prefix);
+        read_credits(info, file, comments.bytes - prefix, extra);
     }
     /* For Opus, position 48,312 with a lead-in of 312 means exactly
      * one audible second. Guard against a missing or shorter end. */
@@ -370,9 +434,10 @@ static uint64_t ogg_details(TrackInfo *info, FILE *file, OggComments comments) {
  * This runs only on selection, leaving album browsing cheap.
  *
  * @param info File worker's private result with the detected format.
+ * @param extra Optional empty credits supplied only for Song information.
  * @param file Borrowed stream at byte zero, closed by track_info_load.
  */
-static void find_credits(TrackInfo *info, FILE *file) {
+static void find_credits(TrackInfo *info, FILE *file, SongCredits *extra) {
     int wav = info->format == AUDIO_WAV;
     unsigned char header[8];
     unsigned int width = wav ? 8 : 4;
@@ -391,7 +456,7 @@ static void find_credits(TrackInfo *info, FILE *file) {
         if (bytes >= INT32_MAX) return;
         /* FLAC type four and WAV LIST can carry our text. */
         if (wav ? !memcmp(header, "LIST", 4) : (header[0] & 127) == 4) {
-            read_credits(info, file, bytes);
+            read_credits(info, file, bytes, extra);
             return;
         }
         /* Never search through the sound itself for text. */
@@ -428,11 +493,141 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path) 
 }
 
 /**
+ * @brief Read an MP3 encoder's summary without playing the song.
+ *
+ * A variable-rate file can begin with a tiny packet. Multiplying that
+ * packet's rate by the whole song length gives the wrong answer. Look for
+ * the encoder's byte and frame counts instead. A single packet without a
+ * summary only tells us the rate of that packet.
+ *
+ * @param file Borrowed MP3 stream, already checked by audio_probe.
+ * @param info Supplies the sample clock and receives any missing duration.
+ * @param extra Private inspection result, with file length already filled.
+ */
+static void mp3_properties(FILE *file, TrackInfo *info, SongProperties *extra) {
+    /* One small window covers every offset below, even with a checksum.
+     * [0,4) header | optional 2 bytes | 17 or 32 bytes | Xing + counts */
+    unsigned char h[64];
+    /* A short read leaves just the title and whatever ID3 told us. */
+    if (fseek(file, 0, SEEK_SET) || fread(h, 1, 10, file) != 10) return;
+    unsigned int start = 0;
+    /* Skip the same tag and optional ten-byte footer as audio_probe. */
+    if (!memcmp(h, "ID3", 3))
+        start = 10 + read_size(h + 6, 7) + (h[3] == 4 && (h[5] & 16) ? 10 : 0);
+    /* Require the first packet in full enough to inspect its counters. */
+    if (fseek(file, start, SEEK_SET) || fread(h, 1, sizeof(h), file) != sizeof(h)) return;
+    /* MPEG-1 Layer III uses the upper four bits of byte two as an index.
+     * Zero and fifteen have no fixed rate in this table. */
+    static const unsigned short rates[] = {0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0};
+    unsigned int rate = rates[h[2] >> 4];
+    unsigned int offset = 4 + (info->mono ? 17 : 32);
+    /* Some writers count the checksum in their offset, others do not. */
+    if (!(h[1] & 1) && memcmp(h + offset, "Xing", 4) && memcmp(h + offset, "Info", 4)) offset += 2;
+    const unsigned char *summary = h + offset;
+    unsigned int frames = 0, bytes = 0; /* Encoded packets and audio bytes, excluding ID3. */
+    /* Info identifies constant rate. Xing allows packets of different sizes. */
+    if (!memcmp(summary, "Info", 4) || !memcmp(summary, "Xing", 4)) {
+        unsigned int flags = read_size(summary + 4, 8);
+        extra->mode = summary[0] == 'I' ? RATE_CONSTANT : RATE_VARIABLE;
+        /* Bit zero puts a count at offset eight. Bit one adds total bytes. */
+        if (flags & 1) frames = read_size(summary + 8, 8);
+        /* Without the first count, bytes occupy its slot instead. */
+        if (flags & 2) bytes = read_size(summary + ((flags & 1) ? 12 : 8), 8);
+    } else if (!memcmp(h + 36, "VBRI", 4)) {
+        /* This alternate summary uses fixed positions and reversed order. */
+        extra->mode = RATE_VARIABLE;
+        bytes = read_size(h + 46, 8);
+        frames = read_size(h + 50, 8);
+    }
+    /* Each packet yields 1,152 instants in both mono and stereo.
+     * Reject totals that couldn't fit even at 32 kb/s (96 bytes per
+     * frame at 48 kHz). Use wide arithmetic before multiplying by Hz. */
+    if (frames && frames <= extra->bytes / 96) {
+        uint64_t samples = (uint64_t)frames * 1152;
+        /* Prefer an explicit duration over one that includes encoder padding. */
+        if (!info->duration) info->duration = (samples + info->rate / 2) / info->rate;
+        /* A valid byte count gives the average across different packet sizes.
+         * 125 bytes per second equal one kilobit per second. */
+        if (extra->mode == RATE_VARIABLE && bytes && bytes <= extra->bytes)
+            extra->kbps = ((uint64_t)bytes * info->rate + samples * 62) / (samples * 125);
+    }
+    /* Without an index, label the first packet's rate as an estimate.
+     * A variable file without counts gives no dependable average. */
+    if (extra->mode != RATE_VARIABLE) {
+        extra->kbps = rate;
+        /* For an unindexed file, neither constant nor variable is proven. */
+        if (extra->mode == RATE_UNKNOWN) extra->mode = RATE_ESTIMATE;
+    }
+}
+
+/**
+ * @brief Record file properties without asking a decoder to produce audio.
+ *
+ * A 24-bit stereo WAV uses six bytes per instant. Its depth is six times
+ * eight divided by two, even when output later uses only 16 bits. For a
+ * compressed file omit unavailable fields instead of measuring the PSP.
+ *
+ * @param file Borrowed stream. Its position no longer matters to the caller.
+ * @param info Song labels and source rate, possibly awaiting an MP3 length.
+ * @param extra Empty numeric fields owned by the inspection request.
+ * @param header Validated channel flag, sample clock and length in frames.
+ * @param width Bytes across all channels in WAV, zero for compressed songs.
+ */
+static void read_properties(FILE *file, TrackInfo *info, SongProperties *extra,
+                            AudioHeader header, unsigned int width) {
+    /* Seeking to the end obtains the size without reading the payload. */
+    long size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
+    /* Preserve the size even for an unsupported or damaged sound header. */
+    if (size > 0) extra->bytes = size;
+    /* Without a verified header we cannot even distinguish mono from stereo. */
+    if (!header.rate) return;
+    /* HE-AAC v2's mono indicator describes PSP output. A fallback codec
+     * may have more than two channels. Never infer stereo in these cases. */
+    if (header.mono && info->format != AUDIO_HE2) extra->channels = 1;
+    /* The native and dedicated readers accept only mono or stereo.
+     * The M4A reader and WMA probes enforce this for their fallbacks too. */
+    else if (info->format != AUDIO_HE2 && (!audio_uses_ffmpeg(info->format) ||
+             info->format == AUDIO_ALAC || info->format == AUDIO_WMA1 ||
+             info->format == AUDIO_WMAPRO || info->format == AUDIO_WMAVOICE ||
+             info->format == AUDIO_MP2)) extra->channels = 2;
+    /* MP3 has its own counters that exclude attached artwork. */
+    if (info->format == AUDIO_MP3) {
+        mp3_properties(file, info, extra);
+        /* A file-wide average would overwrite the packet measurement. */
+        return;
+    }
+    /* Only PCM packets have a fixed byte count for every instant. */
+    if (width) {
+        extra->bits = width * 8 / extra->channels;
+        extra->mode = RATE_CONSTANT;
+        extra->kbps = (width * header.rate + 62) / 125;
+        /* Container headers would distort this exact rate. */
+        return;
+    }
+    /* STREAMINFO stores one less than the depth across two bytes.
+     * [20] .......1 [21] 0111.... gives 16 + 7 + 1 = 24 bits. */
+    if (info->format == AUDIO_FLAC) {
+        unsigned char depth[2];
+        /* A failed reread leaves depth unknown, without losing the tags. */
+        if (!fseek(file, 20, SEEK_SET) && fread(depth, 1, 2, file) == 2)
+            extra->bits = 1 + ((depth[0] & 1) << 4) + (depth[1] >> 4);
+    }
+    /* Estimate only for audio files. A movie can contain a much larger
+     * video stream. The M4A reader already rejected multiple tracks. */
+    if (info->duration && !extra->matroska && info->format != AUDIO_VORBIS &&
+        info->format != AUDIO_OPUS) {
+        extra->mode = RATE_ESTIMATE;
+        extra->kbps = extra->bytes / 125 / info->duration;
+    }
+}
+
+/**
  * @brief Read the song's details and try to find a picture beside it.
  *
  * A playable MP3 can have no tag, no picture or both. Begin with the same
  * labels the screen can already show. Read any useful text, close this copy
- * of the song and then look for artwork. Only failure to open the song makes
+ * of the song and then look for artwork. Only playback requests a picture.
+ * Inspection fills extra measurements before closing. Failure to open makes
  * the function return zero.
  *
  * @param[out] info Place for the answer. It receives usable labels even on
@@ -441,16 +636,20 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path) 
  * @param path Full path to the song, including its filename.
  * @param cancelled Address of the number main sets to 1 when it no longer
  *        needs this song.
+ * @param extra Writable properties for inspection or NULL for playback.
  * @return 1 when the file opened, 0 for fallback text only.
  */
 int track_info_load(TrackInfo *info, const char *folder, const char *path,
-                    const atomic_uint *cancelled) {
+                    const atomic_uint *cancelled, SongProperties *extra) {
+    /* A failed open must not carry over the previous song's properties. */
+    if (extra) *extra = (SongProperties){0};
+    SongCredits *credits = extra ? &extra->credits : NULL;
     track_info_defaults(info, folder, path);
     /* Open a separate read stream so seeking here cannot disturb audio.
      * Failure leaves the defaults in place and skips the cover lookup. */
     FILE *file = fopen(path, "rb");
     /* A NULL handle cannot be read or closed. Return zero to the startup
-     * probe with the path-based defaults intact. */
+     * or inspection request with the path-based defaults intact. */
     if (!file) return 0;
     /* Read speed from the actual file. A duration of 96,000 pairs at
      * 48,000 per second is two seconds. Unknown rates must skip division. */
@@ -460,7 +659,8 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     int movie = info->format == AUDIO_CONTAINER && matroska_candidate(file);
     /* Only a selected track needs the text fields. Read them alongside
      * speed and duration so a single pass through the header suffices. */
-    AudioTags tags;
+    AudioTags tags = {.credits = credits};
+    unsigned int width = 0; /* Bytes for one instant across all WAV channels. */
     int tagged = movie || info->format == AUDIO_WMA || info->format == AUDIO_AAC;
     /* The file suffix cannot tell us which Sony format to draw. */
     AtracLayout layout;
@@ -474,6 +674,7 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
                          info->format == AUDIO_WMA ? audio_wma(file, &tags) :
                          movie ? matroska_header(file, &tags, NULL) :
                          ogg ? audio_ogg(file, &comments) :
+                         info->format == AUDIO_WAV ? audio_wave(file, &width) :
                          audio_probe(file, info->format);
     /* Only a complete probe initializes the packet description. */
     if (header.rate && atrac) info->format = layout.format;
@@ -482,7 +683,7 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
      * Unknown Ogg and Matroska tracks keep no badge. */
     if (movie || ogg || header.codec) info->format = header.codec;
     /* An identified Ogg stream supplies its own stream number and prefix. */
-    if (ogg && header.rate) header.frames = ogg_details(info, file, comments);
+    if (ogg && header.rate) header.frames = ogg_details(info, file, comments, credits);
     /* A 44.1k Opus badge describes the recording. Its 48,000 decoded
      * pairs still last one second. Use header.rate below for the clock. */
     info->rate = audio_badge_rate(header);
@@ -501,7 +702,7 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     if (info->format == AUDIO_MP3 || info->format == AUDIO_ADTS ||
         info->format == AUDIO_AT3 || info->format == AUDIO_AT3PLUS) {
         /* Keep the filename if we cannot rewind to the ID3 header. */
-        if (!fseek(file, 0, SEEK_SET)) read_tags(info, file, cancelled);
+        if (!fseek(file, 0, SEEK_SET)) read_tags(info, file, cancelled, credits);
     } else if (header.rate && tagged) {
         /* Keep the filename and folder when either label is missing.
          * The artist starts empty so the screen can supply its fallback. */
@@ -510,17 +711,22 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
         if (tags.artist[0]) strcpy(info->artist, tags.artist);
         /* Without an album tag the folder name still identifies this record. */
         if (tags.album[0]) strcpy(info->album, tags.album);
-    } else if (header.rate && !atrac && !ogg) {
+    } else if (header.rate && (info->format == AUDIO_FLAC || info->format == AUDIO_WAV)) {
         /* MiniDisc keeps the filename. Some encoders put a generic
          * test label in every AEA file, hiding the real title. */
         /* A recognized WAV or FLAC can still have no credits at all. */
-        find_credits(info, file);
+        find_credits(info, file, credits);
+    }
+    /* The information panel can seek freely until this handle closes. */
+    if (extra) {
+        extra->matroska = movie;
+        read_properties(file, info, extra, header, width);
     }
     fclose(file);
     /* A skip during tag parsing cancels this cache read too. A miss
      * still leaves the title usable. The independent startup walk can
      * supply the picture later without reading these tags again. */
-    info->cover = cover_load(folder, cancelled);
+    if (!extra) info->cover = cover_load(folder, cancelled);
     /* Opening the track is enough for success even when artwork is missing. */
     return 1;
 }

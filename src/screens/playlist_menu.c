@@ -1,5 +1,7 @@
 /**
  * @file playlist_menu.c
+ * Control examples use the defaults. The renderer looks up the physical
+ * key for each action at draw time, using the map loaded at startup.
  * @brief Add songs, create mixes and remove saved playlists while music continues.
  *
  * START on Now Playing or its shortcut offers Shuffle and Repeat.
@@ -15,8 +17,9 @@
  * On a song in Browse or Playlist, START shows actions first.
  * Choose Add to playlist to see a flat list of destinations.
  * Inside a saved list or the Now Playing shortcut, Remove drops one
- * occurrence from that view alone. In Browse and ordinary albums only
- * Add appears, because neither owns a user-editable track order.
+ * occurrence from that view alone. Song information always concerns
+ * the highlighted file. Main copies the worker's answer into scrollable
+ * lines once, so drawing the next frame needs no Memory Stick access.
  * Choose Walk to write to its file. Choose Now Playing to extend only
  * the order in RAM. Save that order from its shortcut later if desired.
  *
@@ -25,6 +28,7 @@
  * change the list of filenames. Playback already owns its song order.
  */
 #include "playlist_menu.h"
+#include "song_badges.h"
 #include "audio/folder_queue.h"
 #include "audio/mp3_player.h"
 #include "file_browser_screen.h"
@@ -44,7 +48,7 @@
 
 /* CLOSED is zero, so an ordinary launch owns no input. Only WRITING
  * lends a name to the file worker. Only TYPING lends buffers to Sony. */
-static enum { CLOSED, ITEM_OPTIONS, OPTIONS, QUEUE_OPTIONS, REPEAT_OPTIONS, PICK, DESTINATION, REPLACE_LIST, SHUFFLE_LIST, DELETE_LIST, WAIT_RELEASE, TYPING, WRITING, ERROR_MESSAGE } page;
+static enum { CLOSED, ITEM_OPTIONS, OPTIONS, QUEUE_OPTIONS, REPEAT_OPTIONS, PICK, DESTINATION, REPLACE_LIST, SHUFFLE_LIST, DELETE_LIST, WAIT_RELEASE, TYPING, WRITING, READING_INFO, SONG_INFO, ERROR_MESSAGE } page;
 /* Both queue menus begin with the same two actions. The Playlist
  * shortcut also offers explicit saves below them. */
 enum { SHUFFLE_ROW, LOOP_ROW, SAVE_ROW, REPLACE_ROW };
@@ -353,6 +357,173 @@ static int destination_index(int wanted) {
     return count;
 }
 
+/* The 328-pixel menu has room for 16 label cells and 26 value cells.
+ * [90,202) label | 7 px | [209,391) value, seven pixels per cell.
+ * Wrap after at least 20 cells. Ten 95-byte tags take at most 50
+ * rows and the 1,023-byte path at most 53 including the filename split.
+ * Leave 25 for headings and numbers. Seven rows are visible. */
+enum { INFO_WIDTH = 26, INFO_VISIBLE = 7 };
+static struct { const char *label; char value[INFO_WIDTH + 1]; } lines[128];
+static int line_count; /* First free slot. The scroll position lives in choice. */
+
+/**
+ * @brief Save one field as short lines that fit the menu.
+ *
+ * A single 30-letter word fills 26 cells and continues with four below.
+ * Only the first line says Title. A NULL value makes a section heading,
+ * while an empty string means the recording supplied no such credit.
+ *
+ * @param label Borrowed label in the application dictionary.
+ * @param value Temporary text to copy, or NULL for a section heading.
+ */
+static void add_line(const char *label, const char *value) {
+    /* Leave missing credits out so the next useful field moves up. */
+    if (value && !*value) return;
+    size_t left = value ? strlen(value) : 0;
+    /* Write a heading once, or advance by the cells we just copied.
+     * Stop after the last piece or before an unexpected excess field. */
+    while (line_count < (int)(sizeof(lines) / sizeof(lines[0]))) {
+        size_t take = left;
+        /* Avoid breaking a word if a nearby space fits on the line. */
+        if (left > INFO_WIDTH) {
+            take = INFO_WIDTH;
+            /* Search backwards through the final seven cells only.
+             * A long, unbroken filename still uses the full width. */
+            for (size_t i = INFO_WIDTH; i >= 20; --i) {
+                /* Keep spaces inside a line and omit only the separator. */
+                if (value[i] == ' ') {
+                    take = i;
+                    break;
+                }
+            }
+        }
+        lines[line_count].label = label;
+        snprintf(lines[line_count].value, sizeof(lines[0].value), "%.*s", (int)take, value ? value : "");
+        ++line_count;
+        /* A heading or a complete final piece needs no continuation. */
+        if (left == take) break;
+        label = NULL;
+        size_t used = take + (value[take] == ' ');
+        value += used;
+        left -= used;
+    }
+}
+
+/**
+ * @brief Turn a finished file read into a page the listener can scroll.
+ *
+ * Suppose the music is playing from A while B is highlighted in a mix.
+ * Every row below comes from B's private answer or its saved path. No
+ * line borrows a temporary number string and no decoder needs to open.
+ *
+ * @param details Completed, readable worker result, borrowed during this call.
+ */
+static void prepare_info(const SongDetails *details) {
+    const TrackInfo *track = &details->track;
+    const SongProperties *data = &details->properties;
+    const SongCredits *tags = &data->credits;
+    char number[40]; /* The longest value combines ten digits, a unit and a rate mode. */
+    line_count = 0;
+    add_line(ui.music, NULL);
+    add_line(ui.info_title, track->title);
+    add_line(ui.info_artist, track->artist[0] ? track->artist : ui.unknown_artist);
+    add_line(ui.info_album, track->album);
+    add_line(ui.info_band, tags->album_artist);
+    add_line(ui.info_track, tags->track);
+    add_line(ui.info_disc, tags->disc);
+    add_line(ui.info_date, tags->date);
+    add_line(ui.info_genre, tags->genre);
+    add_line(ui.info_composer, tags->composer);
+    add_line(ui.info_comment, tags->comment);
+    /* A missing length does not mean a zero-second song. */
+    if (track->duration) {
+        snprintf(number, sizeof(number), "%02u:%02u", track->duration / 60, track->duration % 60);
+        add_line(ui.info_duration, number);
+    }
+    add_line(ui.info_audio, NULL);
+    /* An index names the actual codec, including profiles sharing a
+     * suffix. For example both AAC-LC and HE-AAC can be stored in M4A. */
+    static const char *const names[] = {
+        [AUDIO_UNKNOWN] = ui.info_unknown, [AUDIO_CONTAINER] = ui.info_unknown,
+        [AUDIO_MP3] = ui.info_mp3, [AUDIO_FLAC] = ui.info_flac, [AUDIO_WAV] = ui.info_wave,
+        [AUDIO_WMA] = ui.info_wma, [AUDIO_AAC] = ui.info_aac, [AUDIO_ADTS] = ui.info_aac,
+        [AUDIO_HE1] = ui.info_he1, [AUDIO_HE2] = ui.info_he2, [AUDIO_AT1] = ui.info_at1,
+        [AUDIO_AT3] = ui.info_at3, [AUDIO_AT3PLUS] = ui.info_plus, [AUDIO_OPUS] = ui.info_opus,
+        [AUDIO_VORBIS] = ui.info_vorbis, [AUDIO_AC3] = ui.info_ac3, [AUDIO_EAC3] = ui.info_eac3,
+        [AUDIO_DTS] = ui.codec_dts, [AUDIO_ALAC] = ui.codec_alac, [AUDIO_TTA] = ui.codec_tta,
+        [AUDIO_WV] = ui.info_wv, [AUDIO_MPC] = ui.info_mpc, [AUDIO_APE] = ui.codec_ape,
+        [AUDIO_WMAPRO] = ui.info_wmap, [AUDIO_WMAVOICE] = ui.info_wmav, [AUDIO_WMA1] = ui.info_wma1,
+        [AUDIO_MP1] = ui.codec_mp1, [AUDIO_MP2] = ui.codec_mp2, [AUDIO_MLP] = ui.codec_mlp,
+        [AUDIO_TRUEHD] = ui.info_thd
+    };
+    AudioFormat codec = track->format;
+    add_line(ui.info_codec, names[codec]);
+    /* A codec can have several wrappers. Prefer the parsed file marker
+     * over the filename where the reader can distinguish them. */
+    const char *container = NULL;
+    /* Use one wrapper per codec family, with no default guess. */
+    switch (codec) {
+        case AUDIO_VORBIS: case AUDIO_OPUS: container = data->matroska ? ui.info_mkv : ui.info_ogg; break;
+        case AUDIO_AAC: case AUDIO_HE1: case AUDIO_HE2: case AUDIO_ALAC: container = ui.info_mp4; break;
+        case AUDIO_WMA: case AUDIO_WMAPRO: case AUDIO_WMAVOICE: case AUDIO_WMA1: container = ui.info_asf; break;
+        case AUDIO_AT3: case AUDIO_AT3PLUS:
+            /* The file keeps its original extension in a playlist. */
+            container = !strcasecmp(strrchr(song, '.'), ".at3") ? ui.info_riff : ui.info_oma;
+            break;
+        case AUDIO_AT1: container = ui.info_aea; break;
+        case AUDIO_WAV: container = ui.info_riff; break;
+        case AUDIO_ADTS: container = ui.info_adts; break;
+        /* MP3 packets can live directly in a file. The codec already
+         * names that stream. Unrecognized wrappers also stay blank. */
+        default: break;
+    }
+    /* Spend a line only when the wrapper tells us something extra.
+     * A Vorbis recording, for example, can use Ogg or Matroska. */
+    if (container) add_line(ui.info_container, container);
+    /* Opus stores its input rate separately from the playback clock. */
+    if (track->rate) {
+        snprintf(number, sizeof(number), "%u %s", track->rate, ui.info_hz);
+        add_line(ui.info_rate, number);
+    }
+    /* Lossy audio has no stored PCM depth to display. */
+    if (data->bits) {
+        snprintf(number, sizeof(number), "%u %s", data->bits, ui.info_depth);
+        add_line(ui.info_bits, number);
+    }
+    /* A mono output alone cannot prove the source has only one channel. */
+    if (data->channels) {
+        snprintf(number, sizeof(number), "%u", data->channels);
+        add_line(ui.info_channels, number);
+    }
+    /* A tilde distinguishes a file-size or packet estimate from
+     * an encoder's explicit constant or variable rate declaration. */
+    if (data->kbps) {
+        const char *mode = data->mode == RATE_CONSTANT ? ui.info_constant :
+                           data->mode == RATE_VARIABLE ? ui.info_variable : "";
+        snprintf(number, sizeof(number), "%s%u %s %s", data->mode == RATE_ESTIMATE ? "~" : "",
+                 data->kbps, ui.info_speed, mode);
+        add_line(ui.info_bitrate, number);
+    }
+    /* Use the same dispatch as the CPU and FFmpeg badges. PCM needs no decoder. */
+    if (codec != AUDIO_UNKNOWN && codec != AUDIO_CONTAINER)
+        add_line(ui.info_decoder, codec == AUDIO_WAV ? ui.info_pcm :
+                 audio_uses_ffmpeg(codec) ? ui.info_ffmpeg :
+                 song_uses_cpu(codec) ? ui.info_software : ui.info_native);
+    add_line(ui.info_file, NULL);
+    /* An unsupported file size leaves the name and directory available. */
+    if (data->bytes) {
+        snprintf(number, sizeof(number), "%u %s", data->bytes, ui.info_bytes);
+        add_line(ui.info_size, number);
+    }
+    /* The worker checked for a slash. Temporarily end our private copy
+     * there so each part wraps independently. Restore before returning. */
+    char *slash = strrchr(song, '/');
+    add_line(ui.info_name, slash + 1);
+    *slash = 0;
+    add_line(ui.info_path, song);
+    *slash = '/';
+}
+
 /**
  * @brief Route a press to one choice, without applying it twice.
  *
@@ -381,6 +552,41 @@ int playlist_menu_update(unsigned int actions, int row, int active) {
         keyboard_done = 0;
         accept_name();
         return 1;
+    }
+    /* Information is read-only. Back works even while the file is
+     * opening. START dismisses both levels. Neither action edits a list. */
+    if (page == READING_INFO || page == SONG_INFO) {
+        /* Return to the same item command after scrolling any distance. */
+        if (actions & (ACTION_BACK | ACTION_CONTEXT)) {
+            page = actions & ACTION_CONTEXT ? CLOSED : ITEM_OPTIONS;
+            choice = 1 + (opened_list >= -1);
+            return 1;
+        }
+        /* Check on quiet frames too. The listener need not press a key
+         * to replace Loading with the finished page or a read error. */
+        if (page == READING_INFO) {
+            const SongDetails *answer = file_worker_information();
+            /* Until DONE the worker may still be writing these fields. */
+            if (!answer) return 0;
+            /* Never present a failed open as the previous file's tags. */
+            if (!answer->opened) {
+                page = ERROR_MESSAGE;
+                message = ui.info_error;
+            } else {
+                /* The first visible line is the Music heading. */
+                prepare_info(answer);
+                page = SONG_INFO;
+                choice = 0;
+            }
+            return 1;
+        }
+        int before = choice;
+        /* Stop with the last field visible at the bottom of the panel.
+         * Cross cannot leak through and start the highlighted song. */
+        if ((actions & ACTION_UP) && choice) --choice;
+        /* Down reveals another row only if one remains below the window. */
+        else if ((actions & ACTION_DOWN) && choice + INFO_VISIBLE < line_count) ++choice;
+        return before != choice;
     }
     /* No action can release a borrowed filename early. */
     if (page == WRITING || !actions) return 0;
@@ -430,7 +636,7 @@ int playlist_menu_update(unsigned int actions, int row, int active) {
         /* Add and Create precede the saved file's Shuffle and Delete. */
         if (page == OPTIONS) last = (root_item >= 0) + 2 * (target >= 0);
         /* Remove is available inside an actual mix or the RAM shortcut. */
-        else if (page == ITEM_OPTIONS) last = opened_list >= -1;
+        else if (page == ITEM_OPTIONS) last = (opened_list >= -1) + !picked.folder;
         /* A queue adds a first choice before the files and Create. */
         else if (page == PICK) last = collections.mixes + queue_row;
         /* This picker lists existing M3U8 files only. */
@@ -455,6 +661,13 @@ int playlist_menu_update(unsigned int actions, int row, int active) {
     /* Acknowledge an error without issuing the failed operation again. */
     if (page == ERROR_MESSAGE) {
         page = CLOSED;
+        return 1;
+    }
+    /* Add comes first, then Remove only in editable lists. Information
+     * is always last on a song and never offered for a whole directory. */
+    if (page == ITEM_OPTIONS && !picked.folder && choice == 1 + (opened_list >= -1)) {
+        page = file_worker_inspect(song) ? READING_INFO : ERROR_MESSAGE;
+        message = ui.info_error;
         return 1;
     }
     /* Remove acts on this open list alone. In particular a shortcut
@@ -705,7 +918,7 @@ void playlist_menu_render(void) {
     unsigned int blue = theme_colors[COLOR_BROWSE_ACCENT];
     unsigned int paper = theme_colors[COLOR_PLAYER_EMPTY];
     unsigned int selected = theme_colors[COLOR_BROWSE_SELECTED];
-    const char *title = ui.options;
+    const char *title = page == ERROR_MESSAGE && message == ui.info_error ? ui.song_info : ui.options;
     enum { VISIBLE = 6 }; /* 56 + 6 x 24 = 200 of 272 pixels. */
     const char *rows[VISIBLE] = {ui.create_list, ui.delete_list};
     char labels[VISIBLE][41]; /* 40 cells x 7 pixels fit the 288-pixel text area. */
@@ -717,10 +930,14 @@ void playlist_menu_render(void) {
      * confirmation, where the exact destination matters. */
     if (page == ITEM_OPTIONS || page == OPTIONS) {
         count = 0;
+        /* Name the song menu correctly even when browsing with no mixes. */
+        if (page == ITEM_OPTIONS && !picked.folder) title = ui.song_options;
         /* Even an empty library still offers creation on its root. */
         if (page == ITEM_OPTIONS || root_item >= 0) rows[count++] = ui.add_to_list;
         /* Membership comes from the open list, never a library search. */
         if (page == ITEM_OPTIONS && opened_list >= -1) rows[count++] = ui.remove_song;
+        /* Folders offer bulk actions only. Song information reads one file. */
+        if (page == ITEM_OPTIONS && !picked.folder) rows[count++] = ui.song_info;
         /* Only the root needs a separate empty Create command. */
         if (page == OPTIONS) rows[count++] = ui.create_list;
         /* Albums never offer an operation that changes their order. */
@@ -801,6 +1018,17 @@ void playlist_menu_render(void) {
             rows[1] = ui.shuffle;
             note = ui.shuffle_note;
         }
+    } else if (page == SONG_INFO || page == READING_INFO) {
+        /* The information body has its own rows, independent of the six
+         * choice pointers above. Loading uses one ordinary message strip. */
+        title = ui.song_info;
+        count = line_count < INFO_VISIBLE ? line_count : INFO_VISIBLE;
+        /* A pending answer has no visible fields yet. */
+        if (page == READING_INFO) {
+            /* Never show stale lines while the worker is still busy. */
+            count = 0;
+            note = ui.loading;
+        }
     } else if (page == ERROR_MESSAGE || page == WRITING) {
         /* There are no selectable rows while the worker owns the path. */
         count = 0;
@@ -813,7 +1041,7 @@ void playlist_menu_render(void) {
      *     +------------------------------------------------+
      *     | title                                          |
      *     | optional filename, then a separate note if any |
-     *     | one to six visible choices                     |
+     *     | up to six choices or seven information lines                     |
      *     |   Cross choose              Circle back        |
      *     +------------------------------------------------+
      */
@@ -830,6 +1058,12 @@ void playlist_menu_render(void) {
         framebuffer_fill_rect(76, top, 328, 2, blue);
     }
     framebuffer_text(90, top + 11, title, ink);
+    /* The range at the right tells the listener when more text follows. */
+    if (page == SONG_INFO) {
+        char range[24];
+        snprintf(range, sizeof(range), "%d-%d/%d", choice + 1, choice + count, line_count);
+        framebuffer_text(390 - 7 * (int)strlen(range), top + 11, range, muted);
+    }
     int y = top + 28;
     /* Each optional line moves the next element down one line. */
     if (caption[0]) {
@@ -848,6 +1082,20 @@ void playlist_menu_render(void) {
     /* Each choice occupies the same width. Highlight only the row
      * that a fresh Cross would activate on this page. */
     for (int i = 0; i < count; ++i) {
+        /* A heading borrows the theme's detail strip. Each ordinary
+         * line has a muted label and an ink value, with no highlight. */
+        if (page == SONG_INFO) {
+            int index = choice + i;
+            int heading = !lines[index].value[0];
+            /* With no theme sheet, keep the panel's paper underneath. */
+            if (themed) framebuffer_background(heading ? BACKGROUND_MENU_DETAIL : BACKGROUND_MENU_NORMAL, 76, y);
+            /* A wrapped value has its label only on the first line. */
+            if (lines[index].label) framebuffer_text(90, y + 8, lines[index].label, heading ? blue : muted);
+            framebuffer_text(209, y + 8, lines[index].value, ink);
+            y += 24;
+            /* Do not index the six choice slots with the seventh line. */
+            continue;
+        }
         /* The normal and selected images can differ in every pixel. */
         if (themed) {
             ThemeBackground row = choice == first + i ? BACKGROUND_MENU_SELECTED : BACKGROUND_MENU_NORMAL;
@@ -862,13 +1110,18 @@ void playlist_menu_render(void) {
     /* The last 28 pixels sit behind the buttons even while saving. */
     if (themed) framebuffer_background(BACKGROUND_MENU_FOOTER, 76, y);
     /* Only advertise actions that can be taken immediately. */
-    if (count) {
-        framebuffer_icon(ICON_CROSS, 102, y + 14);
+    if (page == SONG_INFO) {
+        framebuffer_button(NAV_UP, 100, y + 14);
+        framebuffer_button(NAV_DOWN, 120, y + 14);
+        framebuffer_text(137, y + 10, ui.info_scroll, muted);
+    } else if (count) {
+        /* Other pages offer Confirm when they have a choice. */
+        framebuffer_button(NAV_CONFIRM, 102, y + 14);
         framebuffer_text(117, y + 10, ui.list_choose, muted);
     }
     /* The pending file operation cannot be cancelled halfway through. */
     if (page != WRITING) {
-        framebuffer_icon(ICON_CIRCLE, 286, y + 14);
+        framebuffer_button(NAV_BACK, 286, y + 14);
         framebuffer_text(301, y + 10, ui.back, muted);
     }
 }

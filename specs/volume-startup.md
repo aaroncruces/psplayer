@@ -58,9 +58,9 @@ volume buttons with this firmware.
 TOOLS. In Now Playing, pause, change the level and try mute. Unmute
 before resuming. Switch from WMA to MP3 and check the bar again.
 
-### [`psp_status_init`](../src/lib/psp_status.c#L67)
+### [`psp_status_init`](../src/lib/psp_status.c#L114)
 
-Try removing volume.prx from a test copy. The reader can start but there is no user call. Main drops the loader and releases the unused reader. With all three modules present, main keeps just the two needed for polling.
+Try removing volume.prx from a test copy. Main can start the reader but must give it back if there is no user call. The separate [switch guard](hold-guard.md) stays active if both its modules started. They share the temporary loader with the meter only during startup.
 
 <details>
 <summary>Read the full function</summary>
@@ -70,6 +70,8 @@ void psp_status_init(void) {
 #ifdef PSPLAYER_VOLUME_READER
     /* The linked call stays valid for the whole PSPLink listening run. */
     read_volume = psplayer_system_volume;
+    poll_sound = psplayer_guard_sound;
+    atomic_store(&guard_call, psplayer_guard_switch);
 #else
     /* This scratch space lives only until startup returns. Reserve enough
      * for the longest suffix, a possible slash and the final zero. */
@@ -88,6 +90,20 @@ void psp_status_init(void) {
     strcpy(suffix, "codecs/wml.prx");
     /* A successful startup must also have filled the loader slot. */
     if (psp_service_start(&loader, path, sceKernelLoadModule, &load) && load) {
+        /* Both kernel names fit the space reserved for volume-reader.
+         * Keep the reply private until the PSP confirms a valid start.
+         * A missing guard must still allow the meter to start below. */
+        strcpy(suffix, "codecs/power-guard.prx");
+        /* The user import needs a registered kernel handler first. */
+        if (psp_service_start(&guard, path, load, NULL)) {
+            GuardCalls calls = {0}; /* Own both replies until startup succeeds. */
+            strcpy(suffix, "codecs/guard.prx");
+            /* Publish only a successfully linked user call. */
+            if (psp_service_start(&adapter, path, sceKernelLoadModule, &calls) && calls.power) {
+                poll_sound = calls.sound;
+                atomic_store(&guard_call, calls.power);
+            }
+        }
         strcpy(suffix, longest);
         /* The user call can link only after the kernel export exists. */
         if (psp_service_start(&reader, path, load, NULL)) {
@@ -101,23 +117,44 @@ void psp_status_init(void) {
     /* The meter never needs the loader again. WMA can load it separately
      * on its own thread after startup. */
     psp_service_release(&loader);
-    /* A missing link means no useful meter. Release any partial setup. */
-    if (!read_volume) psp_status_shutdown();
+    /* Clean up the two pairs independently. Releasing a failed meter
+     * must never disable a working guard, or the other way around. */
+    if (!read_volume) {
+        psp_service_release(&bridge);
+        /* A resident user import still needs its kernel dependency. */
+        if (bridge.id < 0) psp_service_release(&reader);
+    }
+    /* No callback could have borrowed an unpublished address. */
+    if (!atomic_load(&guard_call)) {
+        psp_service_release(&adapter);
+        /* Only a successful unload leaves the kernel service unused. */
+        if (adapter.id < 0) psp_service_release(&guard);
+    }
 #endif
 }
 ```
 
 </details>
 
-### [`psp_status_shutdown`](../src/lib/psp_status.c#L41)
+### [`psp_status_shutdown`](../src/lib/psp_status.c#L77)
 
-Stop using the borrowed address before removing its code. If the adapter refuses to unload, keep the reader it imports. A PSPLink launch owns neither module here and leaves both to the shell.
+Main clears the guard address first. A power callback already using the adapter keeps its code available through game exit. Main also clears the volume call before unloading its adapter. If either adapter refuses to unload, keep the kernel code it imports. PSPLink owns its own services until reset.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 void psp_status_shutdown(void) {
+    /* Prevent new calls. If the callback still uses this code, leave
+     * the pair to game exit. Never unload a live call or delay shutdown. */
+    poll_sound = NULL;
+    atomic_store(&guard_call, NULL);
+    /* Only a completely idle adapter can safely disappear now. */
+    if (!atomic_load(&borrowers)) {
+        psp_service_release(&adapter);
+        /* Even a failed adapter unload can leave its import in memory. */
+        if (adapter.id < 0) psp_service_release(&guard);
+    }
     /* No later status read may follow an address we are about to free. */
     read_volume = NULL;
     psp_service_release(&bridge);

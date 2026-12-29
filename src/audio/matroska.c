@@ -214,6 +214,28 @@ static void credits(FILE *file, MkvRange list, uint64_t uid, AudioTags *tags) {
             else if (!strcasecmp(name, "ALBUM")) label(file, text, tags->album, sizeof(tags->album));
             /* A title can replace the default track name. */
             else if (!strcasecmp(name, "TITLE")) label(file, text, tags->title, sizeof(tags->title));
+            /* The same value can supply another credit when a listener
+             * asks for details. Unknown names are harmless and skipped. */
+            else if (tags->credits) {
+                char *out = NULL;
+                /* Match the name inside this tag to a single text row. */
+                if (!strcasecmp(name, "ALBUMARTIST") || !strcasecmp(name, "ALBUM_ARTIST"))
+                    out = tags->credits->album_artist;
+                /* A composer may be different from the track artist. */
+                else if (!strcasecmp(name, "COMPOSER")) out = tags->credits->composer;
+                /* Genre is descriptive text, so preserve its spelling. */
+                else if (!strcasecmp(name, "GENRE")) out = tags->credits->genre;
+                /* Accept either spelling used for the release date. */
+                else if (!strcasecmp(name, "DATE_RELEASED") || !strcasecmp(name, "DATE")) out = tags->credits->date;
+                /* Some writers use the generic part number for a song. */
+                else if (!strcasecmp(name, "PART_NUMBER") || !strcasecmp(name, "TRACK")) out = tags->credits->track;
+                /* A disc can have the same track number as another disc. */
+                else if (!strcasecmp(name, "DISC")) out = tags->credits->disc;
+                /* Do not treat a free-form comment as a title. */
+                else if (!strcasecmp(name, "COMMENT")) out = tags->credits->comment;
+                /* All rows have the same capacity as the ordinary title. */
+                if (out) label(file, text, out, sizeof(tags->title));
+            }
         }
     }
 }
@@ -390,6 +412,7 @@ static AudioHeader music_track(FILE *file, MkvRange list, uint64_t *uid,
  *
  * @param file Private recording at byte zero.
  * @param tags Optional labels cleared before use.
+ *        Initialize tags->credits to NULL or lend a cleared SongCredits for this call.
  * @param stream Optional playback cursor, safe to use only on success.
  * @return Stereo rate and estimated sample count or zeroes on failure.
  */
@@ -420,7 +443,7 @@ AudioHeader matroska_header(FILE *file, AudioTags *tags, MatroskaStream *stream)
     uint64_t uid = 0, scale = 1000000; /* Nanoseconds per tick. */
     double ticks = 0;
     /* The two callers may independently omit either result. */
-    if (tags) *tags = (AudioTags){0};
+    if (tags) *tags = (AudioTags){.credits = tags->credits};
     /* A new decoder starts with no buffered packets. */
     if (stream) *stream = (MatroskaStream){0};
     /* Inspect only the fields preceding the first Cluster. Large pictures

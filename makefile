@@ -12,8 +12,8 @@ PSP_EBOOT_SFO := $(BUILD_DIR)/PARAM.SFO
 # The PSP menu reads this title from PARAM.SFO. Keep APP_NAME stable
 # because PSPLink and the debugger look for psplayer.prx and psplayer.elf.
 PSP_EBOOT_TITLE := Yet Another PSP Media Player
-# The PSP's Information view uses two decimal places for release v0.1.
-SFOFLAGS += -s DISC_VERSION=0.10
+# The PSP's Information view shows v0.2 with two decimal places.
+SFOFLAGS += -s DISC_VERSION=0.20
 EXTRA_TARGETS := $(PSP_EBOOT)
 
 C_SRCS := $(filter-out $(SRC_DIR)/codecs/%,$(shell find $(SRC_DIR) -path $(SRC_DIR)/third_party -prune -o -type f -name '*.c' -print | sort))
@@ -21,7 +21,7 @@ CPP_SRCS := $(shell find $(SRC_DIR) -path $(SRC_DIR)/third_party -prune -o -type
 OBJS := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(C_SRCS))
 OBJS += $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(CPP_SRCS))
 USB_OBJS := $(BUILD_DIR)/tests/usb_input.o $(BUILD_DIR)/tests/usb_host.o
-DEPS := $(OBJS:.o=.d) $(USB_OBJS:.o=.d)
+DEPS := $(OBJS:.o=.d) $(USB_OBJS:.o=.d) $(BUILD_DIR)/tests/hold_probe.d
 
 CFLAGS := -g -O0 -Wall -I$(SRC_DIR)
 CXXFLAGS := -std=c++14 -fno-rtti
@@ -33,6 +33,7 @@ PSPSDK := $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
 EXTRA_CLEAN += $(BUILD_DIR)/state/english.inc $(BUILD_DIR)/state/spanish.inc
 EXTRA_CLEAN += $(DEPS) $(USB_OBJS) $(BUILD_DIR)/psplayer-usb.elf $(BUILD_DIR)/psplayer-usb.prx
+EXTRA_CLEAN += $(BUILD_DIR)/tests/hold_probe.o $(BUILD_DIR)/psplayer-hold.elf $(BUILD_DIR)/psplayer-hold.prx
 -include $(DEPS)
 
 # The loader resolves codecs relative to the executable. Keep identical
@@ -130,7 +131,7 @@ $(RELEASE_DIR)/codecs/%.prx: $(CODEC_DIR)/%.prx
 	mkdir -p $(@D)
 	cp $< $@
 $(PSP_EBOOT): | $(RELEASE_DIR)/codecs/wml.prx $(RELEASE_DIR)/codecs/wmb.prx $(RELEASE_DIR)/codecs/at1.prx $(RELEASE_DIR)/codecs/at3.prx $(RELEASE_DIR)/codecs/aac.prx $(RELEASE_DIR)/codecs/wma.prx $(RELEASE_DIR)/codecs/flac.prx $(RELEASE_DIR)/codecs/artwork.prx
-$(BUILD_DIR)/psplayer.prx usb-input volume-test volume-preview guard-test: | $(OPUS_PRX) $(OGG_PRX) $(FLAC_PRX) $(ART_PRX) $(WMA_PRX) $(AAC_PRX) $(AT3_PRX) $(AT1_PRX)
+$(BUILD_DIR)/psplayer.prx usb-input volume-test volume-preview: | $(OPUS_PRX) $(OGG_PRX) $(FLAC_PRX) $(ART_PRX) $(WMA_PRX) $(AAC_PRX) $(AT3_PRX) $(AT1_PRX)
 
 $(BUILD_DIR) $(RELEASE_DIR):
 	mkdir -p $@
@@ -177,6 +178,12 @@ $(BUILD_DIR)/psplayer-usb.elf: $(OBJS) $(USB_OBJS) $(EXPORT_OBJ)
 	$(LINK.c) -Wl,--wrap=sceCtrlReadBufferPositive,--wrap=sceKernelExitGame $^ $(LIBS) -o $@
 	$(FIXUP) $@
 
+# Replay a loose switch only in the explicit test executable. Run the
+# result from a private folder because its last input is a normal exit.
+$(BUILD_DIR)/psplayer-hold.elf: $(OBJS) $(BUILD_DIR)/tests/hold_probe.o $(EXPORT_OBJ)
+	$(LINK.c) -Wl,--wrap=sceCtrlReadBufferPositive $^ $(LIBS) -o $@
+	$(FIXUP) $@
+
 # The EBOOT and PSPLink share one reader. The card starts it at runtime,
 # then loads the user import from volume.prx. PSPLink starts the reader
 # first so the listening PRX can link the same import directly.
@@ -204,7 +211,7 @@ EXTRA_CLEAN += $(CODEC_DIR)/volume.o $(CODEC_DIR)/volume.d $(CODEC_DIR)/volume.e
 -include $(CODEC_DIR)/volume.d
 
 .PHONY: volume-test volume-preview
-volume-test: runtime_theme_assets $(BUILD_DIR)/volume-reader.prx $(BUILD_DIR)/psplayer-volume.prx
+volume-test: runtime_theme_assets $(BUILD_DIR)/volume-reader.prx $(BUILD_DIR)/power-guard.prx $(BUILD_DIR)/psplayer-volume.prx
 volume-preview: runtime_theme_assets $(BUILD_DIR)/psplayer-preview.prx
 
 $(VOLUME_DIR):
@@ -231,44 +238,46 @@ $(BUILD_DIR)/volume-reader.elf: $(VOLUME_DIR)/volume_reader.o $(VOLUME_DIR)/expo
 		$^ -L$(PSPSDK)/lib -lpspmodinfo -lpspkernel -o $@
 	$(FIXUP) $@
 $(BUILD_DIR)/psplayer-volume.elf: $(filter-out $(BUILD_DIR)/lib/psp_status.o,$(OBJS)) \
-		$(VOLUME_DIR)/psp_status.o $(VOLUME_DIR)/import.o $(EXPORT_OBJ)
+		$(VOLUME_DIR)/psp_status.o $(VOLUME_DIR)/import.o $(VOLUME_DIR)/guard_import.o $(EXPORT_OBJ)
 	$(LINK.c) $^ $(LIBS) -o $@
 	$(FIXUP) $@
 $(BUILD_DIR)/psplayer-preview.elf: $(OBJS) $(VOLUME_DIR)/status_preview.o $(EXPORT_OBJ)
 	$(LINK.c) -Wl,--wrap=psp_status_read $^ $(LIBS) -o $@
 	$(FIXUP) $@
 
-# Load the guard only in the explicit PSPLink experiment. The regular
-# EBOOT and the read-only volume test keep their original callback object.
-GUARD_OBJS := $(addprefix $(VOLUME_DIR)/,guard_callbacks.o power_guard.o guard_exports.o guard_import.o)
+# The regular PSPLink player imports the switch guard directly. A card
+# launch starts the same guard, then links the call through guard.prx.
+GUARD_OBJS := $(addprefix $(VOLUME_DIR)/,hold_power.o guard_exports.o guard_import.o)
 EXTRA_CLEAN += $(GUARD_OBJS) $(GUARD_OBJS:.o=.d) $(VOLUME_DIR)/guard_exports.c \
 	$(VOLUME_DIR)/PSPlayerGuard.S $(BUILD_DIR)/power-guard.elf $(BUILD_DIR)/power-guard.prx \
-	$(BUILD_DIR)/psplayer-guard.elf $(BUILD_DIR)/psplayer-guard.prx
--include $(GUARD_OBJS:.o=.d)
-.PHONY: guard-test
-guard-test: runtime_theme_assets $(BUILD_DIR)/volume-reader.prx $(BUILD_DIR)/power-guard.prx $(BUILD_DIR)/psplayer-guard.prx
-$(VOLUME_DIR)/guard_callbacks.o: src/lib/init_subsystems/psp_callbacks.c makefile | $(VOLUME_DIR)
-	$(CC) $(CFLAGS) -Itests/psplink -DPSPLAYER_POWER_GUARD -MMD -MP -c $< -o $@
+	$(CODEC_DIR)/guard.o $(CODEC_DIR)/guard.d $(CODEC_DIR)/guard.elf $(CODEC_DIR)/guard.prx \
+	$(RELEASE_DIR)/codecs/guard.prx $(RELEASE_DIR)/codecs/power-guard.prx
+-include $(GUARD_OBJS:.o=.d) $(CODEC_DIR)/guard.d
+$(PSP_EBOOT): | $(RELEASE_DIR)/codecs/power-guard.prx $(RELEASE_DIR)/codecs/guard.prx
+$(RELEASE_DIR)/codecs/power-guard.prx: $(BUILD_DIR)/power-guard.prx
+	mkdir -p $(@D)
+	cp $< $@
+$(RELEASE_DIR)/codecs/guard.prx: $(CODEC_DIR)/guard.prx
+$(CODEC_DIR)/guard.o: CFLAGS += -G0
+$(CODEC_DIR)/guard.elf: $(CODEC_DIR)/guard.o $(CODEC_DIR)/exports.o $(VOLUME_DIR)/guard_import.o
+	$(LINK.c) -nostartfiles $^ -lpspmodinfo -o $@
+	$(FIXUP) $@
 # The system calls the handler with a different global pointer. Disable
 # small-data addressing so its ticket always belongs to this module.
-$(VOLUME_DIR)/power_guard.o: CFLAGS += -G0
-$(VOLUME_DIR)/guard_exports.c: tests/psplink/guard.exp | $(VOLUME_DIR)
+$(VOLUME_DIR)/hold_power.o: $(SRC_DIR)/codecs/power_guard.c makefile | $(VOLUME_DIR)
+	$(CC) $(CFLAGS) -G0 -MMD -MP -c $< -o $@
+$(VOLUME_DIR)/guard_exports.c: $(SRC_DIR)/codecs/guard_exports.exp | $(VOLUME_DIR)
 	psp-build-exports -b $< > $@
-$(VOLUME_DIR)/guard_exports.o: $(VOLUME_DIR)/guard_exports.c
-	$(CC) $(CFLAGS) -c $< -o $@
-$(VOLUME_DIR)/PSPlayerGuard.S: tests/psplink/guard.exp | $(VOLUME_DIR)
+$(VOLUME_DIR)/guard_exports.o: $(VOLUME_DIR)/guard_exports.c makefile
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+$(VOLUME_DIR)/PSPlayerGuard.S: $(SRC_DIR)/codecs/guard_exports.exp | $(VOLUME_DIR)
 	cd $(VOLUME_DIR) && psp-build-exports -k $(abspath $<)
-$(VOLUME_DIR)/guard_import.o: $(VOLUME_DIR)/PSPlayerGuard.S
-	$(CC) $(ASFLAGS) -DF_PSPlayerGuard_0000 -DF_PSPlayerGuard_0001 -c $< -o $@
-$(BUILD_DIR)/power-guard.elf: $(VOLUME_DIR)/power_guard.o $(VOLUME_DIR)/guard_exports.o
+$(VOLUME_DIR)/guard_import.o: $(VOLUME_DIR)/PSPlayerGuard.S makefile
+	$(CC) $(ASFLAGS) -MMD -MP -DF_PSPlayerGuard_0000 -DF_PSPlayerGuard_0001 -DF_PSPlayerGuard_0002 -c $< -o $@
+$(BUILD_DIR)/power-guard.elf: $(VOLUME_DIR)/hold_power.o $(VOLUME_DIR)/guard_exports.o
 	$(CC) -nostartfiles -nostdlib -Wl,-q,-T$(PSPSDK)/lib/linkfile.prx,-zmax-page-size=128 \
 		$^ -L$(PSPSDK)/lib -lpspmodinfo -lpspkernel -o $@
 	$(FIXUP) $@
-$(BUILD_DIR)/psplayer-guard.elf: $(filter-out $(BUILD_DIR)/lib/psp_status.o $(BUILD_DIR)/lib/init_subsystems/psp_callbacks.o,$(OBJS)) \
-		$(VOLUME_DIR)/guard_callbacks.o $(VOLUME_DIR)/guard_import.o $(VOLUME_DIR)/psp_status.o $(VOLUME_DIR)/import.o $(EXPORT_OBJ)
-	$(LINK.c) $^ $(LIBS) -o $@
-	$(FIXUP) $@
-
 # Shared WMA firmware imports for the player and the isolated comparison.
 WMA := $(BUILD_DIR)/wma
 EXTRA_CLEAN += $(WMA)/import.o $(WMA)/import.d $(WMA)/PSPlayerWmaBoot.S

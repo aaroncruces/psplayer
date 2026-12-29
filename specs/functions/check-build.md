@@ -7,7 +7,9 @@ temporary checkout. These two functions capture the build log and the files
 produced. The test also checks that every label has both translations,
 fits its allotted font cells and is identical in the development and
 installed packages. For example, ñ takes two bytes in the INI and only
-one cell when drawing Español.
+one cell when drawing Español. The file-level checks also compare the
+release POWER guard with the PSPLink binary and verify that the
+installed adapter imports the matching service.
 
 ## `tests/check-build.py`
 

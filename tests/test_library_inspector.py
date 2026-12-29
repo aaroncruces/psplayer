@@ -67,6 +67,20 @@ class InspectorTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(json.loads(run.stdout)["tracks"], [])
 
+    # Two equal-length names can still refer to different directories.
+    # Check both sections and reject traversal even with the right lengths.
+    def test_saved_collections(self):
+        mix, album = b"ms0:/MUSIC/Walk.m3u8", b"ms0:/MUSIC/Eve"
+        header = struct.pack("<4sHH4I", b"PSPL", 2, 0, 0, 1, 1, len(mix) + len(album) + 2)
+        data = header + b"".join(struct.pack("<H", len(row)) + row for row in (mix, album))
+        result = self.inspect(data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "version": 2, "root": "ms0:/MUSIC", "playlists": [mix.decode()], "albums": [album.decode()]})
+        for broken in (data[:-1], data + b"x", data.replace(b"Walk.m3u8", b"../a.m3u8"),
+                       data.replace(b"Walk.m3u8", b"Track.mp3"), data.replace(b"Eve", b"E\0e")):
+            self.assertEqual(self.inspect(broken).returncode, 1)
+
     # Change one field at a time in a fresh copy of a valid library. Each subtest
     # identifies which malformed value the inspector was expected to reject.
     def test_invalid_data(self):

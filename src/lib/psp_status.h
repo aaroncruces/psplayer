@@ -12,6 +12,9 @@
  * the next reading before asking main to draw the screen again.
  * Main calls psp_status_init() once before polling and psp_status_shutdown()
  * after the last poll. Opening a new track does not change the reader.
+ * The same startup connects two HOLD calls. Main alone polls sound.
+ * The power callback uses the other call and can safely report events
+ * before startup or during teardown, when sleep proceeds normally.
  */
 #pragma once
 
@@ -43,7 +46,19 @@ typedef struct psp_status {
 PspStatus psp_status_read(int hold);
 
 /**
- * @brief Connect the volume meter before the first screen is drawn.
+ * @brief Ask whether a switch press should leave the song playing.
+ *
+ * Forward each power service notification from the callback thread.
+ * An unlock followed by a quick POWER push can protect one sleep query.
+ * A low battery, a real suspend or a missing service always passes through.
+ * The callback borrows the service only until this function returns.
+ * @param flags Complete power notification, including battery status.
+ * @return One to ignore this accidental press, zero for ordinary handling.
+ */
+int psp_status_guard(unsigned int flags);
+
+/**
+ * @brief Connect the meter and switch guard before the first frame.
  *
  * Call once from main before starting workers. A card installation
  * loads the reader beside the app. PSPLink can supply it before main.
@@ -52,10 +67,22 @@ PspStatus psp_status_read(int hold);
 void psp_status_init(void);
 
 /**
- * @brief Give back only the meter modules the player loaded itself.
+ * @brief Return the meter and guard modules the player loaded itself.
  *
  * Call on the main thread after the last screen update. Pausing, changing
  * songs and sleeping leave the meter in place. PSPLink owns its reader
  * until reset, so exiting a test cannot unload someone else's module.
  */
 void psp_status_shutdown(void);
+
+/**
+ * @brief Offer a locked input turn to the system sound keys.
+ *
+ * Call from main with the confirmed HOLD state before skipping a dark
+ * frame. Entering starts a fresh gesture. Further calls let minus, plus
+ * and mute work without waking the display or changing the song. Ignore
+ * and a missing guard both leave sound alone.
+ * @param entering Nonzero on the first locked turn, zero thereafter.
+ * @param now Current low microseconds, allowed to wrap.
+ */
+void psp_status_hold_sound(int entering, unsigned int now);

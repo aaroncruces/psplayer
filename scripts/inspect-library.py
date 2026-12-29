@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate a YAPMP v1 library index and print its contents as JSON."""
+"""Validate a YAPMP v1 or v2 library index and print its contents as JSON."""
 
 import argparse
 import json
@@ -16,6 +16,36 @@ ARTIST = struct.Struct("<3I")
 ID = struct.Struct("<I")
 
 
+# The live player indexes names only. Decode the bounded v2 records in
+# the same order as Playlist, checking the same root and path boundaries.
+def read_collections(source, root_id, mixes, albums, remaining):
+    roots = ("ms0:/MUSIC", "ms0:/PSP/MUSIC", "MUSIC")
+    if root_id >= len(roots) or mixes + albums > 1024 or remaining > 96 * 1024:
+        raise ValueError("invalid library limits")
+    root = roots[root_id]
+    result = {"version": 2, "root": root, "playlists": [], "albums": []}
+    for row in range(mixes + albums):
+        length, = struct.unpack("<H", source.read(2))
+        if not 0 < length < 1024 or length >= remaining:
+            raise ValueError(f"invalid length at row {row}")
+        raw = source.read(length)
+        path = raw.decode("utf-8")
+        if len(raw) != length or any(c in path for c in "\0\r\n\\"):
+            raise ValueError(f"incomplete or invalid name at row {row}")
+        # The root itself is an album if it contains loose songs.
+        suffix = path[len(root):]
+        if path != root and (not path.startswith(root + "/") or ":" in suffix or
+                             any(not part or part.startswith(".") for part in suffix[1:].split("/"))):
+            raise ValueError(f"invalid library path at row {row}")
+        if row < mixes and not path.lower().endswith((".m3u", ".m3u8")):
+            raise ValueError(f"invalid playlist at row {row}")
+        result["playlists" if row < mixes else "albums"].append(path)
+        remaining -= length + 1
+    if remaining or source.read(1):
+        raise ValueError("unexpected library size")
+    return result
+
+
 # Validate the header and total byte count before unpacking tables. A track refers to
 # its album and artist by number, so both indexes must agree with the track records
 # before the result is returned.
@@ -27,6 +57,10 @@ def read_library(path):
         magic, version, flags, tracks, albums, artists, text_size = HEADER.unpack(raw)
         if magic != b"PSPL":
             raise ValueError("invalid PSPL signature")
+        # Version two keeps only folder albums and mixes. Its four words
+        # mean root number, mixes, albums and RAM bytes for the paths.
+        if version == 2 and not flags:
+            return read_collections(source, tracks, albums, artists, text_size)
         if version != 1 or flags:
             raise ValueError(f"unsupported version {version} or flags {flags:#x}")
         expected = (HEADER.size + tracks * (TRACK.size + 2 * ID.size)

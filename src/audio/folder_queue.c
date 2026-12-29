@@ -179,9 +179,9 @@ static void play_track(enum track_change change) {
     /* Both requests copy this temporary name before the call ends. */
     char path[MP3_PATH_SIZE];
     folder_queue_path(path);
-    /* Keep the requested time until main sees sound actually start.
-     * If opening fails, the next Cross must retry the same position. */
-    mp3_play(path, app_state.resume_seconds);
+    /* New requests always start at 00:00. Ordinary Pause keeps the live
+     * worker, so resuming it never comes through this path. */
+    mp3_play(path, 0);
 
     /* Replay needs no second read. An outstanding reply for this same
      * selection can still arrive after Stop and Cross. */
@@ -202,7 +202,7 @@ static void play_track(enum track_change change) {
 }
 
 /**
- * @brief Play the selected song, keeping a restored time through retries.
+ * @brief Play the selected song, starting at zero on every attempt.
  *
  * Stop leaves the position unchanged, so Cross can use the same name again.
  * Pass REPLAY_TRACK to keep the current title and cover. Position
@@ -272,11 +272,6 @@ int folder_queue_select(const MusicFolder *folder, int selected) {
     if (folder->directories < 0 || folder->count > FOLDER_CAPACITY ||
         selected < folder->directories || selected >= folder->count) return 0;
 
-    /* Pressing Cross on the restored Browse row should resume, too.
-     * A different song or folder must never inherit that time. */
-    if (app_state.resume_seconds && !folder_queue_matches(folder, selected)) {
-        app_state.resume_seconds = 0;
-    }
     /* Save the list by address. The expression (QueueSelection){...}
      * builds both display numbers together. Removing the folder rows
      * gives the number of songs. Add one to the position because the
@@ -352,10 +347,8 @@ int folder_queue_skip(int direction) {
      * manual skip into another attempt at the same broken song. */
     if (direction == 1 && mp3_state() == PLAYBACK_FINISHED) {
         /* Replaying row 2 of A, B, B keeps the first B selected. Reuse
-         * its tags and cover. A restored song must restart at 00:00,
-         * even if the listener originally joined it at 01:58. */
+         * its tags and cover while restarting at 00:00. */
         if (app_state.repeat == REPEAT_ONE && previous > 0) {
-            app_state.resume_seconds = 0;
             folder_queue_play();
             /* Main now has a successor and must keep the queue alive. */
             return 1;
@@ -368,8 +361,6 @@ int folder_queue_skip(int direction) {
 
     /* Move playback without moving either tab’s highlight. */
     app_state.queue.position = next;
-    /* A skip during Loading or after an error abandons the old time. */
-    app_state.resume_seconds = 0;
     /* A mix can cross into another album. Release the old texture
      * before the worker replaces its colors. A normal folder never crosses. */
     int row = order->directories + next - 1;
@@ -400,7 +391,6 @@ void folder_queue_clear(void) {
     app_state.repeat = REPEAT_OFF; /* An empty player has nothing to repeat. */
     app_state.queue = (QueueSelection){0};
     app_state.track = (TrackInfo){0};
-    app_state.resume_seconds = 0;
 }
 
 /**
@@ -549,7 +539,6 @@ int folder_queue_remove(int row) {
     /* Later removals leave the decoder alone. Only the current row
      * needs a new request, always from the start of the successor. */
     if (row == current) {
-        app_state.resume_seconds = 0;
         play_track(changed ? NEW_FOLDER : SAME_FOLDER);
     }
     /* Main can now redraw using the new count and position. */
@@ -597,6 +586,6 @@ int folder_queue_shuffle(unsigned int seed) {
         int other = 1 + rand_r(&seed) % i;
         swap_songs(i, other);
     }
-    /* Keep the cover, paused state and any pending resume time intact. */
+    /* Keep the cover and the live playback or pause state intact. */
     return 1;
 }

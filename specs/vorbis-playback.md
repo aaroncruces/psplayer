@@ -107,7 +107,7 @@ confirmed both songs played and displayed the correct VORBIS badge.
 
 ## Functions
 
-### [`audio_ogg`](../src/audio/audio_format.c#L663)
+### [`audio_ogg`](../src/audio/audio_format.c#L681)
 
 In OpusHead, a 1 at byte 9 sets MONO even if the original rate is
 zero. The supported Vorbis layout always has two channels and leaves
@@ -203,7 +203,7 @@ AudioHeader audio_ogg(FILE *file, OggComments *comments) {
 
 </details>
 
-### [`ogg_length`](../src/audio/track_info.c#L288)
+### [`ogg_length`](../src/audio/track_info.c#L351)
 
 Start with a three-minute recording at 48 kHz. Its last page should report 8,640,000 pairs. The reader works backwards in 4 KiB windows. The 26 extra bytes let a 27-byte header straddle the join. Without the end marker, the clock stays unknown.
 
@@ -259,7 +259,7 @@ static uint64_t ogg_length(FILE *file, unsigned int serial) {
 
 </details>
 
-### [`ogg_details`](../src/audio/track_info.c#L346)
+### [`ogg_details`](../src/audio/track_info.c#L410)
 
 The first music page after identification can contain several packets. Lengths 255, 12 and 90 put the first boundary at 267 bytes. For Vorbis, skip its seven-byte signature and give the remaining 260 bytes to the FLAC comment reader. OpusTags takes eight bytes, leaving 259. A missing artist leaves the normal fallback.
 
@@ -267,7 +267,7 @@ The first music page after identification can contain several packets. Lengths 2
 <summary>Read the full function</summary>
 
 ```c
-static uint64_t ogg_details(TrackInfo *info, FILE *file, OggComments comments) {
+static uint64_t ogg_details(TrackInfo *info, FILE *file, OggComments comments, SongCredits *extra) {
     /* OpusTags takes eight bytes. Vorbis uses type 3 plus six letters.
      * After either signature the FLAC comment reader can use the same
      * length-prefixed fields. Never read into a following video page. */
@@ -278,7 +278,7 @@ static uint64_t ogg_details(TrackInfo *info, FILE *file, OggComments comments) {
      * final audio page can still tell us how long the recording lasts. */
     if (comments.bytes >= prefix && fread(signature, 1, prefix, file) == prefix &&
         !memcmp(signature, opus ? "OpusTags" : "\3vorbis", prefix)) {
-        read_credits(info, file, comments.bytes - prefix);
+        read_credits(info, file, comments.bytes - prefix, extra);
     }
     /* For Opus, position 48,312 with a lead-in of 312 means exactly
      * one audible second. Guard against a missing or shorter end. */

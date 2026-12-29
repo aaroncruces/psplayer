@@ -5,7 +5,8 @@
  * The mp3_ names date back to the first decoder. The same calls now
  * control WAV and FLAC. These calls are for the main thread, the part of the player that reads
  * buttons and draws the screens. The sound runs separately so the buttons
- * stay responsive. Calling mp3_play() starts a request. The file may still
+ * stay responsive. Before sleep call mp3_prepare_sleep() and after
+ * wake call mp3_shutdown() to release any waiting MP3 worker. Calling mp3_play() starts a request. The file may still
  * be opening when that call returns.
  *
  * For example, after Cross, the screen may read Loading. Continue calling
@@ -36,7 +37,7 @@ typedef enum playback_state {
  * Check mp3_state() on later turns for Playing or Error. A missing or
  * overlong name also cancels the old request.
  *
- * @param second Whole seconds to resume, zero for an ordinary start.
+ * @param second Optional decoder offset in seconds. Queue and wake pass zero.
  * @param path Full PSP path or filename relative to the directory where main
  *        is running.
  */
@@ -72,9 +73,19 @@ void mp3_stop(void);
 void mp3_update(void);
 
 /**
- * @brief Let the song close before system sleep or application exit.
+ * @brief Ask the worker to finish output and close its file for sleep.
  *
- * Main should read mp3_seconds() first if it wants to resume. This call
+ * Main calls this once before acknowledging sleep. A native MP3 can
+ * keep the decoder until wake. Other formats close normally. A slow
+ * worker still owns its signals after the half-second wait. Always call
+ * mp3_shutdown() on wake or exit, even for a paused song.
+ */
+void mp3_prepare_sleep(void);
+
+/**
+ * @brief Let the song close after system sleep or on application exit.
+ *
+ * A parked MP3 worker receives Stop and can finish cleanup. This call
  * clears the clock and waits up to half a second. After wake, keep calling
  * mp3_update() so a slow worker can finish before its replacement starts.
  * Use mp3_stop() for an ordinary button press so browsing stays responsive.

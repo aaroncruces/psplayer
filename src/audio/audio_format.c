@@ -464,8 +464,25 @@ static int asf_credits(FILE *file, unsigned int left, int named, AudioTags *tags
             /* Use a named title when the fixed section was missing or shorter. */
             else if (!strcasecmp(key, "Title")) field = tags->title;
             /* Prefer a track performer over the album-wide credit. */
-            else if (!strcasecmp(key, "Author") ||
-                     (!tags->artist[0] && !strcasecmp(key, "WM/AlbumArtist"))) field = tags->artist;
+            else if (!strcasecmp(key, "Author")) field = tags->artist;
+            /* Inspection keeps both credits. Playback needs just a fallback. */
+            else if (!strcasecmp(key, "WM/AlbumArtist"))
+                field = tags->credits ? tags->credits->album_artist : !tags->artist[0] ? tags->artist : NULL;
+            /* These optional text descriptors use the same bounded UTF-16 reader. */
+            else if (tags->credits) {
+                /* Pick one destination, leaving unrecognized names for the skip below. */
+                if (!strcasecmp(key, "WM/Composer")) field = tags->credits->composer;
+                /* Keep genre text as written, including multiple styles. */
+                else if (!strcasecmp(key, "WM/Genre")) field = tags->credits->genre;
+                /* Preserve a date even when only the year is available. */
+                else if (!strcasecmp(key, "WM/Year") || !strcasecmp(key, "date")) field = tags->credits->date;
+                /* Text numbers can include a total such as 4/12. */
+                else if (!strcasecmp(key, "WM/TrackNumber")) field = tags->credits->track;
+                /* PartOfSet names the disc within a box set. */
+                else if (!strcasecmp(key, "WM/PartOfSet")) field = tags->credits->disc;
+                /* Description is the free-form note beside the song. */
+                else if (!strcasecmp(key, "Description")) field = tags->credits->comment;
+            }
         }
         /* Reading or skipping must leave the next name aligned. */
         if (field) {
@@ -491,6 +508,7 @@ static int asf_credits(FILE *file, unsigned int left, int named, AudioTags *tags
  *
  * @param file Private stream opened at byte zero by the caller.
  * @param tags Optional destination for Now Playing. NULL skips credit objects.
+ *        Initialize tags->credits to NULL or lend a cleared SongCredits for this call.
  * @return Verified rate and estimated stereo pairs, or zeroes on failure.
  */
 AudioHeader audio_wma(FILE *file, AudioTags *tags) {
@@ -508,7 +526,7 @@ AudioHeader audio_wma(FILE *file, AudioTags *tags) {
     unsigned char h[80]; /* Largest fixed prefix inspected below. */
     AudioHeader empty = {0};
     /* Never carry text over from the previous song. */
-    if (tags) memset(tags, 0, sizeof(*tags));
+    if (tags) *tags = (AudioTags){.credits = tags->credits};
     /* Reject a different container or a header longer than a 32-bit seek. */
     if (fread(h, 1, 30, file) != 30 || memcmp(h, header, 16) || audio_little_word(h + 20)) return empty;
     unsigned int end = audio_little_word(h + 16), count = audio_little_word(h + 24);

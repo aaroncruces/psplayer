@@ -70,7 +70,6 @@ needs to fill a record. Avoid copying application state between screens.
 | `app_state.queue.position` and `.count` | Folder queue | Main, Files and Now Playing |
 | `app_state.track` | Queue sets fallback labels. Main applies accepted file results. | Now Playing |
 | `app_state.playback` and `.elapsed` | Main after input and automatic advance | Main compares the last sample. All screens read status. Files and Now Playing read the clock. |
-| `app_state.resume_seconds` | Main during restore and confirmed playback, queue on track change and controls on Stop | Idle Now Playing clock and the next start of the restored song |
 
 The [exit bookmark](003-now-playing.md#session_save) keeps the song path
 and whole seconds in `store/session.ini`. Main holds a 1,280-byte name
@@ -188,13 +187,11 @@ rate MP3s. Check for audio gaps while loading artwork and browsing folders.
 ## Library cache
 
 Keep a [versioned binary index](library-format.md) at `cache/library.dat`
-in the application folder. Read the visible page and its strings on demand.
-The desktop inspector exports JSON for debugging.
-
-Use the worker for the initial scan and for manual refreshes. Keep the
-previous index available until a replacement scan succeeds. Save track
-paths and the metadata needed for browsing. Keep decoded cover images out
-of this index. Automatic background updates are a later feature.
+in the application folder. The [startup refresh](library-refresh.md)
+loads bounded album and playlist names and checks them on the file worker.
+Keep the previous list available until a complete replacement succeeds.
+Read songs and tags on demand. Store cover textures separately. The desktop
+inspector exports JSON. Paging and manual refresh remain future work.
 
 ## Album artwork cache
 
@@ -206,7 +203,7 @@ copy ordinary MP3s and covers directly to the PSP.
 #### Large folder covers
 
 The worker [decodes smaller JPEG rows](006-artwork.md#large-folder-jpegs)
-during a single background walk at launch. A temporary 128 KiB scratch
+after the startup folder walk, using the final album order. A temporary 128 KiB scratch
 page keeps the current album's texture intact until the walk finishes. It opens album files for reading only. The album directory and its
 parents must stay free of generated textures, hidden files, temporary
 writes and cache indexes. Keep the artwork cache entirely under

@@ -8,11 +8,12 @@ earlier work.
 ## Active work on the existing player
 
 Follow the [current listening priorities](specs/roadmap.md#current-listening-priorities)
-before returning to suspend, wake and HOLD.
+for controls, HOLD and sleep behavior.
 
-- [ ] Show all available track metadata via START on a song in Playlist or Browse.
-- [ ] Refresh the album and playlist index at startup in a separate thread with footer progress. Keep playback available during refresh.
-- [ ] Load plain text `store/controls.ini` and make the prompts follow the mappings.
+- [x] Inspect [song information](specs/song-information.md) via START on a song in Playlist or Browse. Approved on PSP-3000.
+- [x] [Background library refresh](specs/library-refresh.md) with footer progress. Approved on PSP-3000 with four albums. Concurrent playback during a long scan verified in PPSSPP.
+- [x] [Load plain text `store/controls.ini`](specs/controls.md#editing-the-controls) and update the prompts. Japanese layout approved on PSP-3000.
+- [x] [Keep HOLD steady](specs/003-device-status.md#listening-with-hold) through short switch glitches in both directions. Timed replay passed in PPSSPP and on PSP-3000. The listener reported no flicker with a light touch. Firmer pressure can still release HOLD.
 
 Follow the [roadmap](specs/roadmap.md) for playable features. Keep the
 [MVP alignment tracker](specs/004-mvp-alignment.md) for earlier evidence
@@ -76,7 +77,7 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Keep playback and the current track list independent of the visible tab.
 - [x] Separate the [current controls](specs/functions/controls.md) from screen behavior. Keep the existing commands and HOLD display.
 - [ ] Implement the [default controls](specs/controls.md), including tap, hold, and release handling.
-- [ ] Load one editable `store/controls.ini` at startup. Test missing and conflicting bindings and update button prompts.
+- [x] Load one editable `store/controls.ini` at startup. Test missing and conflicting bindings and update button prompts.
 
 ### Navigation and settings
 
@@ -103,8 +104,8 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 - [x] [Browse](specs/002-folder-playback.md#browse-tab) supports folder icons, song numbers, cursor restoration, a Now Playing shortcut and `PSP/MUSIC/`. The user accepted the revised navigation on their PSP.
 - [x] Specify the [v1 binary layout](specs/library-format.md) and test the desktop JSON inspector with sample indexes.
-- [ ] Implement the PSP scanner and paged reader for `cache/library.dat`. Use the saved index during the startup refresh.
-- [ ] Export an index written on the PSP with `scripts/inspect-library.py`. Check all three playback orders and artwork references.
+- [ ] Page larger libraries beyond the current 1,024 names and 96 KiB path budget.
+- [ ] If track indexing returns, check all three playback orders and artwork references in the desktop inspector.
 - [ ] Measure peak RAM during scanning and browsing. Test recovery from a damaged index or interrupted replacement.
 - [ ] Add Refresh Library and test added, moved, and deleted tracks as well as interrupted scans.
 - [x] Browse folders and MP3s starting at `ms0:/MUSIC/`.
@@ -431,9 +432,10 @@ without scheduling a round of FFmpeg fixes.
 These ideas need hardware testing before they enter a release.
 
 - [ ] **Power management** — Test turning off the display on HOLD, keeping audio playing, and restoring the display on unlock.
-- [x] Verify standalone [sleep recovery](specs/003-device-status.md#recover-a-song-after-system-sleep) on the PSP-3000. The initial standalone check passed.
-- [ ] Fix the reported crash or freeze during suspend and resume. Reproduce from the PSP menu and in PSPLink, recording playback state and whether HOLD was engaged.
+- [ ] Restore reliable [standalone wake](specs/003-device-status.md#installed-v01-sleep-retest). The earlier standalone test passed once. Installed v0.1 intermittently rebooted during music playback. Timing, power lock and [Wake 3](specs/003-device-status.md#wake-3--restart-from-zero) all failed physical sleep. Isolate automatic playback restart by returning to a silent, visible selection before manual Play.
+- [ ] Isolate the [sleep and wake crash](specs/003-device-status.md#sleep-with-the-player-loaded-and-never-started). The inactive PRX lost its code in both 55 MiB and 24 MiB PSPLink sessions, with no player thread running. Check real playback after resolving the debugger issue.
 - [x] Try immediate unlock and a separate [one-second POWER guard](specs/hold-guard.md) in the temporary PSPLink test.
-- [ ] Fix accidental suspend when sliding from HOLD through POWER. Ignore a brief POWER flick for one second after unlock. Restore the screen and navigation immediately and preserve low-battery sleep.
+- [x] Verify the [POWER guard](specs/hold-guard.md#what-happened-with-a-longer-push) on the physical slider. Allow one second to reach POWER and up to three seconds to spring back. Preserve low-battery sleep and prompt navigation. The listener confirmed the longer push.
+- [ ] Verify the configurable delay and locked sound keys on the PSP, including the installed package. Test actual sleep separately from the switch guard.
 - [ ] Investigate volume and mute while locked separately.
 - [ ] **Themes** — Evaluate switching themes without a restart. Check peak memory and audio continuity.

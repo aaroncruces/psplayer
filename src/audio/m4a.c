@@ -278,6 +278,7 @@ static void credit(FILE *file, Box list, const char *name, char *out) {
  *
  * @param file Borrowed song. Absolute seeks work with moov at either end.
  * @param tags Optional selected-song credits, cleared before filling.
+ *        Initialize tags->credits to NULL or lend a cleared SongCredits for this call.
  * @param stream Optional worker layout, usable only on success.
  * @return Rate and approximate sample pairs, or zeroes on any bad layout.
  */
@@ -360,12 +361,39 @@ AudioHeader m4a_header(FILE *file, AudioTags *tags, M4aStream *stream) {
                                       chunks, offsets.begin + 16, next - start};
     /* The selected song shares the same three labels as a WMA. */
     if (tags) {
-        *tags = (AudioTags){0};
+        *tags = (AudioTags){.credits = tags->credits};
         Box meta = child(file, child(file, movie, 0, "udta"), 0, "meta");
         Box list = child(file, meta, 4, "ilst");
         credit(file, list, "\251nam", tags->title);
         credit(file, list, "\251ART", tags->artist);
         credit(file, list, "\251alb", tags->album);
+        /* Only Song information pays for extra searches through the list.
+         * \251 is the single copyright byte at the start of iTunes keys. */
+        if (tags->credits) {
+            SongCredits *more = tags->credits;
+            credit(file, list, "aART", more->album_artist);
+            credit(file, list, "\251wrt", more->composer);
+            credit(file, list, "\251day", more->date);
+            credit(file, list, "\251gen", more->genre);
+            credit(file, list, "\251cmt", more->comment);
+            /* Read track first, then disc. Both store a binary number
+             * after eight type/locale bytes and two reserved bytes. */
+            for (int disc = 0; disc < 2; ++disc) {
+                Box item = child(file, list, 0, disc ? "disk" : "trkn");
+                unsigned char pair[14];
+                /* Missing boxes or short records leave the row empty. */
+                if (!prefix(file, child(file, item, 0, "data"), pair, sizeof(pair))) continue;
+                unsigned int number = pair[10] * 256 + pair[11];
+                unsigned int total = pair[12] * 256 + pair[13];
+                char *out = disc ? more->disc : more->track;
+                /* A zero number means the encoder supplied no position. */
+                if (!number) continue;
+                /* A missing total should read 3 instead of 3/0. */
+                if (total) snprintf(out, sizeof(more->track), "%u/%u", number, total);
+                /* Keep the known position even when the total is absent. */
+                else snprintf(out, sizeof(more->track), "%u", number);
+            }
+        }
     }
     /* No cursor or pointer into our stack is retained. */
     return result;

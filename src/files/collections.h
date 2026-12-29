@@ -8,9 +8,9 @@
  *
  * For a mix followed by two albums, rows 0, 1 and 2 name real items.
  * The two section headings belong to the screen and take no positions
- * here. During startup only the file worker adds paths. After it calls
- * collections_publish(), the worker reads only the fixed album slots.
- * Main owns the playlist names from then on. Ask collections_ready()
+ * here. On a second launch the file worker can offer the last good list
+ * while it checks the card. Main installs either list between jobs, only
+ * after menus release their names. Ask collections_ready()
  * first, even for an empty library. Use collections_path() for a visible
  * item and copy its name before the next edit could remove it. For an
  * addition, lend the worker the playlist and song paths until it replies.
@@ -60,31 +60,73 @@ typedef struct collection_index {
 
 extern CollectionIndex collections;
 
-/**
- * @brief Remember one album or playlist found during the startup walk.
- *
- * Pass NULL at the first song in a folder. Pass each ordinary filename
- * too, so even a mix next to the last song gets a chance to appear.
- * Non-playlist names are ignored. A full pool sets truncated.
- *
- * @param folder Borrowed directory, copied before returning.
- * @param name Borrowed filename or NULL for the directory itself.
- */
-void collections_add(const char *folder, const char *name);
+/** Startup alternates worker turns and main-thread handoffs. Two lists
+ * can be ready at different times. A cached list lets you listen during
+ * discovery. Only the verified order supplies album slots to artwork. */
+typedef enum library_step {
+    LIBRARY_SCAN,      /**< Read the cache once, then advance up to 64 directory entries. */
+    LIBRARY_CACHED,    /**< Main can install last launch's list and resume the walk. */
+    LIBRARY_REFRESHED, /**< Main can install a changed list, then request a save. */
+    LIBRARY_SAVE,      /**< Worker writes the newly accepted names once. */
+    LIBRARY_DONE       /**< Artwork can now use stable album numbers. */
+} LibraryStep;
 
 /**
- * @brief Let Playlist see the final order.
+ * @brief Look for albums and saved playlists during a free worker turn.
  *
- * Call once on the worker after the last directory closes. Once visible,
- * album slots stay fixed, even when the listener creates a playlist.
+ * Begin with LIBRARY_SCAN. A cached result needs the same handoff to main
+ * as a finished scan. Only the latter can require a new file on disk.
+ * On a failed refresh the previous list remains available.
+ * @param cancelled Flag owned by main. A newer request can interrupt a walk.
+ * @return The next step for the file scheduler.
  */
-void collections_publish(void);
+LibraryStep collections_scan(const atomic_uint *cancelled);
+
+/**
+ * @brief Install a complete list between frames on the main thread.
+ *
+ * Call once per CACHED or REFRESHED reply with no menu borrowing names.
+ * The same song can keep playing even when its album moves down a row.
+ * @param row Previous selection or -1 for the independent queue.
+ * @return New position, -1 for the shortcut or -2 if the item disappeared.
+ */
+int collections_publish(int row);
+
+/**
+ * @brief Install a library index or finished cover in the application cache.
+ *
+ * Pass the two relative names from the file thread. The destination is
+ * expanded to a full path for drivers that resolve it from the old file.
+ * Only rename a closed file. Handle any existing destination beforehand.
+ * @param source Old relative filename, borrowed until this call returns.
+ * @param target New relative filename, borrowed for the same time.
+ * @return One if moved, zero if the path could not be built or renamed.
+ */
+int cache_rename(const char *source, const char *target);
+
+/**
+ * @brief Save names in the application's cache on the file thread.
+ *
+ * Only use after a complete refresh or a confirmed create or delete.
+ * Opening a song always reads its own current file. A failed cache write
+ * leaves the active names in RAM and the next launch can scan again.
+ */
+void collections_save(void);
+
+/**
+ * @brief Discard a private walk when leaving or restarting after an edit.
+ *
+ * Call on the worker. For example, deleting a playlist during discovery
+ * can invalidate an entry already found. Close its folder and start fresh
+ * next turn. The currently visible list continues to belong to main.
+ */
+void collections_discard(void);
 
 /**
  * @brief Decide whether a cursor may refer to the shared index.
  *
- * Show a loading message until publication. Zero songs after publication
- * means the scan finished with an empty library.
+ * Show a loading message until the first list is ready. Zero rows can
+ * mean an empty cached list while the worker looks for new albums.
  * @return One when the paths and counts can be read, otherwise zero.
  */
 int collections_ready(void);
@@ -96,7 +138,7 @@ int collections_ready(void);
  * without mixes, the first album. The shortcut has its own queue
  * and must never be passed here.
  * @param row Selectable index from zero through collections.count minus one.
- * @return Borrowed full path, valid until this item is deleted.
+ * @return Borrowed full path, valid until the next publication or deletion.
  */
 const char *collections_path(int row);
 

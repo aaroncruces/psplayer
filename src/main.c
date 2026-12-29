@@ -3,6 +3,8 @@
  * @brief Decide what the player should do next and what the listener should
  *        see.
  *
+ * At launch controls_load() reads the editable button file once.
+ * The examples below follow the defaults.
  * Start at main() near the bottom of this file. Imagine pressing Cross on a
  * song. The main loop reads that press, asks the audio code to start the
  * song and updates the bottom of Files. You can keep browsing or press R
@@ -15,7 +17,8 @@
  * keeps the list visible while a confirmed edit runs on the file worker.
  * The PSP keyboard adds its letters just before we show the finished frame.
  * The audio thread feeds sound to the speakers. A third
- * thread reads folders, titles and pictures. Main checks for their answers
+ * thread offers cached albums, checks for changes and then prepares
+ * covers. You can still open a folder or choose a song during the scan. Main checks for their answers
  * on each trip through the loop.
  *
  * Before drawing, language_init fills the shared labels. Choosing
@@ -23,12 +26,14 @@
  * To follow a button, read update_current_screen(). To see when a change
  * becomes visible, follow redraw from the top of main() to
  * framebuffer_swap_buffers() near the bottom.
- * With HOLD on, the main loop still checks for the next song. Only
+ * With HOLD on, main still checks for the next song and can ask the
+ * switch guard for volume and mute taps while the screen is dark. Only
  * drawing goes quiet after the last black frame. Unlock draws the
  * current title and clock even if several songs passed in the dark.
  * Actual PSP sleep is a different event. Before handling buttons or
- * decoder replies, service_sleep() keeps a bookmark in RAM and retires
- * the old stream so a failed read on wake cannot advance the album.
+ * decoder replies, service_sleep() keeps the selected row in RAM.
+ * The MP3 worker closes its file and waits with the decoder intact.
+ * After wake, it releases that decoder before a fresh start at zero.
  */
 #include "state/language.h"
 #include <pspkernel.h>
@@ -58,8 +63,8 @@
 
 /* The PSP development kit turns this line into a label inside the
  * executable. PSPLink uses "psplayer" to find our running program. The
- * final two numbers are the major and minor parts of version 0.1. */
-PSP_MODULE_INFO("psplayer", 0, 0, 1);
+ * final two numbers are the major and minor parts of version 0.2. */
+PSP_MODULE_INFO("psplayer", 0, 0, 2);
 
 /* Reserve at most 4 MiB for the player's own malloc calls, including
  * the 469 KiB of backgrounds that must survive between frames. Leaving
@@ -70,53 +75,76 @@ PSP_HEAP_SIZE_KB(4096);
 /**
  * @brief Close the current song for system sleep and reopen it once on wake.
  *
- * If Kaizin was playing at 00:25, keep its selected row, cover and second
- * in memory. Stop the worker before its old file handle can report an error
- * as the Memory Stick powers down. On wake use the same bookmark path as
- * a normal launch. A paused track stays quiet at its saved position until
- * Cross. An idle player or a failed open never starts by itself.
+ * If Kaizin was playing at 00:25, keep its selected row and cover.
+ * Release its file before sleep. On wake finish closing the old worker
+ * before playing Kaizin from 00:00. A paused track stays silent at zero
+ * until Play. An idle player or a failed open never starts by itself.
  *
  * @param[out] redraw Set main's pending frame request after waking.
  * @return 1 to wait another turn for the system, 0 for normal processing.
  */
 static int service_sleep(int *redraw) {
 	/* Only the main thread uses these values. Zero means there is no
-	 * interrupted session. A second sleep notice must not erase the time. */
+	 * interrupted session. A duplicate notice must preserve the original intent. */
 	static int waiting;
 	static int play_again;
-	static unsigned int began; /* Low 32 bits of the clock in microseconds. */
+	static unsigned int began; /* Start of the current wait, in microseconds. */
+	static unsigned int wake; /* Wake stages seen since the last sleep notice. */
 	unsigned int events = psp_take_power_events();
 	/* The usual path needs no clock query or audio operation. */
 	if (!waiting && !(events & PLAYER_SLEEP)) return 0;
 
-	/* The first sleep notice owns the bookmark. Main has not collected
-	 * a failure from the outgoing worker yet, so its clock is still valid. */
+	/* Remember whether sound should return before asking the worker
+	 * to stop. A second notice must leave this decision alone. */
 	if (!waiting) {
 		PlaybackState state = mp3_state();
 		play_again = state == PLAYBACK_PLAYING || state == PLAYBACK_LOADING;
-		/* Paused also has an open file. Keep its time, but leave the
-		 * queue ready for Cross rather than playing without permission. */
+		/* Paused also has an open file. Close it too, but leave the
+		 * queue ready for Play after wake without making sound. */
 		if (play_again || state == PLAYBACK_PAUSED) {
-			app_state.resume_seconds = mp3_seconds();
-			/* Stop wakes a paused worker. The wait is bounded to 500 ms.
-			 * A slow worker keeps ownership until normal cleanup finishes. */
-			mp3_shutdown();
+			mp3_prepare_sleep();
 		}
-		began = sceKernelGetSystemTimeLow();
 		waiting = 1;
 	}
-	/* Wait in short sleeps so an exit request can still reach main. If
-	 * firmware omits the wake notice, two seconds of running clock time
-	 * prevent the player from staying stuck here indefinitely. */
-	if (!(events & PLAYER_WAKE) && sceKernelGetSystemTimeLow() - began < 2000000u) {
+	/* A switch press and the actual suspend can arrive separately.
+	 * Answer both, keeping the original selection. A second sleep while
+	 * storage is settling cancels any earlier permission to restart. */
+	if (events & PLAYER_SLEEP) {
+		wake = 0;
+		began = sceKernelGetSystemTimeLow();
+		psp_sleep_prepared();
+	}
+	/* Start the storage wait on the first wake signal. If completion
+	 * comes 700 ms later, storage has already had the initial 500 ms.
+	 * A duplicate notice must not push the deadline farther away. */
+	unsigned int now = sceKernelGetSystemTimeLow();
+	unsigned int stages = events & (PLAYER_WAKE | PLAYER_WAKE_COMPLETE);
+	/* A combined sleep and wake also starts here, after audio cleanup. */
+	if (!wake && stages) began = now;
+	wake |= stages;
+
+	/* The SDK warns that completion may arrive with a much later event.
+	 * Allow a second for an early signal alone. With neither signal keep
+	 * the previous 2 s fallback plus 0.5 s for the Memory Stick. */
+	unsigned int delay = wake ? 1000000u : 2500000u;
+	/* Even a completed wake gets at least half a second from first notice. */
+	if (wake & PLAYER_WAKE_COMPLETE) delay = 500000u;
+	/* Unsigned subtraction measures elapsed microseconds even across a
+	 * clock wrap. Yield for 20 ms, then let main check for exit or a new
+	 * power message before spending more time here. */
+	if (now - began < delay) {
 		sceKernelDelayThread(20000);
 		return 1;
 	}
-	/* A second wake notification without another sleep is harmless.
-	 * Give the Memory Stick time to come back before asking for the file. */
+	/* Ignore any more wake notices until a fresh sleep starts a cycle. */
 	waiting = 0;
-	sceKernelDelayThread(500000);
-	/* A real failure leaves the bookmark intact for a manual retry.
+	/* Even if firmware skipped the wake notices, the next POWER press
+	 * now belongs to a new song shutdown and may need its own lock. */
+	psp_sleep_finished();
+	/* Release any waiting MP3 worker, including one paused before sleep.
+	 * A slow close retains ownership until mp3_update can collect it. */
+	mp3_shutdown();
+	/* A failed open leaves the selection available for a manual retry.
 	 * Keep a paused song silent and never start audio on the way out. */
 	if (play_again && !psp_exit_requested()) folder_queue_play();
 	/* Time spent asleep does not count as reading a folder. Restart
@@ -156,10 +184,14 @@ static int update_current_screen(int *redraw, int preparing) {
 	if (!controls_read(&input, playlist_menu_active())) return 1;
 
 	/* The switch belongs to all tabs. Skip the clock read during normal
-	 * use. The first unlocked reading also comes here to cancel the timer. */
+	 * use. A confirmed release also comes here to cancel the timer. */
 	if (input.hold || app_state.hold != HOLD_OPEN) {
-		HoldPhase next = controls_hold_phase(app_state.hold, input.hold,
-		                                    sceKernelGetSystemTimeLow());
+		/* Share one microsecond reading between the screen and sound keys. */
+		unsigned int now = sceKernelGetSystemTimeLow();
+		HoldPhase next = controls_hold_phase(app_state.hold, input.hold, now);
+		/* Keep listening after the screen goes black. A new lock first
+		 * discards any key held over from ordinary unlocked operation. */
+		if (input.hold) psp_status_hold_sound(app_state.hold == HOLD_OPEN, now);
 		/* Even a paused tab needs one fresh picture on lock or unlock. */
 		if (next != app_state.hold) *redraw = 1;
 		app_state.hold = next;
@@ -252,8 +284,6 @@ static int update_current_screen(int *redraw, int preparing) {
 	/* Browse owns all four directions. Only Now Playing can request a
 	 * track change. Triangle still stops the song while looking around. */
 	if (actions & ACTION_STOP) {
-		/* A deliberate Stop also clears a pending restart position. */
-		app_state.resume_seconds = 0;
 		mp3_stop();
 	}
 
@@ -265,7 +295,7 @@ static int update_current_screen(int *redraw, int preparing) {
 }
 
 /**
- * @brief Show Art beside the bottom controls while covers are being prepared.
+ * @brief Show Scan during discovery, then Art while preparing a picture.
  *
  * Main calls this after drawing the whole screen. Otherwise a row or
  * background could paint over the dots. The next ordinary frame erases
@@ -278,13 +308,13 @@ static void render_art_status(void) {
 	/* Zero means idle. Leave the freshly painted footer untouched. */
 	if (!phase) return;
 
-	/* Browse, Playlist and Settings have a row of keys. Art shares the line above
+	/* Browse, Playlist and Settings have a row of keys. Scan or Art shares the line above
 	 * them with the clock. On the other screens the gap before
 	 * SELECT leaves room in the bottom row itself.
 	 *
-	 *             352       365 370    391       x (end excluded)
-	 * Lists  224   [ dots   )    [ Art )    clock at x = 416
-	 * Others 255   [ dots   )    [ Art )    SELECT centered at 417
+	 *             352       365 370     398       x (end excluded)
+	 * Lists  224   [ dots   )    [ Scan )    clock at x = 416
+	 * Others 255   [ dots   )    [ Scan )    SELECT centered at 417
 	 *
 	 * Each dot starts at an offset inside a 13 by 13 pixel square.
 	 * Starting at its top, follow the rim clockwise in eight steps. */
@@ -302,8 +332,10 @@ static void render_art_status(void) {
 		framebuffer_fill_rect(352 + dots[index][0], top + dots[index][1],
 		                      3 - i, 3 - i, accent);
 	}
-	/* Align the letters with the clock or the other control labels. */
-	framebuffer_text(370, top + 2, ui.art, theme_colors[COLOR_BROWSE_INK]);
+	/* The library and artwork jobs run in order. Both use the same
+	 * four-cell slot [370,398) before SELECT. No second texture is needed. */
+	const char *label = file_worker_indexing() ? ui.scan : ui.art;
+	framebuffer_text(370, top + 2, label, theme_colors[COLOR_BROWSE_INK]);
 }
 
 /**
@@ -360,7 +392,7 @@ static void render_current_screen(void) {
  * @return Zero if sceKernelExitGame returns after shutdown.
  */
 int main(void) {
-	/* is_running starts at 1. SELECT changes it to 0. The PSP can also ask us
+	/* is_running starts at 1. Exit changes it to 0. The PSP can also ask us
 	 * to quit through a separate function, called a callback. */
 	int is_running = 1;
 
@@ -377,6 +409,9 @@ int main(void) {
 	 * the stick coordinates that no control uses. */
 	sceCtrlSetSamplingCycle(0);
 	sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
+	/* Install both button maps before any screen asks for a prompt.
+	 * Only new presses use them. The HOLD latch remains a system bit. */
+	controls_load();
 
 	/* All screens share the same resources. Initialization prepares
 	 * the font and loads Classic once before any screen draws.
@@ -445,13 +480,6 @@ int main(void) {
 					/* A pinned queue identifies the reply to that metadata
 					 * request. Even an unreadable tag supplies filename defaults. */
 					app_state.track = reply->track;
-					/* A shorter file may have replaced the original song.
-					 * Never show 05:00 beside a known length of 01:34.
-					 * Zero means unknown, so the decoder checks on Play. */
-					if (app_state.track.duration &&
-					    app_state.resume_seconds >= app_state.track.duration) {
-						app_state.resume_seconds = 0;
-					}
 				} else if (reply->opened) {
 					/* The standalone demo keeps its own silent launch path. */
 					folder_queue_prepare_demo(&reply->track);
@@ -503,9 +531,7 @@ int main(void) {
 		/* Remember only a confirmed start. A failed or cancelled open
 		 * must not replace the last song we actually heard. */
 		if (opening && (status == PLAYBACK_PLAYING || status == PLAYBACK_FINISHED)) {
-			/* A successful start hands timing to the audio worker.
-			 * Until this point a failed attempt can still be retried. */
-			app_state.resume_seconds = 0;
+			/* Save only a song whose audio worker confirmed playback. */
 			session_remember();
 		}
 		/* A natural end normally advances to the next song. A manual
@@ -528,14 +554,10 @@ int main(void) {
 
 		/* Apply file results after selection changes. A newer request
 		 * invalidates old work before it can reach the visible state. */
+		/* Accept a cached list or its replacement before handing the
+		 * worker another job. A hidden tab will draw it on the next visit. */
+		if (file_browser_refresh() && app_state.active_screen == PLAYLIST) redraw = 1;
 		const FileResult *files = file_worker_poll();
-		static int published; /* Remember the one change from scanning to ready. */
-		/* Discovery can finish with zero albums, so count alone cannot signal it. */
-		if (!published && collections_ready()) {
-			published = 1;
-			/* A hidden tab draws the final list on its next visit. */
-			if (app_state.active_screen == PLAYLIST) redraw = 1;
-		}
 		/* Only a finished edit can add or release a playlist name. */
 		if (files && files->edit) {
 			file_browser_edit_done(files->edit);
@@ -581,7 +603,11 @@ int main(void) {
 
 		/* Sample the worker once per turn. A change back to zero erases
 		 * the dots. The normal HOLD check below still keeps the LCD dark. */
-		unsigned int phase = cover_spinner();
+		/* A directory has no known total until it closes. Move one dot
+		 * every eighth of a second, just as during artwork conversion.
+		 * The remainder gives 0..7. Adding one leaves zero for idle. */
+		unsigned int phase = file_worker_indexing() ?
+		    1 + (sceKernelGetSystemTimeLow() / 125000u) % 8 : cover_spinner();
 		/* Skip duplicate samples of the same dot to save a full frame. */
 		if (phase != app_state.art_phase) {
 			app_state.art_phase = phase;
@@ -593,10 +619,8 @@ int main(void) {
 		 * also shows progress when paused. */
 		if (app_state.active_screen == AUDIO_PLAYER ||
 		    (status != PLAYBACK_IDLE && status != PLAYBACK_ERROR)) {
-			/* Before the first Play the saved clock belongs to the
-			 * selection. Once sound starts the audio worker owns it. */
-			elapsed = (status == PLAYBACK_IDLE || status == PLAYBACK_ERROR)
-				? app_state.resume_seconds : mp3_seconds();
+			/* The worker clock already returns zero for idle and failed songs. */
+			elapsed = mp3_seconds();
 		}
 		/* Use one reading for the whole screen. If the sound thread counts
 		 * another second while we draw, we will notice on the next trip. This
@@ -669,6 +693,8 @@ int main(void) {
 	/* Opening Playback never writes to the card. Commit its choice
 	 * even if the listener left Now Playing empty for this session. */
 	settings_save_playback();
+	/* Keep switch preferences separate from the current queue. */
+	settings_save_hold();
 	/* Even without a selected song, keep an explicit language change. */
 	language_save();
 	/* Finish the last drawing commands before returning to the system. */

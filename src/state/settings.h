@@ -4,7 +4,7 @@
  *
  * Call initSettingsState() once on main. It restores the seconds used by
  * Browse and Playlist. Choosing Off sets app_state.return_seconds to zero.
- * Call settings_save_display() and settings_save_playback() on exit, even if the listener never
+ * Call settings_save_display(), settings_save_hold() and settings_save_playback() on exit, even if the listener never
  * opened Settings. An unchanged choice costs no write to the card.
  *
  * The older theme preference stays separate. Ask getActiveThemeName() for the
@@ -27,8 +27,9 @@ extern const unsigned int settings_delays[SETTINGS_DELAY_COUNT];
 #define SETTINGS_ACTIVE_THEME_MAX 32
 
 /**
- * @brief Restore the startup mode and idle delay, then choose a safe theme name.
+ * @brief Restore HOLD, startup mode and idle delay, then choose a safe theme name.
  *
+ * Read store/hold.ini once. Missing values give one second and active sound keys.
  * Read store/playback.ini before scanning for a saved queue. A missing
  * or unfamiliar choice selects the last song at zero. Also read
  * store/display.ini before the first controller sample. Missing or
@@ -72,3 +73,19 @@ int settings_save_display(void);
  * @return One on success or no change, zero for an unsuccessful write.
  */
 int settings_save_playback(void);
+
+/** One second to reach POWER after leaving HOLD. Off is stored as zero. */
+#define DEFAULT_POWER_MS 1000u
+/** Off plus four intervals. Use this same table to check file values. */
+#define SETTINGS_POWER_COUNT 5
+extern const unsigned int settings_power_ms[SETTINGS_POWER_COUNT];
+
+/**
+ * @brief Remember the confirmed POWER interval and sound key choice.
+ *
+ * Call once from main on exit. Previewing Ignore and backing out leaves
+ * the old choice on disk. A failed write still allows the player to quit
+ * and does not affect the separate song bookmark.
+ * @return One when unchanged or saved, zero if the card refused the write.
+ */
+int settings_save_hold(void);

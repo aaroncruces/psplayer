@@ -276,7 +276,7 @@ time.sleep(30)' "$1" """)
         self.fake_psplink()
         self.env["PSP_APP_NAME"] = "psplayer-volume"
         (self.root / "tmp").mkdir(exist_ok=True)
-        for name in ("psplayer-volume.prx", "volume-reader.prx"):
+        for name in ("psplayer-volume.prx", "volume-reader.prx", "power-guard.prx"):
             (self.root / "tmp" / name).touch()
         log = self.psp / "pspsh.log"
         # An unconfirmed reader must prevent the player import from loading.
@@ -290,13 +290,16 @@ while read -r cmd; do
     echo "$cmd"
     if [[ $cmd == 'ldstart host0:/volume-reader.prx' ]]; then
         echo 'Load/Start host0:/volume-reader.prx UID: 0x01'
+    elif [[ $cmd == 'ldstart host0:/power-guard.prx' ]]; then
+        echo 'Load/Start host0:/power-guard.prx UID: 0x02'
     fi
 done""")
         with subprocess.Popen([self.tools / "psplink-run.sh"], env=self.env, stdout=subprocess.DEVNULL) as run:
             try:
                 wait_until(lambda: "./psplayer-volume.prx" in log.read_text())
                 text = log.read_text()
-                self.assertLess(text.index("UID: 0x01"), text.index("./psplayer-volume.prx"))
+                self.assertLess(text.index("UID: 0x01"), text.index("UID: 0x02"))
+                self.assertLess(text.index("UID: 0x02"), text.index("./psplayer-volume.prx"))
             finally:
                 run.terminate()
             self.assertEqual(run.wait(timeout=5), 0)

@@ -7,6 +7,9 @@
  * prepares the rows. Pass its answer to file_browser_accept(). Once
  * file_browser_ready() is true, the drawing function can use the list.
  *
+ * Call file_browser_refresh() before the normal worker poll. This can
+ * update the top-level list while the listener stays inside an album.
+ *
  * START opens options at the top of Playlist or on a folder or song. If the worker
  * returns an edit, pass the result to file_browser_edit_done() before
  * drawing. The highlighted file can change on success.
@@ -148,3 +151,13 @@ void file_browser_sync_queue(void);
  * @param path Full saved playlist path, borrowed until return.
  */
 void file_browser_refresh_mix(const char *path);
+
+/**
+ * @brief Install a pending library between file jobs on main.
+ *
+ * Call even on another tab so a cached list can become available before
+ * the first visit. An open menu delays the handoff until names are safe
+ * to replace. If a selected mix vanished, its playback copy survives.
+ * @return One on a list change, zero when the current view is still valid.
+ */
+int file_browser_refresh(void);

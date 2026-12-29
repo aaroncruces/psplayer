@@ -13,10 +13,12 @@ checking buttons while it waits for an answer.
 1. Main remembers the last folder the listener asked to see and the
    last song they selected. These can be in different folders.
 2. [file_worker_poll](#file_worker_poll) chooses one request and sends
-   WORK (1). Folder names go first, then selected song details, then
-   the labels for each list and any visible miniature requests.
-   During startup an otherwise free turn goes
-   to [album pictures](006-artwork.md#cover_step). A decoder opening a
+   WORK (1). Folder names go first, then playback metadata, confirmed
+   edits and the [highlighted song's details](song-information.md). The
+   badge groups and visible miniature requests follow those jobs.
+   At startup the [library job](library-refresh.md) reads the last good
+   list and checks up to 64 directory entries per turn. After publication
+   and any cache save, free turns go to [album pictures](006-artwork.md#cover_step). A decoder opening a
    track gets first use of memory.
 3. [file_thread](#file_thread) wakes up, reads the requested information
    and sends DONE (2). Even a cancelled job sends DONE. It means the
@@ -24,6 +26,8 @@ checking buttons while it waits for an answer.
 4. Main checks for DONE once on each turn. It ignores an answer the
    listener no longer wants. Otherwise it uses the answer before the next
    call to file_worker_poll() can give the same space to another job.
+   A detail read has its own answer. Main checks the pending path before
+   making it visible. A new path means another selection superseded this one.
 5. At exit, QUIT (4) wakes a sleeping worker. Main gives it up to half
    a second to close.
 
@@ -61,7 +65,7 @@ songs. Files can let the worker replace the other list.
 
 ## Functions
 
-### [`file_worker_start`](../src/files/file_worker.c#L509)
+### [`file_worker_start`](../src/files/file_worker.c#L564)
 
 Set up a place for the WORK, DONE and QUIT signals before running the new
 thread. Then give it the directory where YAPMP started. Otherwise a
@@ -91,7 +95,11 @@ int file_worker_start(void) {
     SceSize bytes = getcwd(cwd, sizeof(cwd)) ? strlen(cwd) + 1 : 0;
     /* A negative ID skips StartThread through short circuit evaluation.
      * Only a successful start transfers responsibility to shutdown. */
-    if (thread >= 0 && sceKernelStartThread(thread, bytes, bytes ? cwd : NULL) >= 0) return 1;
+    if (thread >= 0 && sceKernelStartThread(thread, bytes, bytes ? cwd : NULL) >= 0) {
+        /* Only a running thread can eventually clear the scan indicator. */
+        indexing = 1;
+        return 1;
+    }
     /* Even a thread that never started uses PSP memory. Delete it only if
      * creation actually returned a valid ID. */
     if (thread >= 0) sceKernelDeleteThread(thread);
@@ -105,7 +113,7 @@ int file_worker_start(void) {
 
 </details>
 
-### [`file_worker_scan`](../src/files/file_worker.c#L569)
+### [`file_worker_scan`](../src/files/file_worker.c#L628)
 
 Press Back twice quickly and two directories might be requested before the
 first read finishes. Only the latest directory needs to reach the screen.
@@ -138,7 +146,7 @@ int file_worker_scan(MusicFolder *target, const char *path, FolderKind kind) {
     /* On rapid Back presses the next destination may equal the current
      * one. Only the main thread's waiting path is safe to change at this point. */
     /* Let a slow image yield at the next row. Its folder stays pending. */
-    if (active == FILE_ART) atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
+    if (active == FILE_ART || active == FILE_LIBRARY) atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
     pending_folder = target;
     pending_kind = kind;
     strcpy(scan_path, path);
@@ -150,7 +158,7 @@ int file_worker_scan(MusicFolder *target, const char *path, FolderKind kind) {
 
 </details>
 
-### [`file_worker_cancel_scan`](../src/files/file_worker.c#L546)
+### [`file_worker_cancel_scan`](../src/files/file_worker.c#L605)
 
 Leave an album while its rates are loading. Main drops any remaining
 groups and asks the worker to stop after its current file. The next scan
@@ -173,7 +181,7 @@ void file_worker_cancel_scan(void) {
 
 </details>
 
-### [`file_worker_track`](../src/files/file_worker.c#L611)
+### [`file_worker_track`](../src/files/file_worker.c#L670)
 
 Suppose a slow cover for the previous song arrives just after a skip. Cancel
 that job even if the new path is invalid. Otherwise the previous artist
@@ -197,7 +205,7 @@ because no later reply can replace the old title.
 int file_worker_track(const char *path) {
     /* Replace stale tags and let the new title go ahead of optional
      * header reads. The interrupted group can restart at next_badge. */
-    if (active == FILE_TRACK || active == FILE_BADGES || active == FILE_ART)
+    if (active == FILE_TRACK || active == FILE_BADGES || active == FILE_ART || active == FILE_LIBRARY)
         atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
     track_path[0] = 0;
     const char *slash = strrchr(path, '/');
@@ -219,7 +227,7 @@ int file_worker_track(const char *path) {
 
 </details>
 
-### [`file_worker_poll`](../src/files/file_worker.c#L650)
+### [`file_worker_poll`](../src/files/file_worker.c#L777)
 
 When the group is ready, main copies MONO with the matching rate and
 format. If the listener left the folder during the read, discard that
@@ -283,9 +291,23 @@ const FileResult *file_worker_poll(void) {
          * and schedule the newer request below in that case. */
         enum file_job finished = active;
         active = FILE_IDLE;
-        /* Even if a song changed during the write, the listener must
-         * see its result exactly once. Return before the cancellation test. */
+        /* Only now is it safe to sample the library state. Leave one
+         * idle turn for main to install a finished list before more work.
+         * A library reply must never be mistaken for a song or picture. */
+        if (finished == FILE_LIBRARY) {
+            indexing = library == LIBRARY_SCAN || library == LIBRARY_CACHED;
+            return NULL;
+        }
+        /* A queued replacement makes this answer stale. In both cases
+         * keep it out of the playback reply path. Only the menu reads it. */
+        if (finished == FILE_INFO) {
+            details_ready = !details_path[0];
+            return NULL;
+        }
+        /* A completed write hands the destination back to the menu. */
         if (finished == FILE_EDIT) {
+            /* A name change can have restarted an unfinished walk. */
+            indexing = library == LIBRARY_SCAN || library == LIBRARY_CACHED;
             edit = (PlaylistRequest){0};
             return &result;
         }
@@ -363,6 +385,23 @@ const FileResult *file_worker_poll(void) {
         /* Finish confirmed edits before optional badges and artwork. */
         active = FILE_EDIT;
         result.folder = NULL;
+    } else if (details_path[0]) {
+        /* Main validated the last slash when accepting the request.
+         * Copy before clearing so a second selection can wait separately. */
+        active = FILE_INFO;
+        result.folder = NULL;
+        strcpy(active_path, details_path);
+        active_folder_bytes = strrchr(active_path, '/') - active_path;
+        details_path[0] = 0;
+    /* Wait during decoder startup. Once names are visible, let the
+     * current folder finish its badges before another library step. */
+    } else if ((library == LIBRARY_SCAN || library == LIBRARY_SAVE) &&
+               mp3_state() != PLAYBACK_LOADING && (!collections_ready() || !badge_folder ||
+                                                   next_badge >= badge_folder->count)) {
+        /* Show the cached library promptly on startup. Once it is visible,
+         * finish a newly opened folder's badge requests between scan steps. */
+        active = FILE_LIBRARY;
+        result.folder = NULL;
     } else if (badge_folder && next_badge < badge_folder->count) {
         /* A selected track and a new directory both take priority.
          * Borrow this list for reading until the next DONE. */
@@ -372,7 +411,7 @@ const FileResult *file_worker_poll(void) {
         /* Give visible art priority over converting the next album. */
         active = FILE_TILE;
         result.folder = NULL;
-    } else if (progress != COVER_DONE && mp3_state() != PLAYBACK_LOADING) {
+    } else if (library == LIBRARY_DONE && progress != COVER_DONE && mp3_state() != PLAYBACK_LOADING) {
         /* Give sound first use of memory. A shortage costs one check per
          * second. Unsigned subtraction works across a clock wrap too. */
         if (progress == COVER_WAIT && sceKernelGetSystemTimeLow() - waited_at < 1000000u)
@@ -400,7 +439,9 @@ const FileResult *file_worker_poll(void) {
 
 </details>
 
-### [`file_thread`](../src/files/file_worker.c#L409)
+### [`file_thread`](../src/files/file_worker.c#L426)
+
+Both jobs share the validated path. Inspection fills its own SongDetails. A slow file can finish after the panel closes without giving the playback screen a new title.
 
 The worker uses the checked length to copy just the folder name. In a
 PPSSPP run switching to 48 kHz, the second slash search returned zero
@@ -435,12 +476,14 @@ static int file_thread(SceSize args, void *argp) {
          * of reading an unknown value. */
         if (sceKernelWaitEventFlag(events, FILE_WORK | FILE_QUIT,
                 PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR, &bits, NULL) < 0) {
+            collections_discard();
             cover_scan_close();
             return -1;
         }
         /* Exit wins over waiting jobs. Release even a paused directory
          * walk before main deletes this thread. */
         if (bits & FILE_QUIT) {
+            collections_discard();
             cover_scan_close();
             return 0;
         }
@@ -451,6 +494,34 @@ static int file_thread(SceSize args, void *argp) {
             /* This job touches a single playlist file. It never opens a
              * referenced song. Main keeps the path alive until DONE. */
             result.edit = write_playlist();
+            /* A new filename or deletion invalidates a partial directory
+             * walk. Appending a track leaves the indexed paths unchanged. */
+            if (result.edit == 1 && (edit.kind == PLAYLIST_CREATE || edit.kind == PLAYLIST_COPY ||
+                                     edit.kind == PLAYLIST_DELETE)) {
+                /* Main will apply the edit before it sends the next WORK. */
+                if (library == LIBRARY_DONE || library == LIBRARY_SAVE) library = LIBRARY_SAVE;
+                else {
+                    /* Discard even a completed walk waiting on the menu.
+                     * A later publication must never undo this edit. */
+                    collections_discard();
+                    library = LIBRARY_SCAN;
+                    edited_names = 1;
+                }
+            }
+        } else if (active == FILE_LIBRARY) {
+            /* A save is a separate idle job. Playback can start between
+             * accepting a new list and writing its cache. */
+            if (library == LIBRARY_SAVE) {
+                collections_save();
+                library = LIBRARY_DONE;
+                edited_names = 0;
+            } else {
+                /* A matching scan can finish without a swap. If an earlier
+                 * edit changed RAM, the old disk copy still needs updating. */
+                library = collections_scan(&cancelled);
+                /* An edit still needs saving after the restarted walk. */
+                if (library == LIBRARY_DONE && edited_names) library = LIBRARY_SAVE;
+            }
         } else if (active == FILE_TILE) {
             /* Copy only a requested miniature into private reply storage. */
             cover_read_tile();
@@ -472,7 +543,15 @@ static int file_thread(SceSize args, void *argp) {
             char folder[MUSIC_PATH_SIZE];
             memcpy(folder, active_path, active_folder_bytes);
             folder[active_folder_bytes] = 0;
-            result.opened = track_info_load(&result.track, folder, active_path, &cancelled);
+            /* Inspection owns no artwork. Only a playback job can replace
+             * the title and picture that main reads through result. */
+            if (active == FILE_INFO) {
+                details.opened = track_info_load(&details.track, folder, active_path,
+                                                 &cancelled, &details.properties);
+            } else {
+                /* A normal song request still looks up its album cover. */
+                result.opened = track_info_load(&result.track, folder, active_path, &cancelled, NULL);
+            }
         }
         /* Even a cancelled job returns ownership before another starts. */
         sceKernelSetEventFlag(events, FILE_DONE);
@@ -482,7 +561,7 @@ static int file_thread(SceSize args, void *argp) {
 
 </details>
 
-### [`scan_folder`](../src/files/file_worker.c#L143)
+### [`scan_folder`](../src/files/file_worker.c#L160)
 
 Reuse a row where Aisai used to show MONO. Clear the mono bit
 when the next name arrives. Its folder bit still tells the sorter
@@ -639,7 +718,7 @@ static void scan_folder(MusicFolder *folder, const char *path) {
 
 </details>
 
-### [`read_badges`](../src/files/file_worker.c#L272)
+### [`read_badges`](../src/files/file_worker.c#L289)
 
 On the ninth song the worker reuses slot zero. Reset its mono flag
 before opening the file. If the open fails, the ninth song cannot
@@ -726,7 +805,7 @@ static void read_badges(const MusicFolder *folder, int start) {
 
 </details>
 
-### [`compare_entries`](../src/files/file_worker.c#L113)
+### [`compare_entries`](../src/files/file_worker.c#L130)
 
 C provides qsort() to move rows into order. It knows how to move bytes but
 has no idea what a music folder is. It calls this function with two row
@@ -754,7 +833,7 @@ static int compare_entries(const void *a, const void *b) {
 
 </details>
 
-### [`file_worker_shutdown`](../src/files/file_worker.c#L803)
+### [`file_worker_shutdown`](../src/files/file_worker.c#L961)
 
 A busy worker needs to see cancellation. A sleeping worker needs a signal to
 wake up. Send both, then give the PSP up to half a second to confirm the

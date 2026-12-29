@@ -2,16 +2,40 @@
 
 [Function index](README.md) · [Current bindings](../controls.md#current-player)
 
-Start with Square. The PSP reports exactly the same button on every
+## Follow a swapped button
+
+Set `confirm=CIRCLE` and `back=CROSS` under `[navigation]`. At launch
+[controls_load](#controls_load) fills missing keys from the defaults,
+then [checks the entire section](#validate_controls). Omitting the second
+line would leave Circle assigned twice and bring back default navigation.
+The 21 active assignments occupy 21 bytes. They stay unchanged until exit.
+
+```mermaid
+flowchart LR
+    F[controls.ini] --> V[Check both sections once]
+    V --> M[Button numbers in RAM]
+    M --> K[Find the Circle bit for Confirm]
+    M --> D[Find the Circle picture for Confirm]
+    K --> A[Open the album once]
+    D --> H[Show Circle beside Open]
+```
+
+Now hold Circle while the album opens. The next reading still contains its
+bit but there is no new press. This is why changing screens keeps the first
+song silent. A context menu opened over the player uses the same navigation
+section as the album. [Prompts](framebuffer.md#framebuffer_button) follow
+the same lookup even when the menu and player are visible together.
+
+Start with Square in the original layout. The PSP reports exactly the same button on every
 screen. [controls_read](#controls_read) checks which screen is open and
 tells [main](../003-now-playing.md#update_current_screen) whether to stop
 or toggle pause. Neither screen needs a table of PSP button numbers.
 
 Each turn uses a small [InputSample](../../src/input/controls.h). Its
 `actions` field holds requests for this turn. Its `hold` field answers
-a different question, whether the switch is still on. That lets the
-[status display](../003-device-status.md#now_playing_poll) check the
-switch every sixth turn without missing a switch that stayed on.
+a different question, whether the switch has settled in the locked
+position. The [status display](../003-device-status.md#now_playing_poll)
+can draw a changed padlock without waiting for its next volume check.
 
 A third field, `active`, tells main to start the five seconds again.
 Hold Down in Browse. Only the first sample moves a row, but every sample
@@ -22,7 +46,9 @@ between songs and never restarts the wait.
 
 Run from the project root with the [local SDK headers](../../scripts/sync-pspsdk-headers.sh)
 available. The compiler uses the PSP's actual button definitions. The
-test supplies the sequence of readings.
+test supplies the sequence of readings and a private store folder. It
+simulates a held button across a menu change, a valid swap, a conflicting
+default, a duplicate and a button the PSP reserves for the system.
 
 ```sh
 mkdir -p tmp
@@ -33,9 +59,9 @@ tmp/check-controls
 
 ## `src/input/controls.c`
 
-### [`controls_hold_phase`](../../src/input/controls.c#L40)
+### [`controls_hold_phase`](../../src/input/controls.c#L281)
 
-Slide HOLD down at second 20. At second 29 the picture is still dim. At 30 the display goes dark. The subtraction uses the system clock, so pausing a song has no effect on this deadline.
+Suppose HOLD is confirmed at second 20. At second 29 the picture is still dim. At 30 the display goes dark. The subtraction uses the system clock, so pausing a song has no effect on this deadline.
 
 <details>
 <summary>Read the full function</summary>
@@ -57,17 +83,36 @@ HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now) 
 
 </details>
 
-### [`controls_read`](../../src/input/controls.c#L66)
+### [`controls_read`](../../src/input/controls.c#L310)
 
 Try Right on the same song in both tabs. Browse gets
 `ACTION_OPEN_FOLDER` so the [row handler](../002-folder-playback.md#file_browser_screen_update)
 can decline it without touching playback. Now Playing gets `ACTION_NEXT`.
 Holding Right through a tab change cannot send both actions.
 
-HOLD blocks even SELECT. The first good open reading restores the
-picture and tells us which keys are already down. For example, Cross
-held through unlock cannot start a song until you release and press it
-again. Press Cross on the next reading instead and it works immediately.
+HOLD blocks even SELECT on its first reading. The display changes only
+after the readings agree for long enough. This is called debouncing.
+Suppose the screen is dim and the latch reads open at 9.90 seconds.
+If it reads locked again at 9.94, only 40 ms passed. The picture still
+goes black at ten seconds. A genuine release needs 60 ms, and Cross
+held through that release stays harmless until you let go and press again.
+
+```mermaid
+flowchart TD
+    R[controls_read gets the switch bit] --> M{Matches the saved phase?}
+    M -->|Yes| C[Cancel any pending change]
+    M -->|No| T{Steady for 30 ms down or 60 ms open?}
+    T -->|No| K[Keep the saved position]
+    C --> K
+    T -->|Yes| N[Report the new position]
+    K --> P[Main calls controls_hold_phase when locked or releasing]
+    N --> P
+    P --> D[Save open, dim or black for the next reading]
+```
+
+The extra timing uses two small numbers on the main thread. No sleep
+or file access occurs while checking the switch. The same clock works
+while the song is paused and when the dark screen polls less frequently.
 
 With HOLD released, START on a song opens its actions. Choose Add to
 playlist to see destinations. Saved mixes also offer Shuffle and Delete.
@@ -99,19 +144,51 @@ int controls_read(InputSample *sample, int menu) {
     /* Static storage starts at zero and survives a screen change. The
      * temporary pad belongs to this call and receives one PSP reading. */
     static unsigned int previous;
+    /* Only the main thread reads the pad. While checking a change,
+     * began holds the first contrary reading's time in microseconds.
+     * A separate flag lets zero be a valid time when the clock wraps. */
+    static unsigned int began;
+    static int checking;
     SceCtrlData pad;
-    /* No sample or an error cannot prove the latch opened. Keep the last
-     * good buttons and leave the caller's record untouched until retry. */
-    if (sceCtrlReadBufferPositive(&pad, 1) <= 0) return 0;
+    /* A gap breaks the run of matching readings. Keep the last good
+     * buttons and the confirmed phase, so a failed read cannot unlock. */
+    if (sceCtrlReadBufferPositive(&pad, 1) <= 0) {
+        checking = 0;
+        return 0;
+    }
 
-    /* Read the old switch bit before replacing it. On the first unlocked
-     * turn, report the real open position but ignore any pocket press. */
-    int was_locked = (previous & PSP_CTRL_HOLD) != 0;
+    /* Dim and black both mean locked. With only two switch positions,
+     * every reading different from the confirmed one proposes its opposite. */
+    int locked = app_state.hold != HOLD_OPEN;
+    int raw = (pad.Buttons & PSP_CTRL_HOLD) != 0;
+    sample->hold = locked;
+    /* An unchanged switch or a bounce back cancels any pending change.
+     * Ordinary button presses take this path without reading the clock. */
+    if (raw == locked) {
+        checking = 0;
+    } else {
+        /* Read elapsed time without sleeping or delaying audio updates. */
+        unsigned int now = sceKernelGetSystemTimeLow();
+        unsigned int wait = raw ? HOLD_ENGAGE_US : HOLD_RELEASE_US;
+        /* The first different reading only starts the observation. */
+        if (!checking) {
+            began = now;
+            checking = 1;
+        /* Unsigned subtraction also works across zero. Until the wait
+         * expires, main keeps the previous picture and its deadline. */
+        } else if (now - began >= wait) {
+            sample->hold = raw;
+            checking = 0;
+        }
+    }
+
+    /* Suppress commands from the first hint of HOLD through the turn
+     * that confirms release. Even a brief false lock can hide a held
+     * key, so ignore the first raw open sample after it too. */
+    int blocked = locked || raw || (previous & PSP_CTRL_HOLD);
     /* ~ flips each old bit. The & keeps a button only if it is down now
      * and was up last time. Remember releases too, even on a quiet turn. */
     unsigned int pressed = pad.Buttons & ~previous;
-    /* The system can hide a held key until unlock. Remember that first
-     * unlocked sample as well, so a pocket press cannot exit or skip. */
     /* Include the release sample so the idle wait starts when the
      * listener lifts a finger. Keep the digital controls in the low
      * 16 bits and the listed system keys when firmware reports them.
@@ -119,54 +196,57 @@ int controls_read(InputSample *sample, int menu) {
      * never keep Browse open. HOLD also restarts the wait on unlock. */
     const unsigned int keys = 0xffffu | PSP_CTRL_HOLD | PSP_CTRL_HOME |
         PSP_CTRL_NOTE | PSP_CTRL_SCREEN | PSP_CTRL_VOLUP | PSP_CTRL_VOLDOWN;
-    sample->active = ((pad.Buttons | previous) & keys) != 0;
+    sample->active = locked || ((pad.Buttons | previous) & keys) != 0;
     previous = pad.Buttons;
-    sample->hold = (pad.Buttons & PSP_CTRL_HOLD) != 0;
     sample->actions = 0;
-    /* Still report the switch, but block every app command on all tabs.
-     * Sound keys stay under system control and may be locked too. */
-    if (sample->hold || was_locked) return 1;
+    /* The caller can redraw the padlock without acting on a held key.
+     * Main polls the separate sound service only after HOLD is confirmed. */
+    if (blocked) return 1;
     /* Most turns have no new press. Main can still update the indicators. */
     if (!pressed) return 1;
 
-    /* SELECT takes priority even if Cross arrived in the same reading.
-     * Main lets the native keyboard use SELECT while entering text. */
-    if (pressed & PSP_CTRL_SELECT) {
+    /* A modal always borrows navigation keys, even over Now Playing.
+     * Choose the section after detecting edges. Holding Circle across a
+     * change of meaning cannot produce a second physical press. */
+    int player = app_state.active_screen == AUDIO_PLAYER && !menu;
+    /* Exit takes precedence even if Confirm arrived at the same time.
+     * Main still gives a keyboard or menu its own complete reading. */
+    if (pressed & key_mask(player ? PLAYER_EXIT : NAV_EXIT)) {
         sample->actions = ACTION_EXIT;
         return 1;
     }
 
-    /* The queue and both lists have context actions. Consume the reading
-     * before the shoulders or Cross can change the highlighted item. */
+    /* Consume the context key before a simultaneous press changes rows. */
     if (app_state.active_screen != SETTINGS &&
-        (pressed & PSP_CTRL_START)) {
+        (pressed & key_mask(player ? PLAYER_CONTEXT : NAV_CONTEXT))) {
         sample->actions = ACTION_CONTEXT;
         return 1;
     }
 
-    /* A shoulder press changes tabs before any screen sees Cross.
-     * Test only fresh presses so holding R cannot race past Playlist. */
-    unsigned int shoulders = pressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER);
-    if (shoulders) {
-        /* Two directions together cancel. Consume the whole reading
-         * either way so a hidden Browse row can never start a song. */
-        if (shoulders == PSP_CTRL_LTRIGGER) sample->actions = ACTION_TAB_LEFT;
-        /* Only R by itself advances. Both bits leave actions at zero. */
-        else if (shoulders == PSP_CTRL_RTRIGGER) sample->actions = ACTION_TAB_RIGHT;
+    /* Compare only the two tab keys. They may no longer be the shoulders. */
+    unsigned int left = key_mask(player ? PLAYER_TAB_LEFT : NAV_TAB_LEFT);
+    unsigned int right = key_mask(player ? PLAYER_TAB_RIGHT : NAV_TAB_RIGHT);
+    unsigned int tabs = pressed & (left | right);
+    /* Consume both directions together without turning a page. */
+    if (tabs) {
+        /* A single direction wins over an unrelated simultaneous press. */
+        if (tabs == left) sample->actions = ACTION_TAB_LEFT;
+        /* Checking for equality excludes a second direction here too. */
+        else if (tabs == right) sample->actions = ACTION_TAB_RIGHT;
         return 1;
     }
     /* Settings uses arrows and face buttons without changing the song.
      * Back wins over Confirm so opposite directions cannot apply a
      * pending choice. Limit each reading to a single menu action. */
     if (app_state.active_screen == SETTINGS) {
-        /* Left and Circle cancel the current preview. */
-        if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_LEFT)) sample->actions = ACTION_BACK;
-        /* Right and Cross both choose the highlighted row. */
-        else if (pressed & (PSP_CTRL_CROSS | PSP_CTRL_RIGHT)) sample->actions = ACTION_CONFIRM;
+        /* Both Parent and Back cancel the current preview. */
+        if (pressed & (key_mask(NAV_BACK) | key_mask(NAV_PARENT))) sample->actions = ACTION_BACK;
+        /* Open Folder and Confirm both choose the highlighted row here. */
+        else if (pressed & (key_mask(NAV_CONFIRM) | key_mask(NAV_OPEN_FOLDER))) sample->actions = ACTION_CONFIRM;
         /* Prefer the previous row if both vertical directions arrive. */
-        else if (pressed & PSP_CTRL_UP) sample->actions = ACTION_UP;
+        else if (pressed & key_mask(NAV_UP)) sample->actions = ACTION_UP;
         /* Down advances only when no other command won. */
-        else if (pressed & PSP_CTRL_DOWN) sample->actions = ACTION_DOWN;
+        else if (pressed & key_mask(NAV_DOWN)) sample->actions = ACTION_DOWN;
         /* Even unused buttons must never reach the playback bindings. */
         return 1;
     }
@@ -176,17 +256,17 @@ int controls_read(InputSample *sample, int menu) {
     /* A modal over the player needs the same Up, Down, Cross and Back
      * actions as Playlist. Let it use the list bindings below. Otherwise
      * pressing Cross on Shuffle would pause the song instead. */
-    if (app_state.active_screen == AUDIO_PLAYER && !menu) {
-        /* Circle is a shortcut to the existing browser. */
-        if (pressed & PSP_CTRL_CIRCLE) sample->actions = ACTION_BACK;
+    if (player) {
+        /* Back is a shortcut to the existing browser. */
+        if (pressed & key_mask(PLAYER_BACK)) sample->actions = ACTION_BACK;
         /* Stopping must win over replay when both face buttons go down. */
-        else if (pressed & PSP_CTRL_SQUARE) sample->actions = ACTION_STOP;
-        /* The screen knows whether Cross means start, pause or resume. */
-        else if (pressed & PSP_CTRL_CROSS) sample->actions = ACTION_PLAY_PAUSE;
+        else if (pressed & key_mask(PLAYER_STOP)) sample->actions = ACTION_STOP;
+        /* The screen knows whether Play means start, pause or resume. */
+        else if (pressed & key_mask(PLAYER_PLAY_PAUSE)) sample->actions = ACTION_PLAY_PAUSE;
         /* Opposite directions together choose the preceding song. */
-        else if (pressed & PSP_CTRL_LEFT) sample->actions = ACTION_PREVIOUS;
+        else if (pressed & key_mask(PLAYER_PREVIOUS)) sample->actions = ACTION_PREVIOUS;
         /* Only a remaining Right press can advance the queue. */
-        else if (pressed & PSP_CTRL_RIGHT) sample->actions = ACTION_NEXT;
+        else if (pressed & key_mask(PLAYER_NEXT)) sample->actions = ACTION_NEXT;
         /* Even an unassigned button ends here. Never apply the browser
          * meaning of Square or Cross to this same press. */
         return 1;
@@ -194,24 +274,24 @@ int controls_read(InputSample *sample, int menu) {
 
     /* In Browse and Playlist a playback command can accompany navigation.
      * |= adds a request without erasing earlier ones from this reading. */
-    if (pressed & PSP_CTRL_SQUARE) sample->actions |= ACTION_PLAY_PAUSE;
-    /* Triangle stops playback. Do not also enter a folder if the thumb
-     * brushes Right during that press. */
-    if (pressed & PSP_CTRL_TRIANGLE) sample->actions |= ACTION_STOP;
+    if (pressed & key_mask(NAV_PLAY_PAUSE)) sample->actions |= ACTION_PLAY_PAUSE;
+    /* Stop blocks a folder change too. For example, when the thumb
+     * brushes Right while pressing Triangle, the folder stays put. */
+    if (pressed & key_mask(NAV_STOP)) sample->actions |= ACTION_STOP;
 
-    /* Left and Circle both return to the parent. Back wins over Right
+    /* Parent and Back both return one level. Back wins over Open Folder
      * so opposite directions cannot immediately reopen the folder. */
-    if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_LEFT)) sample->actions |= ACTION_BACK;
-    /* Right grants permission to open a folder only. A song still needs
-     * an explicit Cross press, even if it is already playing. */
-    else if ((pressed & PSP_CTRL_RIGHT) && !(pressed & PSP_CTRL_TRIANGLE))
+    if (pressed & (key_mask(NAV_BACK) | key_mask(NAV_PARENT))) sample->actions |= ACTION_BACK;
+    /* Open Folder grants permission to descend only. A song still needs
+     * an explicit Confirm press, even if it is already playing. */
+    else if ((pressed & key_mask(NAV_OPEN_FOLDER)) && !(pressed & key_mask(NAV_STOP)))
         sample->actions |= ACTION_OPEN_FOLDER;
     /* Keep both directions so Browse can apply the bounds of its list. */
-    if (pressed & PSP_CTRL_UP) sample->actions |= ACTION_UP;
+    if (pressed & key_mask(NAV_UP)) sample->actions |= ACTION_UP;
     /* Down may move the highlight before a simultaneous Confirm. */
-    if (pressed & PSP_CTRL_DOWN) sample->actions |= ACTION_DOWN;
+    if (pressed & key_mask(NAV_DOWN)) sample->actions |= ACTION_DOWN;
     /* Confirm chooses the row under the highlight. */
-    if (pressed & PSP_CTRL_CROSS) sample->actions |= ACTION_CONFIRM;
+    if (pressed & key_mask(NAV_CONFIRM)) sample->actions |= ACTION_CONFIRM;
     /* Unassigned buttons leave the action bits clear. The switch reading
      * is still valid, just as on a turn with no button down. */
     return 1;
@@ -222,7 +302,7 @@ int controls_read(InputSample *sample, int menu) {
 
 ## `tests/check-controls.c`
 
-### [`sceCtrlReadBufferPositive`](../../tests/check-controls.c#L35)
+### [`sceCtrlReadBufferPositive`](../../tests/check-controls.c#L57)
 
 The desktop test supplies this function under the name of the PSP's
 controller call. Setting the result to zero or to a negative value lets us
@@ -245,7 +325,7 @@ int sceCtrlReadBufferPositive(SceCtrlData *pad, int count) {
 
 </details>
 
-### [`expect_input`](../../tests/check-controls.c#L55)
+### [`expect_input`](../../tests/check-controls.c#L77)
 
 Think of each call as one moment in a recording of the buttons. A zero
 in the first argument releases every button. A zero in the second means
@@ -264,18 +344,23 @@ static void expect_input(unsigned int down, unsigned int actions, int hold) {
     assert(controls_read(&sample, 0) == 1);
     assert(sample.actions == actions);
     assert(sample.hold == hold);
-    /* Even the second reading of a held key must keep the list open. */
-    if (down) assert(sample.active);
+    /* Keep the idle timer reset through release, even if the PSP
+     * reports no buttons for several turns while confirming unlock. */
+    if (down || app_state.hold != HOLD_OPEN) assert(sample.active);
+    /* Main stores the new phase before asking for the next reading.
+     * Keeping it here lets the next test step see a dim or black screen. */
+    app_state.hold = controls_hold_phase(app_state.hold, sample.hold, clock_us);
 }
 ```
 
 </details>
 
-### [`main`](../../tests/check-controls.c#L76)
+### [`main`](../../tests/check-controls.c#L102)
 
 Holding Right while opening a folder should yield Open Folder once, then no action.
-Read two neighboring calls together. Unlock with Right held and then
-press Cross. Only the new press should pause the song. The test changes to Playlist with R still down and tries buttons
+Read two neighboring calls together. Unlock with SELECT held and then
+press Cross while still holding SELECT. The new press should pause the
+song and the old press should never exit. The test changes to Playlist with R still down and tries buttons
 in Playlist and Settings. Later it checks that keeping a shoulder down across
 a change to Now Playing cannot trigger a second move. Either transition would undo itself or start a song if the
 reader forgot the earlier press. This test checks the requests. The
@@ -287,6 +372,12 @@ screens actually do with them.
 
 ```c
 int main(void) {
+    /* Create the first editable copy away from any real settings. The
+     * operating system replaces XXXXXX with a unique directory suffix. */
+    char dir[] = "/tmp/yapmp-keys-XXXXXX";
+    assert(mkdtemp(dir) && chdir(dir) == 0);
+    controls_load();
+    assert(access("store/controls.ini", R_OK) == 0);
     /* Start where the user starts. A shoulder takes precedence over Cross,
      * and a held shoulder cannot pass through two tabs in one press. */
     assert(app_state.active_screen == AUDIO_PLAYER);
@@ -368,26 +459,58 @@ int main(void) {
     expect_input(PSP_CTRL_RTRIGGER | PSP_CTRL_CROSS, ACTION_TAB_RIGHT, 0);
     app_state.active_screen = AUDIO_PLAYER;
     expect_input(PSP_CTRL_RTRIGGER, 0, 0);
-    /* Pocket presses must stay harmless on both sides of unlock. Even a
-     * failed read cannot make SELECT look like a fresh request to exit. */
-    expect_input(PSP_CTRL_HOLD | PSP_CTRL_CROSS | PSP_CTRL_SELECT, 0, 1);
+    /* A momentary lock blocks SELECT immediately but never dims.
+     * A second press hidden by the switch cannot skip on release. */
+    expect_input(PSP_CTRL_HOLD | PSP_CTRL_SELECT, 0, 0);
+    clock_us = 29999;
+    expect_input(PSP_CTRL_HOLD, 0, 0);
+    expect_input(PSP_CTRL_RIGHT, 0, 0);
+    assert(app_state.hold == HOLD_OPEN);
+    expect_input(0, 0, 0);
+
+    /* A real lock begins at 100 ms and dims at 130 ms. Interrupt
+     * release just before its deadline, then check that the original
+     * countdown still turns the picture black at 10.130 seconds. */
+    clock_us = 100000;
+    expect_input(PSP_CTRL_HOLD | PSP_CTRL_SELECT, 0, 0);
+    clock_us += 30000;
+    expect_input(PSP_CTRL_HOLD, 0, 1);
+    assert(app_state.hold == HOLD_DIM);
+    clock_us = 10000000;
+    expect_input(0, 0, 1);
+    clock_us += 59999;
+    expect_input(PSP_CTRL_RIGHT, 0, 1);
+    expect_input(PSP_CTRL_HOLD, 0, 1);
+    clock_us = 10129999;
+    expect_input(PSP_CTRL_HOLD, 0, 1);
+    assert(app_state.hold == HOLD_DIM);
+    clock_us++;
+    expect_input(PSP_CTRL_HOLD, 0, 1);
+    assert(app_state.hold == HOLD_DARK);
+
+    /* A failed read breaks the streak of open samples. The next good
+     * one must begin another 60 ms wait, even while SELECT is held. */
+    expect_input(0, 0, 1);
     result = -1;
     assert(!controls_read(&untouched, 0));
     result = 1;
-    expect_input(PSP_CTRL_HOLD | PSP_CTRL_RIGHT, 0, 1);
-    /* Unlock immediately. Right was already down, so there is no skip.
-     * A different key pressed on the next reading must work right away. */
-    expect_input(PSP_CTRL_RIGHT, 0, 0);
-    expect_input(PSP_CTRL_CROSS, ACTION_PLAY_PAUSE, 0);
-    expect_input(0, 0, 0);
-    /* A missed reading cannot turn SELECT into an exit on unlock.
-     * Releasing and pressing it again must work without a timer. */
+    clock_us += 60000;
+    expect_input(PSP_CTRL_SELECT, 0, 1);
+    assert(app_state.hold == HOLD_DARK);
     expect_input(PSP_CTRL_HOLD, 0, 1);
-    result = 0;
-    assert(!controls_read(&untouched, 0));
-    result = 1;
+
+    /* Start 30 ms before wrap. At 29,999 after wrap only 59,999 us
+     * have passed. Keep SELECT down through wake, then use a fresh
+     * Cross immediately. Only a later new SELECT should request exit. */
+    clock_us = 0u - 30000u;
+    expect_input(0, 0, 1);
+    clock_us = 29999;
+    expect_input(PSP_CTRL_SELECT, 0, 1);
+    assert(app_state.hold == HOLD_DARK);
+    clock_us++;
     expect_input(PSP_CTRL_SELECT, 0, 0);
-    expect_input(PSP_CTRL_SELECT, 0, 0);
+    assert(app_state.hold == HOLD_OPEN);
+    expect_input(PSP_CTRL_SELECT | PSP_CTRL_CROSS, ACTION_PLAY_PAUSE, 0);
     expect_input(0, 0, 0);
     expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
     expect_input(0, 0, 0);
@@ -482,9 +605,330 @@ int main(void) {
     assert(!app_state_idle(0, 121999999u));
     assert(app_state_idle(0, 122150000u) && app_state.fade_alpha == 255);
     assert(app_state.active_screen == AUDIO_PLAYER);
+    /* The player should pause on Square,
+     * but a menu covering that player should confirm with Circle. */
+    FILE *mapping = fopen("store/controls.ini", "w");
+    assert(mapping);
+    fputs("[navigation]\r\nconfirm = circle ; accept\r\nback=CROSS\r\n"
+          "[now_playing]\nplay_pause=SQUARE\nstop=CROSS", mapping);
+    assert(fclose(mapping) == 0);
+    controls_load();
+    app_state.active_screen = AUDIO_PLAYER;
+    expect_input(0, 0, 0);
+    expect_input(PSP_CTRL_SQUARE, ACTION_PLAY_PAUSE, 0);
+    expect_input(PSP_CTRL_CROSS, ACTION_STOP, 0);
+    buttons = PSP_CTRL_CIRCLE;
+    assert(controls_read(&menu, 1) && menu.actions == ACTION_CONFIRM);
+    assert(controls_button(NAV_CONFIRM) == BUTTON_CIRCLE);
+    assert(controls_button(PLAYER_PLAY_PAUSE) == BUTTON_SQUARE);
+    /* Crossing the menu boundary while holding Circle must not go Back. */
+    expect_input(PSP_CTRL_CIRCLE, 0, 0);
+    /* Conflict with an omitted default, bad name, duplicate role and
+     * extra value all invalidate navigation while preserving playback. */
+    const char *bad[] = {"confirm=CIRCLE", "stop=HOLD", "up=UP\nup=DOWN", "back=CROSS CIRCLE"};
+    /* Each launch supplies one bad setting beside a valid swap. */
+    for (unsigned int i = 0; i < sizeof(bad) / sizeof(*bad); ++i) {
+        mapping = fopen("store/controls.ini", "w");
+        assert(mapping);
+        fprintf(mapping, "[navigation]\nup=DOWN\ndown=UP\n%s\n"
+                         "[now_playing]\nplay_pause=TRIANGLE\n", bad[i]);
+        assert(fclose(mapping) == 0);
+        controls_load();
+        assert(controls_button(NAV_UP) == BUTTON_UP);
+        assert(controls_button(PLAYER_PLAY_PAUSE) == BUTTON_TRIANGLE);
+    }
+    /* Remove only the files created under this test's private name. */
+    assert(unlink("store/controls.ini") == 0 && rmdir("store") == 0);
+    assert(chdir("/") == 0 && rmdir(dir) == 0);
     /* Reaching this line means every requested action matched exactly. */
-    puts("PASS screen controls, held buttons, failed reads, HOLD, idle fade and simultaneous presses");
+    puts("PASS mappings, section fallback, screen controls, held buttons, failed reads, HOLD, idle fade and simultaneous presses");
     return 0;
+}
+```
+
+</details>
+
+### [`write_controls`](../../src/input/controls.c#L112)
+
+On the first launch the same table supplies the file and the working buttons. Try a read-only installation. Opening the new file fails, but the player already knows all 21 assignments.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static void write_controls(void) {
+    mkdir("store", 0777); /* A directory created for other preferences is fine. */
+    FILE *file = fopen(CONTROLS_PATH, "a");
+    /* The controls already work even when the card cannot store a copy. */
+    if (!file) return;
+    fprintf(file, "; Swap both assignments in a section, then restart YAPMP.\n;"
+                  " CROSS CIRCLE SQUARE TRIANGLE UP DOWN LEFT RIGHT L R START SELECT\n");
+    /* Each role contributes one line. Write a header at each group boundary. */
+    for (int i = 0; i < CONTROL_ROLE_COUNT; ++i) {
+        /* List controls apply to the menu even when it covers Now Playing. */
+        if (i == NAV_CONFIRM) fputs("\n[navigation]\n", file);
+        /* Repeated names such as stop now belong to the second section. */
+        if (i == PLAYER_PLAY_PAUSE) fputs("\n[now_playing]\n", file);
+        fprintf(file, "%s=%s\n", roles[i].name, buttons[roles[i].standard].name);
+    }
+    fclose(file); /* Only the next launch needs this copy. */
+}
+```
+
+</details>
+
+### [`validate_controls`](../../src/input/controls.c#L140)
+
+Change just confirm to Circle. Back still owns Circle, so the second visit to the same bit resets navigation. Change back to Cross too and now each key has its own bit. The player section is checked separately.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static void validate_controls(int first, int end, int invalid) {
+    unsigned int taken = 0; /* One bit for each button already claimed here. */
+    /* Stop on the first conflict or when the last assignment has passed. */
+    for (int i = first; !invalid && i < end; ++i) {
+        unsigned int bit = buttons[assigned[i]].bit;
+        invalid = (taken & bit) != 0;
+        taken |= bit;
+    }
+    /* Undo every edit in just this section. Keep the user's file intact. */
+    if (invalid) {
+        /* Restore every role through the last one, including unedited keys. */
+        for (int i = first; i < end; ++i) assigned[i] = roles[i].standard;
+    }
+}
+```
+
+</details>
+
+### [`controls_load`](../../src/input/controls.c#L163)
+
+Read “back = CROSS” from left to right. Remember where the name ends, step past spaces to find the equals sign, then end the name with a zero. Only the small button number survives reuse of the line buffer.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+void controls_load(void) {
+    /* Supply every missing setting before attempting any file access. */
+    for (int i = 0; i < CONTROL_ROLE_COUNT; ++i) assigned[i] = roles[i].standard;
+    FILE *file = fopen(CONTROLS_PATH, "r");
+    /* A read error on an existing card must never replace personal edits. */
+    if (!file) {
+        /* Only a missing file needs the initial copy. */
+        if (errno == ENOENT) write_controls();
+        return;
+    }
+    char line[128]; /* A normal assignment fits in 24 bytes. Allow extra spaces. */
+    int section = -1; /* Ignore other sections and text before the first header. */
+    int invalid[2] = {0}; /* Navigation and playback can fail independently. */
+    unsigned int seen = 0; /* One bit for each of the 21 roles across both groups. */
+    /* Read through the last line. Copy button numbers before reusing line. */
+    while (fgets(line, sizeof(line), file)) {
+        /* Discard a long line as a unit. A fragment must never become a key. */
+        if (!strchr(line, '\n') && !feof(file)) {
+            /* Reject only the group that contained the cut line. */
+            if (section >= 0) invalid[section] = 1;
+            /* Consume the rest until its newline or the end of the file. */
+            while (fgets(line, sizeof(line), file) && !strchr(line, '\n')) {}
+            continue;
+        }
+        /* A comment can follow a button. Strip it and the line ending first. */
+        line[strcspn(line, ";#\r\n")] = 0;
+        char *key = line + strspn(line, " \t");
+        /* Empty lines and comments do not affect the current section. */
+        if (!*key) continue;
+        /* A header changes which set of action names we search. */
+        if (*key == '[') {
+            key[strcspn(key, " \t")] = 0;
+            section = !strcasecmp(key, "[navigation]") ? 0 :
+                      !strcasecmp(key, "[now_playing]") ? 1 : -1;
+            continue;
+        }
+        /* Leave an unknown future section alone until another header. */
+        if (section < 0) continue;
+        /* Separate the two words in place. For "back = CROSS" skip the
+         * spaces after back to check for '=' before terminating the key.
+         * Reject a missing separator or extra words like "CROSS CIRCLE". */
+        char *end_name = key + strcspn(key, " \t=");
+        char *equals = end_name + strspn(end_name, " \t");
+        /* Anything but '=' here is a broken assignment. */
+        if (*equals != '=') {
+            invalid[section] = 1;
+            continue;
+        }
+        *end_name = 0;
+        char *value = equals + 1;
+        value += strspn(value, " \t");
+        char *end_value = value + strcspn(value, " \t");
+        /* Trailing whitespace is harmless, another button is ambiguous. */
+        if (end_value[strspn(end_value, " \t")]) {
+            invalid[section] = 1;
+            continue;
+        }
+        *end_value = 0;
+        int role = section ? PLAYER_PLAY_PAUSE : NAV_CONFIRM;
+        int end = section ? CONTROL_ROLE_COUNT : PLAYER_PLAY_PAUSE;
+        /* Stop at the named action or the first slot in the next group. */
+        while (role < end && strcasecmp(key, roles[role].name)) ++role;
+        int button = 0;
+        /* A name absent from the twelve game buttons cannot claim HOLD or POWER. */
+        while (button < CONTROL_BUTTON_COUNT && strcasecmp(value, buttons[button].name)) ++button;
+        /* Only known, unique rows enter the live table. Short circuiting
+         * keeps the shift within the 21 meaningful positions. */
+        if (role == end || button == CONTROL_BUTTON_COUNT || (seen & (1u << role))) {
+            invalid[section] = 1;
+            continue;
+        }
+        seen |= 1u << role;
+        assigned[role] = button;
+    }
+    /* A device error can hide an entire section, so trust neither half. */
+    int failed = ferror(file);
+    fclose(file);
+    validate_controls(NAV_CONFIRM, PLAYER_PLAY_PAUSE, failed || invalid[0]);
+    validate_controls(PLAYER_PLAY_PAUSE, CONTROL_ROLE_COUNT, failed || invalid[1]);
+}
+```
+
+</details>
+
+### [`controls_button`](../../src/input/controls.c#L252)
+
+Ask for NAV_CONFIRM from a menu over Now Playing. The prompt comes from navigation even when the playback section assigns a different button to play or pause.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+ControlButton controls_button(ControlRole role) {
+    return assigned[role];
+}
+```
+
+</details>
+
+### [`key_mask`](../../src/input/controls.c#L264)
+
+A physical button number is an index into a table. The corresponding PSP bit lets the reader tell a new Circle press from a held key without interpreting the INI again.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static unsigned int key_mask(ControlRole role) {
+    return buttons[assigned[role]].bit;
+}
+```
+
+</details>
+
+### [`sceKernelGetSystemTimeLow`](../../tests/check-controls.c#L41)
+
+Set the fake time to 29,999 microseconds after the clock wraps. An open reading that started 30,000 microseconds before the wrap is now one tick short of confirmation. Only advancing the test clock can change that result.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+unsigned int sceKernelGetSystemTimeLow(void) {
+    /* Reading the clock twice must never extend a simulated lock. */
+    return clock_us;
+}
+```
+
+</details>
+
+## Replay a flickering switch
+
+Build the diagnostic with `./pspdev.sh make all tmp/psplayer-hold.prx`.
+Copy that PRX, `tmp/themes`, `tmp/languages` and `tmp/codecs` to a fresh
+writable directory. Use the default controls and an empty store. Run
+the copy in PPSSPP first, then launch a second fresh copy through PSPLink.
+Keep the real switch in the middle. This test supplies its own buttons
+and exits after about twelve seconds.
+
+Read `hold-test.txt` beside each copy. Require `errors=0`, `playlist=1`,
+at least one `black_pulses` and four nonzero times in increasing order.
+Subtract `dim` from `dark` for the ten-second interval. Subtract `release`
+from `wake` to measure the observed delay, including the next sample.
+The [test record](../003-device-status.md#listening-with-hold) lists both runs.
+
+### [`__wrap_sceCtrlReadBufferPositive`](../../tests/psplink/hold_probe.c#L45)
+
+During the lock, R arrives together with a momentary open reading every twenty turns. If the app trusted a single open reading, each pulse would restart the countdown and the screen would stay lit. After the final steady release, the first fresh R must reach Playlist. This executable has its own controller wrapper, separate from the USB button test.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+int __wrap_sceCtrlReadBufferPositive(SceCtrlData *pad, int count) {
+    /* Zeroed once at launch. Times are microseconds from the first good
+     * read. Zero for a transition means we have yet to see it. */
+    static unsigned int turn, start, dim, dark, release, wake;
+    /* Count actual test pulses and unexpected frames before reporting. */
+    static unsigned int glitches, dark_glitches, errors;
+    int readings = __real_sceCtrlReadBufferPositive(pad, count);
+    /* No valid destination means no step or change to the script. */
+    if (readings != 1) return readings;
+    unsigned int now = sceKernelGetSystemTimeLow();
+    /* Take the origin once. Unsigned subtraction tolerates clock wrap. */
+    if (!turn) start = now;
+    unsigned int elapsed = now - start;
+    turn++;
+    pad->Buttons = 0;
+
+    /* Give startup a second. One lock pulse must leave the screen lit. */
+    if (elapsed < 1000000u) {
+        /* Even a single wrong frame would look like a flash. */
+        if (app_state.hold != HOLD_OPEN) errors++;
+        /* The following turn supplies a release without a real lock. */
+        if (turn == 5) pad->Buttons = PSP_CTRL_HOLD;
+    } else if (elapsed < 12000000u) {
+        /* Observe each transition only once, even if it later reverses. */
+        if (!dim && app_state.hold == HOLD_DIM) dim = elapsed;
+        /* A steady lock should reach black about ten seconds after dim. */
+        if (!dark && app_state.hold == HOLD_DARK) dark = elapsed;
+        /* After dim, any bright frame is wrong. Once black, dim is too. */
+        if ((dim && app_state.hold == HOLD_OPEN) ||
+            (dark && app_state.hold != HOLD_DARK)) errors++;
+        /* Interrupt a settled lock for one sample at a time. */
+        if (dim && elapsed < 11800000u && turn % 20 == 0) {
+            pad->Buttons = PSP_CTRL_RTRIGGER;
+            glitches++;
+            /* At least one pulse must test a genuinely black screen. */
+            if (dark) dark_glitches++;
+        } else {
+            /* Between glitches the switch stays down. */
+            pad->Buttons = PSP_CTRL_HOLD;
+        }
+    } else if (!wake && elapsed < 13000000u) {
+        /* Leave HOLD clear and allow up to a second for the picture. */
+        if (!release) release = elapsed;
+        /* A fresh R as soon as main wakes must switch to Playlist. */
+        if (app_state.hold == HOLD_OPEN) {
+            wake = elapsed;
+            pad->Buttons = PSP_CTRL_RTRIGGER;
+        }
+    } else {
+        /* The next turn shows whether R worked. Record raw times so
+         * the reader can see the cost of waiting for the next frame. */
+        FILE *report = fopen("hold-test.txt", "w");
+        /* Even an unwritable test folder must allow a normal exit. */
+        if (report) {
+            fprintf(report, "dim=%u dark=%u release=%u wake=%u pulses=%u black_pulses=%u errors=%u playlist=%d\n",
+                    dim, dark, release, wake, glitches, dark_glitches, errors,
+                    app_state.active_screen == PLAYLIST);
+            fclose(report);
+        }
+        pad->Buttons = PSP_CTRL_SELECT;
+    }
+    /* Only the final deliberate press may leave Now Playing. */
+    if (!wake && app_state.active_screen != AUDIO_PLAYER) errors++;
+    /* Main receives the edited buttons through its usual one-sample call. */
+    return readings;
 }
 ```
 

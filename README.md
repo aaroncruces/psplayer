@@ -82,6 +82,14 @@ Use **L** and **R** to move one tab at a time, wrapping at either end.
 [Playlist](specs/playlist.md) finds albums and local M3U8 or M3U files at startup.
 **×** or **Right** opens a list without starting playback. Press **×** on a song
 to play it. **Left** or **Circle** returns to the same album or mix.
+Highlight another song and press **START → [Song information](specs/song-information.md)**.
+Scroll with **↑ / ↓** to see its credits, audio properties and file location.
+**Circle** returns to the menu and **START** closes it. The music keeps playing.
+
+On launch, [Playlist checks for changed albums and mixes](specs/library-refresh.md).
+You can use the previous list while **Scan** moves in the footer. **Art** appears
+when a cover needs conversion. Both caches live beside the player under `cache/`.
+
 To [add a song](specs/playlist-menu.md#add-a-song), highlight it in Browse
 or inside a list and press **START → Add to playlist**. This also works
 on whole albums, saved mixes and folders. Folders include direct tracks only.
@@ -124,14 +132,14 @@ In [Settings → Display](specs/functions/settings.md#return-to-now-playing),
 choose **Off**, **5**, **10**, **15**, **30** or **60 seconds**. Navigate
 with Up and Down. **×** or Right opens Display and applies a highlighted
 delay. **○** or Left backs out without applying a preview. The Current
-label identifies the applied choice. The only categories in v0.1 are Display, Playback and Language.
+label identifies the applied choice. The categories in v0.2 are Display, Playback, Language and HOLD behavior.
 
 In [Settings → Playback](specs/functions/settings.md#playback-on-startup),
 choose whether to restart the playlist from song 1, restart the last song
-at 00:00 (default), resume where you left off, or open without a playlist.
+at 00:00 (default), or open without a playlist.
 The choice takes effect on the next launch. Press × to start a selected song.
 
-Press **SELECT** to save the album, song and whole second
+Press **SELECT** to save the album, selected song and queue
 in [`store/session.ini`](specs/003-now-playing.md#return-to-the-last-song) on exit.
 The first run can import an existing `session.bin`. Reopening is silent.
 Just looking around leaves an unchanged INI alone.
@@ -151,9 +159,24 @@ trusted builds. The reader runs with kernel permissions until exit.
 If it cannot start, the player hides the bar and keeps playing.
 
 [HOLD](specs/003-device-status.md#listening-with-hold) locks app controls
-and dims the picture for ten seconds before it goes black. Music continues.
-The PSP controls the backlight. Leave the switch in the middle
-for a full second to restore the current tab and use the sound buttons.
+immediately. After 30 ms of steady HOLD readings the picture dims for
+ten seconds, then goes black. Music continues. Move the switch to the
+middle to restore the current tab. The player waits for 60 ms of steady
+open readings so a brief touch cannot wake it. The PSP controls the backlight.
+
+[Settings → HOLD behavior](specs/functions/settings.md#hold-behavior)
+offers Off, 0.5, 1, 2 or 3 seconds for a POWER overshoot. Volume and mute
+default to Accept. On supported firmware, tap + or − for one step, hold ♪
+for a second to mute and tap ♪ again to unmute. Ignore keeps those keys
+locked. Normal exit saves changes in `store/hold.ini`.
+
+By default the [POWER guard](specs/hold-guard.md) gives you one second after
+leaving HOLD to overshoot into POWER and up to three seconds from
+that first push to let go. Keep `codecs/power-guard.prx`
+and `codecs/guard.prx` with the matching player on supported custom firmware.
+The first module runs with kernel privileges. Missing support or a low
+battery leaves ordinary PSP sleep available. The guard does not prevent
+a forced shutdown.
 
 Now Playing reads ID3v2.3 and v2.4 labels, including UTF-16. It prefers
 the track artist and falls back to the album artist. The current font
@@ -176,6 +199,11 @@ emulator, place a copy of `tests/fixtures/demo/` beside the EBOOT as
 `demo/`. Open that EBOOT and press **×** on Now Playing. The demo starts
 silent. Without the demo, Now Playing shows your saved selection or the empty message.
 
+These are the defaults. [Edit `store/controls.ini`](specs/controls.md#japanese-confirm-and-back)
+to change the buttons and their on-screen prompts together. Restart the
+player to apply changes. The [template](src/store/controls.ini) is shared
+by the installed player and PSPLink.
+
 | Button | Browse | Now Playing |
 | --- | --- | --- |
 | ↑ / ↓ | Move the file selection | Unused |
@@ -196,14 +224,20 @@ and stops at the end. Browsing leaves that order intact. Selecting another
 file replaces the list. The browser shows the song, position and elapsed
 time. See the [folder playback review](specs/002-folder-playback.md).
 
-### Installing v0.1
+### Installing v0.2
 
-The [v0.1 package](release/YAPMP-v0.1.zip) contains the YAPMP folder.
+The [v0.2 package](release/YAPMP-v0.2.zip) contains the YAPMP folder.
 For a fresh installation with the Categories plugin, copy it to
 `PSP/GAME/TOOLS/YAPMP/` and open **Game → TOOLS → Yet Another PSP Media Player**.
-The system reads `DISC_VERSION=0.10`. With this package all runtime files
+The system reads `DISC_VERSION=0.20`. With this package all runtime files
 live on the card. USB can stay disconnected. Press SELECT for a normal exit
-that saves your preferences and playback bookmark.
+that saves your preferences and queue. Old bookmarks keep their song
+selection and ignore the saved time.
+
+**Known issue on PSP-3000.** Putting the console to sleep during playback
+can leave the screen black and force a cold boot. Use SELECT to exit
+before putting the PSP to sleep. HOLD locks the controls and darkens the
+picture while music continues.
 
 On a homebrew-enabled PSP, install the EBOOT, `licenses/`, `codecs/`, `languages/`, `store/` and `themes/`
 together under `PSP/GAME/YAPMP/` for a new installation. When updating,
@@ -306,7 +340,7 @@ file requests and results alternate on one background thread.
 Run `bash scripts/ppsspp-test.sh --tabs` to check the shared VRAM pages
 and continued playback across tab changes in the emulator.
 Run `bash scripts/ppsspp-test.sh --resume` to verify a silent restart,
-the highlighted track after resorting and actual audio at five minutes.
+the highlighted track after resorting and audio from zero despite an old five-minute bookmark.
 The separate `--folders` run checks the playback order, skipping, switching
 folders, pause, resume, stop, the 440 Hz tone and malformed files. It also
 checks that Skip and Stop wake a paused worker. Run

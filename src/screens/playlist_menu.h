@@ -16,6 +16,10 @@
  * With an existing M3U8 the listener may also confirm replacement. Both copy
  * all songs independently of the playing queue.
  *
+ * Song information takes a copy of the selected path. Continue calling
+ * playlist_menu_update even with no input so the panel can display the
+ * answer. Back cancels the view without changing the song or the queue.
+ *
  * A confirmed file edit keeps the menu open and holds its filename until the
  * file worker answers. Hand that result to playlist_menu_finish once.
  * The returned row belongs to the updated catalog, never a song queue.

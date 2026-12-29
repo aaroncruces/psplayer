@@ -2,9 +2,13 @@
  * @file collections.c
  * @brief Build Playlist from the music you already have on the Memory Stick.
  *
- * Suppose MUSIC contains Eve/01.mp3 and Mix.m3u8. The startup artwork
- * walk passes both names here. Playlist shows Mix before Eve without
- * creating a file in Eve. Opening or extending Mix reads one line at
+ * Suppose MUSIC contains Eve/01.mp3 and Mix.m3u8. A saved index can
+ * show both while the worker checks whether anything changed. The worker
+ * reads a few names per turn. Main accepts a complete replacement when
+ * no menu borrows the old paths. Only then can cover.c use album numbers.
+ * Playlist shows Mix before Eve without creating a file in Eve.
+ * Both the library and artwork use cache_rename() to install finished
+ * files under the player directory, even when running over USB. Opening or extending Mix reads one line at
  * a time. A single addition writes just the new path at the end.
  * Adding a group or removing one occurrence prepares a sibling file.
  * For example, removing the second A from A,B,A keeps both earlier
@@ -32,13 +36,38 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 CollectionIndex collections; /* Zero counts until the first match. */
 static atomic_uint published; /* Main must never see a half-sorted array. */
 /* Allow 96 bytes per item on average. Short names leave space for longer
  * ones without reserving a whole 1 KiB path for every possible album. */
 enum { PATH_BUDGET = 96 * COLLECTION_LIMIT };
-static size_t used; /* Bytes taken from the existing player heap this launch. */
+static size_t used; /* Bytes in the visible list, including each final zero. */
+
+/* A cache contains names only. Keep it outside MUSIC and finish a new
+ * file before moving the previous one aside on FAT. */
+#define INDEX_PATH "cache/library.dat"
+#define INDEX_TEMP "cache/library.new"
+#define INDEX_BACKUP "cache/library.bak"
+
+/* The worker owns pending until DONE. Main owns collections throughout.
+ * Both lists have their own 96 KiB ceiling. Short names use less.
+ *
+ *   card or cache -> pending -> main swaps names -> collections
+ *   path:    ms0:/MUSIC/Eve/Kaizin
+ *   level:       [0]   [1]  [2]   depth = 3, first unused slot
+ * Each child consumes at least two bytes ("/a"), so half the path
+ * length bounds the number of open directories even for tiny names. */
+static CollectionIndex pending;
+static size_t pending_bytes;
+static int recovered; /* A good backup needs a new primary after a successful walk. */
+static struct {
+    char folder[MUSIC_PATH_SIZE];
+    struct { int dir, checked; } level[MUSIC_PATH_SIZE / 2];
+    const char *root; /* Permanent name survives publication of the cached list. */
+    int depth, failed;
+} walk;
 
 /**
  * @brief Compare the visible names of two items in one section.
@@ -62,10 +91,10 @@ static int compare_collection(const void *a, const void *b) {
  *
  * Keep albums at the front and mixes at the far end while gathering names.
  * That way adding a mix never requires moving hundreds of album pointers.
- * @param folder Current directory from the artwork walk.
+ * @param folder Current directory from the library walk.
  * @param name Candidate playlist name, or NULL to record an album.
  */
-void collections_add(const char *folder, const char *name) {
+static void collections_add(const char *folder, const char *name) {
     /* Only local playlist files get a row of their own. */
     if (name) {
         const char *dot = strrchr(name, '.');
@@ -75,9 +104,9 @@ void collections_add(const char *folder, const char *name) {
     size_t bytes = strlen(folder) + 1 + (name ? strlen(name) + 1 : 0);
     /* Include the final zero and any slash. A cut name could open a
      * different file, so leave this row out and flag the count. */
-    if (collections.count == COLLECTION_LIMIT || bytes > PATH_BUDGET - used ||
+    if (pending.count == COLLECTION_LIMIT || bytes > PATH_BUDGET - pending_bytes ||
         bytes > MUSIC_PATH_SIZE) {
-        collections.truncated = 1;
+        pending.truncated = 1;
         return;
     }
     /* Allocate only the bytes this path needs inside the existing 4 MiB
@@ -85,53 +114,437 @@ void collections_add(const char *folder, const char *name) {
     char *path = malloc(bytes);
     /* Keep previously discovered names usable under memory pressure. */
     if (!path) {
-        collections.truncated = 1;
+        pending.truncated = 1;
         return;
     }
-    used += bytes;
+    pending_bytes += bytes;
     strcpy(path, folder);
     /* The first mix occupies the last slot. The second takes its neighbor. */
     if (name) {
         strcat(path, "/");
         strcat(path, name);
-        collections.paths[COLLECTION_LIMIT - ++collections.mixes] = path;
+        pending.paths[COLLECTION_LIMIT - ++pending.mixes] = path;
     } else {
         /* Each preceding mix counts toward the total but occupies no album slot. */
-        collections.paths[collections.count - collections.mixes] = path;
+        pending.paths[pending.count - pending.mixes] = path;
     }
-    ++collections.count;
+    ++pending.count;
 }
 
 /**
- * @brief Sort the albums and mixes without moving either group.
+ * @brief Free just the names belonging to one list.
  *
- * Keep the gap between them for new playlists. Artwork can finish
- * album zero even after a new mix pushes its visible row down one.
- * From publication onward only main changes the mix end of the array.
+ * A mix can be at slot 1023 with no albums at all. Visit the occupied
+ * ends separately. The gap can hold stale pointers after deletion.
+ * @param list Private staging list or the old visible list during a swap.
+ */
+static void clear_index(CollectionIndex *list) {
+    /* Before sorting, albums is still zero. Derive the left range from
+     * the two counts maintained even during an interrupted walk. */
+    for (int i = 0; i < list->count - list->mixes; ++i) free((void *)list->paths[i]);
+    /* The right range ends just before slot COLLECTION_LIMIT. */
+    for (int i = COLLECTION_LIMIT - list->mixes; i < COLLECTION_LIMIT; ++i) free((void *)list->paths[i]);
+    *list = (CollectionIndex){0};
+}
+
+/**
+ * @brief Close an interrupted directory walk, keeping the visible rows.
  *
+ * Leaving Eve/Kaizin closes Kaizin first, then Eve and then MUSIC.
+ * An edit may already have removed a name from the card, so discard
+ * the partly collected names too. The next scan starts at the root.
+ */
+void collections_discard(void) {
+    /* Each close gives back one PSP directory handle down to level zero. */
+    while (walk.depth) sceIoDclose(walk.level[--walk.depth].dir);
+    walk.failed = 0;
+    clear_index(&pending);
+    pending_bytes = 0;
+}
+
+/**
+ * @brief Put a whole section in name order before showing any of it.
+ *
+ * Albums grow from the left and saved lists from the right. Sorting only
+ * occupied slots keeps the gap available for new saved playlists.
  * @verbatim
  *   slot    0      1       2 ... 1021    1022    1023
  *         [Jazz] [Pop]   [   free    ] [Walk]  [Work]
  *   item    2      3                      0       1
  * @endverbatim
  */
-void collections_publish(void) {
-    collections.albums = collections.count - collections.mixes;
-    const char **rows = collections.paths;
-    /* Sort each occupied range only. The intervening gap has no names. */
-    qsort(rows, collections.albums, sizeof(*rows), compare_collection);
-    qsort(rows + COLLECTION_LIMIT - collections.mixes, collections.mixes,
-          sizeof(*rows), compare_collection);
-    /* Release makes every preceding write visible to a successful acquire. */
-    atomic_store_explicit(&published, 1, memory_order_release);
+static void sort_index(void) {
+    pending.albums = pending.count - pending.mixes;
+    const char **rows = pending.paths;
+    qsort(rows, pending.albums, sizeof(*rows), compare_collection);
+    qsort(rows + COLLECTION_LIMIT - pending.mixes, pending.mixes, sizeof(*rows), compare_collection);
 }
 
 /**
- * @brief Check whether the worker has finished moving the rows.
+ * @brief Keep the highlight on the same album even when a mix appears above it.
+ *
+ * A new mix can turn the second album from row 1 into row 2. Look up
+ * the old full path before freeing it. If it disappeared, the caller
+ * must leave that song list instead of editing whatever replaced it.
+ * @param row Previous ordinary row, or -1 for the current queue.
+ * @return Remapped row or -2 if a previously selected item vanished.
+ */
+int collections_publish(int row) {
+    int next = row;
+    /* A shortcut has no path. Empty lists may still have a cursor at zero. */
+    if (row >= 0 && row < collections.count) {
+        const char *old = collections_path(row);
+        next = -2;
+        /* Only compare items of the same kind. A directory called X.m3u
+         * must not inherit a deleted mix's Remove command. */
+        int first = row < collections.mixes ? COLLECTION_LIMIT - pending.mixes : 0;
+        int end = row < collections.mixes ? COLLECTION_LIMIT : pending.albums;
+        /* Follow the occupied slots until a match or the end of this section. */
+        for (int i = first; i < end; ++i) {
+            /* Return display order, with saved playlists before albums. */
+            if (!strcmp(old, pending.paths[i])) {
+                next = row < collections.mixes ? i - first : pending.mixes + i;
+                break;
+            }
+        }
+    }
+    clear_index(&collections);
+    collections = pending; /* Transfer the strings themselves, copying only their pointers. */
+    used = pending_bytes;
+    pending = (CollectionIndex){0};
+    pending_bytes = 0;
+    atomic_store_explicit(&published, 1, memory_order_release);
+    /* The browser can now refit its window against the new count. */
+    return next;
+}
+
+/* Use the same search order as Browse. Only these permanent strings
+ * may become roots. A cache cannot supply an arbitrary destination. */
+static const char *const roots[] = {MUSIC_ROOT, PSP_MUSIC_ROOT, "MUSIC"};
+
+/**
+ * @brief Read one saved list, or check that a write matches the visible names.
+ *
+ * Names can reach the Delete command. Accept only paths below the selected
+ * music root, with a real playlist extension for every editable row. Stop
+ * at the first invalid byte count so a cut file never becomes a shorter list.
+ *
+ * @verbatim
+ * Header [0,24) bytes, least significant byte first in every number
+ * [0,4) PSPL  [4,8) version 2 and flags 0   [8,12) root number
+ * [12,16) mixes   [16,20) albums   [20,24) sum of path bytes plus one per name
+ * Then for each mix, then each album: two length bytes | path without NUL
+ * @endverbatim
+ * @param filename Fixed cache, backup or temporary path owned by YAPMP.
+ * @param root Current music directory, or NULL if none can be opened.
+ * @param verify One compares to live names without allocating. Zero builds pending.
+ * @return One for a complete list. On zero the caller discards partial rows.
+ */
+static int read_index(const char *filename, const char *root, int verify) {
+    FILE *file = fopen(filename, "rb");
+    /* A first launch normally comes here. Continue with directory discovery. */
+    if (!file) return 0;
+    int valid = 0; /* Every failed check below still closes the same stream. */
+    unsigned char header[24];
+    /* The eight-byte signature includes version and flags. This reader
+     * cannot use the older track-and-artist tables as a list of paths. */
+    if (fread(header, 1, sizeof(header), file) != sizeof(header) ||
+        memcmp(header, "PSPL\2\0\0\0", 8)) goto close_file;
+    unsigned int id = audio_little_word(header + 8);
+    unsigned int mixes = audio_little_word(header + 12);
+    unsigned int albums = audio_little_word(header + 16);
+    unsigned int left = audio_little_word(header + 20);
+    /* Check each count before adding. A corrupt unsigned sum could wrap
+     * around to a small number and pass an ordinary upper-bound test. */
+    if (id >= sizeof(roots) / sizeof(*roots) || mixes > COLLECTION_LIMIT ||
+        albums > COLLECTION_LIMIT - mixes || left > PATH_BUDGET) goto close_file;
+    /* A different active root makes this snapshot inapplicable. */
+    if (root && strcmp(root, roots[id])) goto close_file;
+    size_t base = strlen(roots[id]);
+    /* A verification pass can compare strings directly, using no second
+     * allocation even if the player is nearly out of memory. */
+    if (verify) {
+        /* Matching totals alone would miss a mix misclassified as a folder. */
+        if (mixes != (unsigned int)collections.mixes || albums != (unsigned int)collections.albums)
+            goto close_file;
+    } else {
+        /* The root comes from the permanent table, never from writable input. */
+        pending.root = roots[id];
+    }
+    /* Consume one bounded row per pass. A zero count is a valid empty library. */
+    for (unsigned int i = 0; i < mixes + albums; ++i) {
+        unsigned char length[2];
+        char path[MUSIC_PATH_SIZE];
+        /* A missing length would put the next read at an unknown boundary. */
+        if (fread(length, 1, 2, file) != 2) goto close_file;
+        unsigned int size = length[0] + 256u * length[1];
+        /* Count one extra byte for the final zero used in RAM. Reject a
+         * shorter embedded string before treating these bytes as a path. */
+        if (size < base || size >= sizeof(path) || size >= left ||
+            fread(path, 1, size, file) != size || memchr(path, 0, size)) goto close_file;
+        left -= size + 1;
+        path[size] = 0;
+        const char *tail = path + base;
+        /* MUSIC2 is not MUSIC. The walk also skips hidden names. Disallow
+         * traversal, other drives and empty path components from a cache. */
+        if (memcmp(path, roots[id], base) || (*tail && (*tail != '/' || path[size - 1] == '/')) ||
+            strstr(tail, "/.") || strstr(tail, "//") || strpbrk(tail, "\\:\r\n")) goto close_file;
+        /* The just-written file must match even when only one name changed. */
+        if (verify) {
+            /* A mismatch keeps the backup and prevents publishing a bad write. */
+            if (strcmp(path, collections_path(i))) goto close_file;
+            continue;
+        }
+        char *name = NULL;
+        /* Split a playlist into folder and name for the same extension
+         * filter used during discovery. An album keeps its whole path. */
+        if (i < mixes) {
+            /* The root can hold loose songs but cannot itself be a mix. */
+            if (!*tail) goto close_file;
+            name = strrchr(path, '/');
+            *name++ = 0;
+        }
+        collections_add(path, name);
+        /* A failed allocation or invalid suffix cannot silently lose a row. */
+        if ((unsigned int)pending.count != i + 1) goto close_file;
+    }
+    /* Reject hidden extra rows as well as a truncated last path. */
+    valid = !left && fgetc(file) == EOF && !ferror(file);
+close_file:
+    fclose(file);
+    return valid;
+}
+
+/**
+ * @brief Give both PSPLink and the Memory Stick the same cache destination.
+ *
+ * PSPLink interprets a relative destination from the source directory.
+ * Moving cache/library.new to cache/library.dat would therefore look for
+ * cache/cache/library.dat. Start at the application's full directory so
+ * the driver sees, for example, host0:/player/cache/library.dat instead.
+ * @param source Existing relative cache name, borrowed for this call.
+ * @param target New relative cache name, also borrowed from the worker.
+ * @return One for success. Zero leaves cleanup to the calling writer.
+ */
+int cache_rename(const char *source, const char *target) {
+    char path[MUSIC_PATH_SIZE]; /* Temporary destination on the worker stack. */
+    /* A missing working directory makes the intended destination ambiguous. */
+    if (!getcwd(path, sizeof(path)) || !path[0]) return 0;
+    size_t base = strlen(path);
+    /* The device root ends in a slash already. Reserve one more byte
+     * only below it, and keep the last byte for the terminating zero. */
+    int slash = path[base - 1] != '/';
+    /* Never install a file under a shortened name, even in a deep folder. */
+    if (base + slash + strlen(target) >= sizeof(path)) return 0;
+    /* For host0:/player insert a separator before the word cache. */
+    if (slash) path[base++] = '/';
+    strcpy(path + base, target);
+    /* The driver returns a negative error code when a move fails. */
+    return sceIoRename(source, path) >= 0;
+}
+
+/**
+ * @brief Write one complete list beside the app after a real change.
+ *
+ * Finish and check a temporary file first. FAT may refuse to replace
+ * an existing name, so move the last good copy aside before renaming.
+ * Open the installed result once more before retiring that backup.
+ * The active list stays usable even if the card fills during a write.
+ */
+void collections_save(void) {
+    /* Never replace a complete library with a partial or unavailable tree. */
+    if (!collections.root || collections.truncated) return;
+    sceIoMkdir("cache", 0777); /* An existing cache directory is fine. */
+    FILE *out = fopen(INDEX_TEMP, "wb");
+    /* A read-only card still permits listening with the in-memory list. */
+    if (!out) return;
+    /* The scanner always supplies one of the three permanent roots.
+     * Write the same little-endian fields on every machine, with no
+     * compiler padding, addresses or track metadata on disk. */
+    unsigned int id = collections.root == roots[0] ? 0 : collections.root == roots[1] ? 1 : 2;
+    unsigned int fields[] = {id, collections.mixes, collections.albums, used};
+    unsigned char header[24] = {'P','S','P','L',2};
+    /* Four words occupy the final sixteen bytes. For 1,024 the first
+     * two bytes are 0 and 4. Each shift exposes the next eight bits. */
+    for (int i = 0; i < 16; ++i) header[8 + i] = fields[i / 4] >> (8 * (i % 4));
+    int ok = fwrite(header, 1, sizeof(header), out) == sizeof(header);
+    /* Save mixes before albums. Stop at the first failed write, keeping
+     * the zero terminator in RAM only. Each path fits in 1,023 bytes. */
+    for (int i = 0; ok && i < collections.count; ++i) {
+        const char *path = collections_path(i);
+        size_t size = strlen(path);
+        unsigned char length[2] = {size, size >> 8};
+        ok = fwrite(length, 1, 2, out) == 2 && fwrite(path, 1, size, out) == size;
+    }
+    /* Closing can still report a late error while flushing buffered bytes. */
+    if (fclose(out) || !ok || !read_index(INDEX_TEMP, collections.root, 1)) goto discard;
+    SceIoStat stat = {0};
+    int saved = 0;
+    /* Keep a known-good backup if the primary was damaged at startup. */
+    if (sceIoGetstat(INDEX_PATH, &stat) >= 0) {
+        /* An older successful installation is recoverable until we have
+         * checked the new final name. Remove only YAPMP's own cache files. */
+        if (recovered) sceIoRemove(INDEX_PATH);
+        else {
+            /* The primary is the known good file in this case. */
+            sceIoRemove(INDEX_BACKUP);
+            /* If the old file cannot move, it stays usable as it is. */
+            saved = cache_rename(INDEX_PATH, INDEX_BACKUP);
+            /* Do not attempt to overwrite a name that could not be moved. */
+            if (!saved) goto discard;
+        }
+    }
+    /* Only a successful rename makes this the next launch's cache. */
+    if (cache_rename(INDEX_TEMP, INDEX_PATH)) {
+        /* Retire the old file only after the final name opens correctly. */
+        if (read_index(INDEX_PATH, collections.root, 1)) {
+            sceIoRemove(INDEX_BACKUP);
+            recovered = 0;
+            return;
+        }
+        sceIoRemove(INDEX_PATH);
+    }
+    /* On failure the next launch can also recover a remaining backup. */
+    if (saved) cache_rename(INDEX_BACKUP, INDEX_PATH);
+discard:
+    sceIoRemove(INDEX_TEMP);
+}
+
+/**
+ * @brief Check the music tree a few names at a time before preparing covers.
+ *
+ * An album is a folder containing at least one supported song. Finding a
+ * second song adds no row, but keep walking for nested albums and mixes.
+ * Each open handle remembers the next filename. Returning after 64 reads
+ * gives a Play or Browse request a turn without restarting at the root.
+ *
+ * @param cancelled Flag main sets when it needs a turn or is exiting.
+ * @return SCAN for more work, a handoff for a complete list, or DONE
+ *         when the visible names already match or a refresh failed.
+ */
+LibraryStep collections_scan(const atomic_uint *cancelled) {
+    /* Only the first turn of a walk needs to choose a music root. */
+    if (!walk.depth) {
+        const char *root = NULL;
+        /* The first accessible location wins, just as in Browse. */
+        for (size_t i = 0; i < sizeof(roots) / sizeof(*roots); ++i) {
+            int dir = sceIoDopen(roots[i]);
+            /* A missing directory permits the next supported layout. */
+            if (dir < 0) continue;
+            walk.root = root = roots[i];
+            strcpy(walk.folder, root);
+            walk.level[0].dir = dir;
+            walk.level[0].checked = 0;
+            walk.depth = 1;
+            break;
+        }
+        /* Only a cold launch can restore the previous list. An edit that
+         * restarted this walk already has a newer visible list in RAM. */
+        if (!collections_ready()) {
+            /* A missing or damaged primary may have a backup from a
+             * previous interrupted save. Never combine their partial rows. */
+            static const char *const files[] = {INDEX_PATH, INDEX_BACKUP};
+            /* Prefer the primary, then try the backup once. */
+            for (int i = 0; i < 2; ++i) {
+                /* Offer the cached rows before reading the first directory.
+                 * The open root belongs to the walk, outside the index. */
+                if (read_index(files[i], root, 0)) {
+                    recovered = i == 1;
+                    sort_index();
+                    return LIBRARY_CACHED;
+                }
+                clear_index(&pending);
+                pending_bytes = 0;
+            }
+        }
+        /* A missing root is not evidence that the library was emptied. */
+        if (!root) return collections_ready() ? LIBRARY_DONE : LIBRARY_REFRESHED;
+    }
+    /* Publishing a cached list clears pending. The directory handles
+     * and the active root belong to the walk and survive that handoff. */
+    pending.root = walk.root;
+    /* Each read consumes one name or closes an exhausted directory.
+     * Retain the parent cursor while a child is on top of the stack. */
+    for (int i = 0; walk.depth && i < 64; ++i) {
+        /* All handles remain available when the listener needs the worker. */
+        if (atomic_load_explicit(cancelled, memory_order_relaxed)) return LIBRARY_SCAN;
+        int top = walk.depth - 1;
+        SceIoDirent item = {0}; /* The driver must see a fresh private pointer. */
+        int read = sceIoDread(walk.level[top].dir, &item);
+        /* Zero means end. A negative result makes the entire walk incomplete. */
+        if (read <= 0) {
+            /* Keep a working snapshot if a directory failed halfway through. */
+            if (read < 0) walk.failed = 1;
+            sceIoDclose(walk.level[top].dir);
+            /* A child contributed a slash. Remove just its name on the way up. */
+            if (--walk.depth) *strrchr(walk.folder, '/') = 0;
+            continue;
+        }
+        item.d_name[sizeof(item.d_name) - 1] = 0;
+        /* Skip hidden entries including the two links back up the tree. */
+        if (item.d_name[0] == '.') continue;
+        /* Drivers differ on where they mark a directory. */
+        if (FIO_S_ISDIR(item.d_stat.st_mode) || FIO_SO_ISDIR(item.d_stat.st_attr)) {
+            size_t end = strlen(walk.folder);
+            /* A path that cannot fit is an incomplete scan, never a deletion. */
+            if (end + strlen(item.d_name) + 2 > sizeof(walk.folder)) {
+                walk.failed = 1;
+                continue;
+            }
+            walk.folder[end] = '/';
+            strcpy(walk.folder + end + 1, item.d_name);
+            int dir = sceIoDopen(walk.folder);
+            /* A missing child must not erase its previously indexed albums. */
+            if (dir < 0) {
+                walk.failed = 1;
+                walk.folder[end] = 0;
+                continue;
+            }
+            walk.level[walk.depth].dir = dir;
+            walk.level[walk.depth++].checked = 0;
+        } else if (!walk.level[top].checked && audio_format(item.d_name) != AUDIO_UNKNOWN) {
+            /* Only the first playable name identifies this folder as an album. */
+            walk.level[top].checked = 1;
+            collections_add(walk.folder, NULL);
+        } else {
+            /* Look for M3U and M3U8 files even after the first song. */
+            collections_add(walk.folder, item.d_name);
+        }
+    }
+    /* A remaining parent means the next worker turn must continue the walk. */
+    if (walk.depth) return LIBRARY_SCAN;
+    pending.truncated |= walk.failed;
+    /* On first launch a partial list is useful, but never save it. With
+     * a previous list, keep every old row until a complete scan succeeds. */
+    if (pending.truncated && collections_ready()) {
+        collections_discard();
+        return LIBRARY_DONE;
+    }
+    sort_index();
+    /* A count alone misses renames. Compare the two sorted sections
+     * before deciding whether the Memory Stick needs another write. */
+    if (collections_ready() && pending.root == collections.root &&
+        pending.count == collections.count && pending.mixes == collections.mixes) {
+        /* Stop at the first different path. Only a complete match is a hit. */
+        for (int i = 0; i < collections.count; ++i) {
+            int slot = i < collections.mixes ? COLLECTION_LIMIT - collections.mixes + i : i - collections.mixes;
+            /* Keep pending intact for the main-thread swap. */
+            if (strcmp(pending.paths[slot], collections.paths[slot])) return LIBRARY_REFRESHED;
+        }
+        collections_discard();
+        /* Even identical names need a primary if only the backup worked. */
+        return recovered ? LIBRARY_SAVE : LIBRARY_DONE;
+    }
+    /* The caller will remap the highlight before the first cover job. */
+    return LIBRARY_REFRESHED;
+}
+
+/**
+ * @brief Check whether main has installed the first usable list.
  *
  * A count of zero alone is ambiguous. Read the handoff flag once per poll
  * so a screen waiting on an empty Memory Stick can still leave Loading.
- * @return One after publication, zero during discovery.
+ * @return One once cached or fresh rows are available, zero before that.
  */
 int collections_ready(void) {
     return atomic_load_explicit(&published, memory_order_acquire);
@@ -144,7 +557,7 @@ int collections_ready(void) {
  * the array. Row two names the first album, which stays in slot zero.
  * The caller has already excluded headings and the Now Playing shortcut.
  * @param row Valid ordinary item number on the main thread.
- * @return Full name borrowed until the item is removed.
+ * @return Name borrowed until removal or the next publication.
  */
 const char *collections_path(int row) {
     int first = COLLECTION_LIMIT - collections.mixes;

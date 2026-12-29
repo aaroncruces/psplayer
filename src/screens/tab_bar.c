@@ -1,5 +1,7 @@
 /**
  * @file tab_bar.c
+ * Control examples use the defaults. The renderer looks up the physical
+ * key for each action at draw time, using the map loaded at startup.
  * @brief Keep four destinations visible while the listener moves between them.
  *
  * Press R on Now Playing. Main selects Playlist and draws the collection list.
@@ -71,8 +73,8 @@ int tab_bar_render(void) {
     }
     /* Each key sits halfway across its own 40-pixel margin. Their
      * centers stay 20 pixels from the corresponding edge on every tab. */
-    framebuffer_icon(ICON_L, LEFT / 2, 13);
-    framebuffer_icon(ICON_R, 480 - LEFT / 2, 13);
+    framebuffer_button(active == AUDIO_PLAYER ? PLAYER_TAB_LEFT : NAV_TAB_LEFT, LEFT / 2, 13);
+    framebuffer_button(active == AUDIO_PLAYER ? PLAYER_TAB_RIGHT : NAV_TAB_RIGHT, 480 - LEFT / 2, 13);
     /* Callers can now draw the body without clearing these labels. */
     return themed;
 }

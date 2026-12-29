@@ -10,6 +10,8 @@
  * Play the samples before asking for more. The decoder can write over the
  * same memory on its next call. Once output has finished with the last
  * samples, call decoder_close(), including when the listener stops early.
+ * On sleep the audio worker may first close only the MP3 file with
+ * decoder_prepare_sleep(). It still owes a final close after wake.
  */
 #pragma once
 
@@ -65,6 +67,18 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
  *         MP3 end, or -1 for another failure.
  */
 int decoder_read(int16_t **samples);
+
+/**
+ * @brief Close an active MP3 file while keeping its decoder until wake.
+ *
+ * Call from the audio worker after releasing the speaker channel. If
+ * this returns one, stop reading, wait for wake or exit, then call
+ * decoder_close() before opening the next track. Other formats return
+ * zero and need their ordinary close immediately.
+ *
+ * @return One for a parked MP3, zero for any other stream or failed close.
+ */
+int decoder_prepare_sleep(void);
 
 /**
  * @brief Release the parts of the decoder that we managed to set up.

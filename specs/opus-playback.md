@@ -168,7 +168,7 @@ unsigned int audio_badge_rate(AudioHeader header) {
 
 </details>
 
-### [`opus_setup`](../src/audio/matroska.c#L290)
+### [`opus_setup`](../src/audio/matroska.c#L312)
 
 Move the same one-channel Opus packets into Matroska. Byte 9 in the
 private OpusHead still indicates one channel. Save that flag before

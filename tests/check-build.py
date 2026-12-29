@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as folder:
     for code in ("en", "es"):
         filename = Path("languages") / (code + ".ini")
         source = (root / "src" / filename).read_bytes()
-        assert len(source) <= 4096
+        assert len(source) <= 8192
         assert (release / filename).read_bytes() == (tmp / filename).read_bytes() == source
         dictionary = configparser.ConfigParser(interpolation=None)
         dictionary.optionxform = str
@@ -69,6 +69,12 @@ with tempfile.TemporaryDirectory() as folder:
     assert meter and (release / "codecs/volume-reader.prx").read_bytes() == meter
     bridge = (tmp / "codecs/volume.prx").read_bytes()
     assert b"PSPlayerVolume" in bridge and (release / "codecs/volume.prx").read_bytes() == bridge
+    # The card must load the exact guard tested with PSPLink, plus
+    # a user adapter that imports the guard on a standalone launch.
+    guard = (tmp / "power-guard.prx").read_bytes()
+    assert guard and (release / "codecs/power-guard.prx").read_bytes() == guard
+    adapter = (tmp / "codecs/guard.prx").read_bytes()
+    assert b"PSPlayerGuard" in adapter and (release / "codecs/guard.prx").read_bytes() == adapter
     # The card uses a shorter name for the same temporary WMA helper.
     helper = (tmp / "wma/helper.prx").read_bytes()
     assert helper and (release / "codecs/wmb.prx").read_bytes() == helper
@@ -260,6 +266,9 @@ with tempfile.TemporaryDirectory() as folder:
     settings.write_text(original)
     make()
     assert assets == files(tmp / "themes") == files(release / "themes")
+    # A clean install offers the same text file the player creates on its own.
+    assert (tmp / "store/controls.ini").read_bytes() == (release / "store/controls.ini").read_bytes() == (
+        root / "src/store/controls.ini").read_bytes()
     assert (tmp / "store/settings.ini").read_bytes() == (release / "store/settings.ini").read_bytes()
     assert not list((root / "src").rglob("*.rgb565"))
     # A new highlight must replace only the first 20 Browse rows. Restoring the PNG
@@ -299,6 +308,7 @@ with tempfile.TemporaryDirectory() as folder:
     print(f"PASS header rebuilt {len(changed)} of {len(objects)} objects, idle build reused all", flush=True)
     for output in (tmp, release):
         (output / "store/settings.ini").write_text("custom")
+        (output / "store/controls.ini").write_text("[navigation]\nconfirm=CIRCLE\nback=CROSS\n")
         (output / "themes/local").mkdir()
         (output / "themes/local/cover.bin").write_bytes(b"local")
     (root / "src/store/settings.ini").touch()
@@ -311,6 +321,7 @@ with tempfile.TemporaryDirectory() as folder:
     make("clean", "all")
     for output in (tmp, release):
         assert (output / "store/settings.ini").read_text() == "custom"
+        assert (output / "store/controls.ini").read_text() == "[navigation]\nconfirm=CIRCLE\nback=CROSS\n"
         assert (output / "themes/local/cover.bin").read_bytes() == b"local"
     updated = (tmp / "themes" / symbols).read_bytes()
     assert (tmp / "themes" / buttons).read_bytes() == assets[buttons]

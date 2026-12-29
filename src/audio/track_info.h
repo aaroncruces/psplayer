@@ -10,11 +10,28 @@
  * picture. Within one album leave the visible record alone while the file
  * thread calls track_info_load() on a separate record. Main accepts that
  * record only if the listener is still on that song.
+ *
+ * To inspect another song, use a separate TrackInfo and pass a writable
+ * SongProperties as the last argument. This skips all artwork work.
+ * Opening the details of song B cannot evict the cover of playing song A.
  */
 #pragma once
 
 #include "cover.h"
 #include "audio_format.h"
+
+/** Only the highlighted song being inspected has this extra record.
+ * Numbers are zero when unknown. A lossy codec such as MP3 has no
+ * stored PCM bit depth, even if the decoder outputs 16-bit samples. */
+typedef struct song_properties {
+    SongCredits credits; /**< Optional text from the file, independent of playback. */
+    unsigned int bytes; /**< Whole file including pictures and tags. */
+    unsigned int kbps; /**< Thousands of bits per second, excluding tags when known. */
+    unsigned int bits; /**< Stored bits per sample for integer PCM or lossless audio. */
+    unsigned int channels; /**< Verified file channels, before PSP output conversion. */
+    enum { RATE_UNKNOWN, RATE_CONSTANT, RATE_VARIABLE, RATE_ESTIMATE } mode;
+    int matroska; /**< Distinguish Matroska from Ogg carrying the same codec. */
+} SongProperties;
 
 /** Text fields have room for 95 bytes plus a terminating zero. */
 typedef struct track_info {
@@ -43,7 +60,7 @@ typedef struct track_info {
 void track_info_defaults(TrackInfo *info, const char *folder, const char *path);
 
 /**
- * @brief Read the song's details and try to find a picture beside it.
+ * @brief Read a song for playback or for the separate information menu.
  *
  * Read ID3v2.3 and v2.4 on MP3, OMA and standalone AAC, WAV LIST/INFO,
  * M4A credits, WMA ASF or the comment lists in Ogg and FLAC. The current
@@ -60,7 +77,9 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path);
  * @param path Song path, including the directory.
  * @param cancelled Address of the number main sets to 1 when it no longer
  *        needs this song.
+ * @param[out] extra Pass NULL for playback. A private record requests more
+ *        tags and technical data instead of looking up a cover.
  * @return 1 if the song opened, 0 when only fallback text is available.
  */
 int track_info_load(TrackInfo *info, const char *folder, const char *path,
-                    const atomic_uint *cancelled);
+                    const atomic_uint *cancelled, SongProperties *extra);

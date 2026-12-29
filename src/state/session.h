@@ -7,13 +7,14 @@
  * to session_restore(). Either call can fail, for example if the album was
  * removed. Keep Now Playing empty and prepare the root list for Browse.
  *
- * A bookmark in store/session.ini contains [session], path and seconds.
+ * A bookmark in store/session.ini keeps the path under [session].
+ * Older players require seconds=0. New readers ignore that key.
  * Use loop=1 to repeat the queue or loop=one for the song. A missing key means
  * play once. An edited queue also records its origin, one-based position and one
  * numbered path per song. The worker reads those rows once on startup.
  * Load settings before session_scan(). For song 3 at 01:58, the first
  * choice selects song 1 at 00:00. The default selects song 3 at 00:00.
- * Resume selects song 3 at 01:58. Opening without a playlist skips the
+ * Opening without a playlist skips the
  * bookmark entirely. A missing INI lets
  * the first run import an older session.bin. If the album still exists,
  * normal exit replaces that old save with the text version.
@@ -73,10 +74,10 @@ int session_restore(const MusicFolder *album);
 void session_remember(void);
 
 /**
- * @brief Save the last confirmed path and whole seconds on normal exit.
+ * @brief Save the last confirmed path and queue on normal exit.
  *
- * Call once after the workers stop. Restoring a song and exiting at the
- * same time without playback skips the write. A pending conversion is
+ * Call once after the workers stop. Restoring a song and exiting
+ * without playing or changing it skips the write. A pending conversion is
  * saved even on a silent exit. A finished queue leaves only [session]
  * if a previous path needs clearing. A storage error never blocks exit.
  */

@@ -39,6 +39,7 @@ typedef struct m4a_stream {
  *
  * @param file Borrowed seekable input. Its position changes.
  * @param tags Optional text fields for the selected song.
+ *        Initialize tags->credits to NULL or lend a cleared SongCredits for this call.
  * @param stream Optional packet layout for the audio worker.
  * @return Full rate, pair count and codec, or zeroes for unsupported input.
  */

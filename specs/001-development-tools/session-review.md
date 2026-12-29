@@ -274,8 +274,9 @@ def start_shell():
 ### [`launch`](../../scripts/psplink-session.py#L83)
 
 Wait for the prompt and ensure this is still the same run before opening the
-command pipe. The [volume test](../003-device-status.md) checks both PRXs
-and waits for a confirmed reader load before the player can import it.
+command pipe. The [volume test](../003-device-status.md) checks all three PRXs
+and waits for module IDs from the volume reader and POWER guard. Both
+must be present when the PSP links the player’s imports.
 On firmware 6.61 with both WMA modules available, the launcher waits
 for the file reader and temporary helper too. The [decoder](../wma-playback.md)
 waits until a song is chosen. RemoteJoy remains a separate option. The foreground process mirrors the
@@ -295,10 +296,10 @@ def launch(owner, shell):
     app = os.getenv("PSP_APP_NAME", "psplayer")
     if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}", app):
         raise ValueError("Invalid PSP_APP_NAME")
-    # Only the explicitly selected volume test may load this helper.
-    # Require both local files before changing the PSPLink session.
+    # Check both user imports before starting either kernel service.
+    # Diagnostics without the listening player need neither helper.
     if app == "psplayer-volume":
-        for name in ("volume-reader.prx", "psplayer-volume.prx"):
+        for name in ("volume-reader.prx", "power-guard.prx", "psplayer-volume.prx"):
             if not (BUILD / name).is_file():
                 raise RuntimeError(f"Missing {name}. Build volume-test first.")
     remote = os.getenv("PSPLAYER_REMOTEJOY_PRX")
@@ -309,10 +310,11 @@ def launch(owner, shell):
     with os.fdopen(fd, "w", buffering=1) as pipe:
         print("cd host0:/", file=pipe)
         if app == "psplayer-volume":
-            # The test player imports a single getter. Wait for the PSP's
-            # load confirmation so a missing import cannot strand the UI.
-            print("ldstart host0:/volume-reader.prx", file=pipe)
-            wait_for(SHELL, shell, "Load/Start host0:/volume-reader.prx UID:", timeout)
+            # Wait for each load confirmation. Starting the player with
+            # either import missing would strand it before the first frame.
+            for module in ("host0:/volume-reader.prx", "host0:/power-guard.prx"):
+                print(f"ldstart {module}", file=pipe)
+                wait_for(SHELL, shell, f"Load/Start {module} UID:", timeout)
             # These modules must be present before the on-demand decoder
             # can resolve its firmware imports. They disappear on reset.
             if (BUILD / "wma/helper.prx").is_file() and (BUILD / "codecs/wma.prx").is_file():
@@ -335,7 +337,7 @@ def launch(owner, shell):
             time.sleep(0.2)
 ```
 
-### [`run`](../../scripts/psplink-session.py#L136)
+### [`run`](../../scripts/psplink-session.py#L137)
 
 Run chooses the build target from the requested app name and owns both
 tools. Shutdown compares the original launch with the current

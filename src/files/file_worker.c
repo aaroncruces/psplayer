@@ -10,12 +10,16 @@
  * in groups of eight, writing its answers separately so the list stays
  * safe to draw. It also reads the title and picture
  * for a selected song. The audio thread reads the music separately.
+ * Inspecting a song from START uses the same reader with a separate
+ * answer. That way reading song B cannot rename the playing song A.
  *
  * Follow file_worker_poll() and file_thread() together. Main sends WORK when
  * it has a job. The worker writes its answer and sends DONE. Only then may
  * main read the answer. Between jobs the worker sleeps, so an idle player
  * spends no time repeatedly opening files. During startup, idle turns
- * go to a single walk for missing album pictures. A folder or song
+ * load cached names, walk the library and finally check album pictures.
+ * The menu can browse the prior list while we collect the next one.
+ * A folder or song
  * request interrupts that work. Low RAM postpones only the picture.
  *
  * The Playlist menu also hands over a playlist path and sometimes a song. Once
@@ -67,7 +71,20 @@ static char active_path[MP3_PATH_SIZE];
  * must never give the old song the new song's folder length. */
 static size_t active_folder_bytes;
 static FileResult result;
-static enum file_job { FILE_IDLE, FILE_SCAN, FILE_TRACK, FILE_BADGES, FILE_ART, FILE_TILE, FILE_EDIT } active;
+static enum file_job { FILE_IDLE, FILE_SCAN, FILE_TRACK, FILE_BADGES, FILE_ART, FILE_TILE, FILE_EDIT, FILE_INFO, FILE_LIBRARY } active;
+/* One thread owns the next step at a time.
+ * Main -> WORK -> load or scan 64 names -> DONE -> main swaps lists.
+ * During a menu the worker can service other requests without moving
+ * any names. Only main reads and writes the footer flag. */
+static LibraryStep library = LIBRARY_SCAN;
+static int indexing;
+static int edited_names; /* A creation during discovery still needs to reach disk. */
+/* Main owns the pending name. The worker writes only the separate reply.
+ * main: details_path -> active_path | WORK -> read -> DONE | main: details
+ * A newer pending name at DONE means the old reply is already obsolete. */
+static char details_path[MP3_PATH_SIZE];
+static SongDetails details;
+static int details_ready; /* Main alone sets this after observing DONE. */
 /* The open menu pins this name until DONE. Main cannot submit another
  * edit or free the name while the worker holds it. */
 static PlaylistRequest edit; /* A NULL destination means the slot is free. */
@@ -423,12 +440,14 @@ static int file_thread(SceSize args, void *argp) {
          * of reading an unknown value. */
         if (sceKernelWaitEventFlag(events, FILE_WORK | FILE_QUIT,
                 PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR, &bits, NULL) < 0) {
+            collections_discard();
             cover_scan_close();
             return -1;
         }
         /* Exit wins over waiting jobs. Release even a paused directory
          * walk before main deletes this thread. */
         if (bits & FILE_QUIT) {
+            collections_discard();
             cover_scan_close();
             return 0;
         }
@@ -439,6 +458,34 @@ static int file_thread(SceSize args, void *argp) {
             /* This job touches a single playlist file. It never opens a
              * referenced song. Main keeps the path alive until DONE. */
             result.edit = write_playlist();
+            /* A new filename or deletion invalidates a partial directory
+             * walk. Appending a track leaves the indexed paths unchanged. */
+            if (result.edit == 1 && (edit.kind == PLAYLIST_CREATE || edit.kind == PLAYLIST_COPY ||
+                                     edit.kind == PLAYLIST_DELETE)) {
+                /* Main will apply the edit before it sends the next WORK. */
+                if (library == LIBRARY_DONE || library == LIBRARY_SAVE) library = LIBRARY_SAVE;
+                else {
+                    /* Discard even a completed walk waiting on the menu.
+                     * A later publication must never undo this edit. */
+                    collections_discard();
+                    library = LIBRARY_SCAN;
+                    edited_names = 1;
+                }
+            }
+        } else if (active == FILE_LIBRARY) {
+            /* A save is a separate idle job. Playback can start between
+             * accepting a new list and writing its cache. */
+            if (library == LIBRARY_SAVE) {
+                collections_save();
+                library = LIBRARY_DONE;
+                edited_names = 0;
+            } else {
+                /* A matching scan can finish without a swap. If an earlier
+                 * edit changed RAM, the old disk copy still needs updating. */
+                library = collections_scan(&cancelled);
+                /* An edit still needs saving after the restarted walk. */
+                if (library == LIBRARY_DONE && edited_names) library = LIBRARY_SAVE;
+            }
         } else if (active == FILE_TILE) {
             /* Copy only a requested miniature into private reply storage. */
             cover_read_tile();
@@ -460,7 +507,15 @@ static int file_thread(SceSize args, void *argp) {
             char folder[MUSIC_PATH_SIZE];
             memcpy(folder, active_path, active_folder_bytes);
             folder[active_folder_bytes] = 0;
-            result.opened = track_info_load(&result.track, folder, active_path, &cancelled);
+            /* Inspection owns no artwork. Only a playback job can replace
+             * the title and picture that main reads through result. */
+            if (active == FILE_INFO) {
+                details.opened = track_info_load(&details.track, folder, active_path,
+                                                 &cancelled, &details.properties);
+            } else {
+                /* A normal song request still looks up its album cover. */
+                result.opened = track_info_load(&result.track, folder, active_path, &cancelled, NULL);
+            }
         }
         /* Even a cancelled job returns ownership before another starts. */
         sceKernelSetEventFlag(events, FILE_DONE);
@@ -492,7 +547,7 @@ int file_worker_edit(PlaylistRequest request) {
     if ((kind == PLAYLIST_COPY || kind == PLAYLIST_REPLACE) && !request.queue) return 0;
     edit = request;
     /* Let an expensive JPEG yield to the requested file change. */
-    if (active == FILE_ART) atomic_store(&cancelled, 1);
+    if (active == FILE_ART || active == FILE_LIBRARY) atomic_store(&cancelled, 1);
     return 1;
 }
 
@@ -525,7 +580,11 @@ int file_worker_start(void) {
     SceSize bytes = getcwd(cwd, sizeof(cwd)) ? strlen(cwd) + 1 : 0;
     /* A negative ID skips StartThread through short circuit evaluation.
      * Only a successful start transfers responsibility to shutdown. */
-    if (thread >= 0 && sceKernelStartThread(thread, bytes, bytes ? cwd : NULL) >= 0) return 1;
+    if (thread >= 0 && sceKernelStartThread(thread, bytes, bytes ? cwd : NULL) >= 0) {
+        /* Only a running thread can eventually clear the scan indicator. */
+        indexing = 1;
+        return 1;
+    }
     /* Even a thread that never started uses PSP memory. Delete it only if
      * creation actually returned a valid ID. */
     if (thread >= 0) sceKernelDeleteThread(thread);
@@ -588,7 +647,7 @@ int file_worker_scan(MusicFolder *target, const char *path, FolderKind kind) {
     /* On rapid Back presses the next destination may equal the current
      * one. Only the main thread's waiting path is safe to change at this point. */
     /* Let a slow image yield at the next row. Its folder stays pending. */
-    if (active == FILE_ART) atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
+    if (active == FILE_ART || active == FILE_LIBRARY) atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
     pending_folder = target;
     pending_kind = kind;
     strcpy(scan_path, path);
@@ -611,7 +670,7 @@ int file_worker_scan(MusicFolder *target, const char *path, FolderKind kind) {
 int file_worker_track(const char *path) {
     /* Replace stale tags and let the new title go ahead of optional
      * header reads. The interrupted group can restart at next_badge. */
-    if (active == FILE_TRACK || active == FILE_BADGES || active == FILE_ART)
+    if (active == FILE_TRACK || active == FILE_BADGES || active == FILE_ART || active == FILE_LIBRARY)
         atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
     track_path[0] = 0;
     const char *slash = strrchr(path, '/');
@@ -628,6 +687,74 @@ int file_worker_track(const char *path) {
     /* Only the path is ready. Even an unreadable song will produce a
      * reply with its filename once the worker tries to open it. */
     return 1;
+}
+
+/**
+ * @brief Reserve the next menu read without interrupting playback.
+ *
+ * The listener can go back and select another song before this file
+ * opens. Keep the latest name in main's slot. A read already in progress
+ * uses active_path so its filename cannot change underneath it.
+ *
+ * @param path Borrowed path of the highlighted song.
+ * @return One when queued, zero when no reader or the path cannot fit.
+ */
+int file_worker_inspect(const char *path) {
+    const char *slash = strrchr(path, '/'); /* Last slash ends the folder part. */
+    /* Both the whole name and the shorter folder copy need a final zero.
+     * Reject a missing separator before subtracting the addresses. */
+    if (thread < 0 || !slash || slash - path >= (int)MUSIC_PATH_SIZE ||
+        strlen(path) >= sizeof(details_path)) return 0;
+    strcpy(details_path, path);
+    details_ready = 0;
+    /* From here on, the menu can release its copy without stranding the job. */
+    return 1;
+}
+
+/**
+ * @brief Offer only a finished, current answer to the menu.
+ *
+ * Checking the flag avoids touching a partially written title. For example,
+ * a slow read can span several frames with the menu still showing Loading.
+ *
+ * @return A borrowed answer until another request, or NULL while waiting.
+ */
+const SongDetails *file_worker_information(void) {
+    /* Even a failed open is a finished answer with opened set to zero. */
+    return details_ready ? &details : NULL;
+}
+
+/**
+ * @brief Hand a complete library to the screen between file jobs.
+ *
+ * Main skips this call while a menu owns a name. A cached answer resumes
+ * the walk with the root still open. A refreshed answer releases artwork
+ * only after the new order is safely installed and scheduled for saving.
+ * @param row In/out position of the highlighted collection, -1 for the queue.
+ * @return Zero for no change, one for a handoff, two for a vanished selection.
+ */
+int file_worker_publish(int *row) {
+    /* Before DONE the file thread can still be changing library. Test
+     * active first so main never reads the worker's half of a job. */
+    if (active != FILE_IDLE || (library != LIBRARY_CACHED && library != LIBRARY_REFRESHED)) return 0;
+    int next = collections_publish(*row);
+    library = library == LIBRARY_CACHED ? LIBRARY_SCAN : LIBRARY_SAVE;
+    /* A missing item sends Playlist back to the first ordinary entry.
+     * Preserve -1 when the listener was looking at the independent queue. */
+    *row = next == -2 ? 0 : next;
+    return next == -2 ? 2 : 1;
+}
+
+/**
+ * @brief Tell the footer whether discovery is still in progress.
+ *
+ * Each worker turn can finish in the middle of a frame. Use the last
+ * state main accepted so the dots and label always describe the same job.
+ * @return One during library discovery, zero before startup or after the walk.
+ */
+int file_worker_indexing(void) {
+    /* This copy is independent of library while the worker is writing. */
+    return indexing;
 }
 
 /**
@@ -676,9 +803,23 @@ const FileResult *file_worker_poll(void) {
          * and schedule the newer request below in that case. */
         enum file_job finished = active;
         active = FILE_IDLE;
-        /* Even if a song changed during the write, the listener must
-         * see its result exactly once. Return before the cancellation test. */
+        /* Only now is it safe to sample the library state. Leave one
+         * idle turn for main to install a finished list before more work.
+         * A library reply must never be mistaken for a song or picture. */
+        if (finished == FILE_LIBRARY) {
+            indexing = library == LIBRARY_SCAN || library == LIBRARY_CACHED;
+            return NULL;
+        }
+        /* A queued replacement makes this answer stale. In both cases
+         * keep it out of the playback reply path. Only the menu reads it. */
+        if (finished == FILE_INFO) {
+            details_ready = !details_path[0];
+            return NULL;
+        }
+        /* A completed write hands the destination back to the menu. */
         if (finished == FILE_EDIT) {
+            /* A name change can have restarted an unfinished walk. */
+            indexing = library == LIBRARY_SCAN || library == LIBRARY_CACHED;
             edit = (PlaylistRequest){0};
             return &result;
         }
@@ -756,6 +897,23 @@ const FileResult *file_worker_poll(void) {
         /* Finish confirmed edits before optional badges and artwork. */
         active = FILE_EDIT;
         result.folder = NULL;
+    } else if (details_path[0]) {
+        /* Main validated the last slash when accepting the request.
+         * Copy before clearing so a second selection can wait separately. */
+        active = FILE_INFO;
+        result.folder = NULL;
+        strcpy(active_path, details_path);
+        active_folder_bytes = strrchr(active_path, '/') - active_path;
+        details_path[0] = 0;
+    /* Wait during decoder startup. Once names are visible, let the
+     * current folder finish its badges before another library step. */
+    } else if ((library == LIBRARY_SCAN || library == LIBRARY_SAVE) &&
+               mp3_state() != PLAYBACK_LOADING && (!collections_ready() || !badge_folder ||
+                                                   next_badge >= badge_folder->count)) {
+        /* Show the cached library promptly on startup. Once it is visible,
+         * finish a newly opened folder's badge requests between scan steps. */
+        active = FILE_LIBRARY;
+        result.folder = NULL;
     } else if (badge_folder && next_badge < badge_folder->count) {
         /* A selected track and a new directory both take priority.
          * Borrow this list for reading until the next DONE. */
@@ -765,7 +923,7 @@ const FileResult *file_worker_poll(void) {
         /* Give visible art priority over converting the next album. */
         active = FILE_TILE;
         result.folder = NULL;
-    } else if (progress != COVER_DONE && mp3_state() != PLAYBACK_LOADING) {
+    } else if (library == LIBRARY_DONE && progress != COVER_DONE && mp3_state() != PLAYBACK_LOADING) {
         /* Give sound first use of memory. A shortage costs one check per
          * second. Unsigned subtraction works across a clock wrap too. */
         if (progress == COVER_WAIT && sceKernelGetSystemTimeLow() - waited_at < 1000000u)

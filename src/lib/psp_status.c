@@ -10,11 +10,17 @@
  * Main connects once before the first album opens. The player borrows a
  * user function until the last screen update. The PSP routes that call
  * to the privileged reader. If startup fails, hide the unknown level and
- * still report the headphone jack and HOLD. Nothing here sets the volume.
+ * still report the headphone jack and HOLD. Only the separate HOLD service handles locked taps.
+ *
+ * The power callback also needs a short-lived link to the switch guard.
+ * For example, when leaving HOLD, the callback reports the release even
+ * if a dark screen has yet to redraw. The guard can then recognize a
+ * quick POWER push. Either service can fail independently on the card.
  */
 #include "psp_status.h"
 #include "psp_service.h"
 #include <psphprm.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -23,6 +29,8 @@
 #ifdef PSPLAYER_VOLUME_READER
 #include "volume_reader.h"
 #endif
+#include "codecs/power_guard.h"
+#include "state/app_state.h"
 
 /* Main alone calls this function. NULL means nobody can supply a reading.
  * These three records never own the reader supplied by PSPLink. */
@@ -31,14 +39,52 @@ static PspService loader = PSP_SERVICE_EMPTY; /* Temporary access to ARK. */
 static PspService reader = PSP_SERVICE_EMPTY; /* Reads system level and mute. */
 static PspService bridge = PSP_SERVICE_EMPTY; /* Owns the user call we borrow. */
 
+/* Main owns both IDs. The callback borrows only the user call. A null
+ * address means that the firmware alone decides whether to sleep. */
+static PspService guard = PSP_SERVICE_EMPTY;
+static PspService adapter = PSP_SERVICE_EMPTY;
+static void (*poll_sound)(int); /* Borrowed on main only, until shutdown. */
+static _Atomic(GuardCall) guard_call;
+static atomic_uint borrowers; /* Normally zero, one during a callback. */
+
 /**
- * @brief Disconnect the bar before returning the modules that support it.
+ * @brief Report a power change without borrowing code past shutdown.
+ *
+ * Main can start unloading modules while a callback runs. Count the
+ * caller before reading the address. After main clears that address it
+ * either sees the outstanding caller or knows a new call will see NULL.
+ * The PSP can switch threads between any two of these atomic operations.
+ * @param flags Power service bits, including HOLD and low battery.
+ * @return One for a protected press. Zero leaves the normal sleep path.
+ */
+int psp_status_guard(unsigned int flags) {
+    /* Reserve the code until its answer has been copied into a local. */
+    atomic_fetch_add(&borrowers, 1);
+    GuardCall report = atomic_load(&guard_call);
+    int ignored = report ? report(flags, atomic_load(&app_state.power_ms)) : 0;
+    atomic_fetch_sub(&borrowers, 1);
+    /* No borrowed address is used after giving up the reservation. */
+    return ignored;
+}
+
+/**
+ * @brief Disconnect the bar and switch guard before returning their code.
  *
  * A missing user adapter can leave a live kernel reader behind. The same
  * cleanup handles that case and a normal exit. A PSPLink session owns its
- * own reader, so all three local records stay empty on that path.
+ * own services, so all local module records stay empty on that path.
  */
 void psp_status_shutdown(void) {
+    /* Prevent new calls. If the callback still uses this code, leave
+     * the pair to game exit. Never unload a live call or delay shutdown. */
+    poll_sound = NULL;
+    atomic_store(&guard_call, NULL);
+    /* Only a completely idle adapter can safely disappear now. */
+    if (!atomic_load(&borrowers)) {
+        psp_service_release(&adapter);
+        /* Even a failed adapter unload can leave its import in memory. */
+        if (adapter.id < 0) psp_service_release(&guard);
+    }
     /* No later status read may follow an address we are about to free. */
     read_volume = NULL;
     psp_service_release(&bridge);
@@ -49,7 +95,7 @@ void psp_status_shutdown(void) {
 }
 
 /**
- * @brief Find the volume reader once, before main starts the audio worker.
+ * @brief Connect both device services before main starts the audio worker.
  *
  * A card launch has no PSPLink shell to start the reader. Borrow the
  * firmware loader already used for WMA, start the fixed reader beside
@@ -57,8 +103,9 @@ void psp_status_shutdown(void) {
  * loader back immediately. No music file supplies any part of a path.
  *
  * @verbatim
- * main -> wml.prx -> start volume-reader.prx -> release wml.prx
+ * main -> wml.prx -> start guard and reader -> release wml.prx
  * main -> volume.prx -> read system volume through volume-reader.prx
+ * main -> guard.prx  -> report switch flags through power-guard.prx
  * @endverbatim
  *
  * A missing service leaves read_volume empty. The player can still open
@@ -68,6 +115,8 @@ void psp_status_init(void) {
 #ifdef PSPLAYER_VOLUME_READER
     /* The linked call stays valid for the whole PSPLink listening run. */
     read_volume = psplayer_system_volume;
+    poll_sound = psplayer_guard_sound;
+    atomic_store(&guard_call, psplayer_guard_switch);
 #else
     /* This scratch space lives only until startup returns. Reserve enough
      * for the longest suffix, a possible slash and the final zero. */
@@ -86,6 +135,20 @@ void psp_status_init(void) {
     strcpy(suffix, "codecs/wml.prx");
     /* A successful startup must also have filled the loader slot. */
     if (psp_service_start(&loader, path, sceKernelLoadModule, &load) && load) {
+        /* Both kernel names fit the space reserved for volume-reader.
+         * Keep the reply private until the PSP confirms a valid start.
+         * A missing guard must still allow the meter to start below. */
+        strcpy(suffix, "codecs/power-guard.prx");
+        /* The user import needs a registered kernel handler first. */
+        if (psp_service_start(&guard, path, load, NULL)) {
+            GuardCalls calls = {0}; /* Own both replies until startup succeeds. */
+            strcpy(suffix, "codecs/guard.prx");
+            /* Publish only a successfully linked user call. */
+            if (psp_service_start(&adapter, path, sceKernelLoadModule, &calls) && calls.power) {
+                poll_sound = calls.sound;
+                atomic_store(&guard_call, calls.power);
+            }
+        }
         strcpy(suffix, longest);
         /* The user call can link only after the kernel export exists. */
         if (psp_service_start(&reader, path, load, NULL)) {
@@ -99,8 +162,19 @@ void psp_status_init(void) {
     /* The meter never needs the loader again. WMA can load it separately
      * on its own thread after startup. */
     psp_service_release(&loader);
-    /* A missing link means no useful meter. Release any partial setup. */
-    if (!read_volume) psp_status_shutdown();
+    /* Clean up the two pairs independently. Releasing a failed meter
+     * must never disable a working guard, or the other way around. */
+    if (!read_volume) {
+        psp_service_release(&bridge);
+        /* A resident user import still needs its kernel dependency. */
+        if (bridge.id < 0) psp_service_release(&reader);
+    }
+    /* No callback could have borrowed an unpublished address. */
+    if (!atomic_load(&guard_call)) {
+        psp_service_release(&adapter);
+        /* Only a successful unload leaves the kernel service unused. */
+        if (adapter.id < 0) psp_service_release(&guard);
+    }
 #endif
 }
 
@@ -123,4 +197,25 @@ PspStatus psp_status_read(int hold) {
     status.volume = read_volume ? read_volume() : PSP_VOLUME_UNKNOWN;
     /* No module pointer escapes into the screen or the audio worker. */
     return status;
+}
+
+/**
+ * @brief Keep sound controls available while the screen is dim or dark.
+ *
+ * Main calls on each locked turn. A new lock forgets any key that was
+ * held across the change. Then sample at most once per 30 milliseconds,
+ * roughly every other display frame. The dark loop already waits 33 ms.
+ * A missing module or Ignore leaves the system entirely in charge.
+ * @param entering Nonzero only on the transition from open to locked.
+ * @param now Low microseconds from the same clock used to dim the screen.
+ */
+void psp_status_hold_sound(int entering, unsigned int now) {
+    static unsigned int last; /* Time of our last request, private to main. */
+    /* Skip the clock comparison and every driver call when disabled. */
+    if (!poll_sound || !app_state.hold_volume) return;
+    /* Always reset on entry. Otherwise unsigned subtraction also measures
+     * a short gap correctly when the 32-bit counter wraps through zero. */
+    if (!entering && now - last < 30000u) return;
+    last = now;
+    poll_sound(entering);
 }

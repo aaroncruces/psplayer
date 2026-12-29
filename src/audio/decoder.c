@@ -24,7 +24,9 @@
  *
  * There is one set of work areas for the player. The audio thread must
  * finish sending the last samples and call decoder_close() before another
- * song can use them.
+ * song can use them. For a sleep during MP3 playback the audio worker
+ * closes the file first. The thread holds the decoder until main wakes
+ * it for final cleanup. Playback then gets a fresh file at the start.
  */
 #include "decoder.h"
 #include "pcm_reader.h"
@@ -424,6 +426,28 @@ static int refill(int fd, int handle, int resume) {
 }
 
 /**
+ * @brief Put down the Memory Stick file before the PSP sleeps.
+ *
+ * A hardware MP3 has two independent numbers. Close the file number
+ * now and keep the decoder number for cleanup after wake. This avoids
+ * unloading both firmware modules while the PSP is entering sleep.
+ * The old stream will never be read again, even if wake fails.
+ *
+ * @return One to wait with the decoder, zero to close normally now.
+ */
+int decoder_prepare_sleep(void) {
+    /* Only a fully opened native MP3 owns this exact pair of resources.
+     * Other readers manage their own files through pcm_close(). */
+    if (stage != HANDLE_RESERVED) return 0;
+    /* Consume the descriptor once. Even if close reports an error, a
+     * second close could hit a reused file number. Skip waiting on error. */
+    int result = sceIoClose(stream_fd);
+    stream_fd = -1;
+    /* A successful close leaves only firmware cleanup for after wake. */
+    return result >= 0;
+}
+
+/**
  * @brief Release the parts of the decoder that we managed to set up.
  *
  * For example, we might open a file and discover it contains only a title
@@ -446,8 +470,9 @@ void decoder_close(void) {
     /* Release the lower-level codec only after its MP3 user is gone. */
     if (stage >= CODEC_LOADED) sceUtilityUnloadModule(PSP_MODULE_AV_AVCODEC);
     /* An invalid header can leave just the file open. Close it even
-     * when none of the firmware setup steps succeeded. */
-    if (stage >= FILE_OPEN) sceIoClose(stream_fd);
+     * when none of the firmware setup steps succeeded. A negative number
+     * means the worker already gave the file back before sleep. */
+    if (stage >= FILE_OPEN && stream_fd >= 0) sceIoClose(stream_fd);
     /* A second close must never act on a stale file or codec handle. */
     stage = CLOSED;
 }

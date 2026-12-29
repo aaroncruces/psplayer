@@ -41,10 +41,11 @@ existing PSPLink connection before requesting one for a hardware test.
 ## Current listening priorities
 
 1. In Now Playing and its Playlist shortcut, use START to pick Off, Repeat playlist or Repeat song. Keep shuffle independent.
-2. Open song details with START on a track in Playlist or Browse. Show all available metadata for the highlighted song, even if another song is playing.
-3. Refresh and reindex albums and playlists at startup on a background thread. Reuse the last good index while scanning. Show progress in the footer alongside artwork preparation. Defer Genres, Artists and All Songs.
-4. Load a plain text `store/controls.ini` using the same editing workflow as the dictionaries. Keep the existing controls as defaults and the button prompts accurate.
-5. Then address suspend, wake and the HOLD-to-POWER grace period on hardware.
+2. Open [song details](song-information.md) with START on a track in Playlist or Browse. Show all available metadata for the highlighted song, even if another song is playing.
+3. [Refresh albums and playlists at startup](library-refresh.md) on the file worker. Approved on PSP-3000. Reuse the last good index while scanning. Show progress in the footer alongside artwork preparation. Defer Genres, Artists and All Songs.
+4. Load a plain text [`store/controls.ini`](controls.md#editing-the-controls) using the same editing workflow as the dictionaries. Keep the existing controls as defaults and the button prompts accurate. Japanese assignments approved on PSP-3000.
+5. [Stabilize HOLD](003-device-status.md#listening-with-hold) when a light touch briefly changes the reported position in either direction. The PSP-3000 listener reported no flicker. Firmer pressure could still unlock.
+6. The listener confirmed [HOLD-to-POWER protection](hold-guard.md). The [power lock test](003-device-status.md#defer-a-power-press-during-audio-cleanup) failed on real wake. Check [Wake 3](003-device-status.md#wake-3--restart-from-zero) with MP3 firmware cleanup deferred. Isolate the wake failure before the configurable delay and locked volume keys. Track the [inactive PSPLink code loss](003-device-status.md#sleep-with-the-player-loaded-and-never-started) separately.
 
 Keep the [checklist](../TODO.md) for later refinements such as manual
 reordering, seeking and a remapping screen. Video comes later.

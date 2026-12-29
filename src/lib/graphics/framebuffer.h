@@ -2,6 +2,10 @@
  * @file framebuffer.h
  * @brief Draw a complete picture for the LCD, one layer at a time.
  *
+ * For a prompt, pass an action to framebuffer_button(). A listener
+ * who confirms with Circle then sees that key on the correct screen.
+ * Use framebuffer_icon() for symbols independent of button choices.
+ *
  * A screen is 480 pixels wide and 272 tall. Position (0, 0) is the top left.
  * Increasing x moves right. Increasing y moves down. In memory each row has
  * room for 512 pixels. We keep the Classic icons in those last 32
@@ -40,6 +44,7 @@
 #pragma once
 
 #include "texture.h"
+#include "input/controls.h"
 
 /** Visible columns and rows. Clip screen coordinates against these limits. */
 #define PSP_SCREEN_WIDTH 480
@@ -98,6 +103,18 @@ typedef enum theme_background {
  * @return 1 after submitting the strip, 0 for an unknown or missing strip.
  */
 int framebuffer_background(ThemeBackground background, int x, int y);
+
+/**
+ * @brief Show the listener which physical button performs an action.
+ *
+ * Supply the role even when its default key looks obvious. A menu over
+ * Now Playing uses NAV_CONFIRM while the player uses PLAYER_PLAY_PAUSE.
+ * Both borrow the current theme and mapping until this draw finishes.
+ * @param role Button role for the visible control or prompt.
+ * @param x Center column on the LCD, in pixels.
+ * @param y Center row on the LCD, in pixels.
+ */
+void framebuffer_button(ControlRole role, int x, int y);
 
 /** Turn each row of the desktop packing map into a C name. For example,
  * ICON(CROSS, ...) becomes ICON_CROSS. The two # signs join the pieces.

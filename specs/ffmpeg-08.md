@@ -667,7 +667,7 @@ int module_stop(SceSize args, void *argp) {
 
 </details>
 
-### [`checkFallbackFile`](../tests/ppsspp-navigation.mjs#L1371)
+### [`checkFallbackFile`](../tests/ppsspp-navigation.mjs#L1370)
 
 Press Cross on a 12-second track in Browse. The [test launcher](../scripts/ppsspp-test.sh)
 puts that file alone on a private emulator card and decodes it on the host

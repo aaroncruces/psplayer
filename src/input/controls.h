@@ -2,6 +2,12 @@
  * @file controls.h
  * @brief Tell the player what the listener wants to do on this screen.
  *
+ * Main calls controls_load() once before the first frame. By default,
+ * Cross opens a folder. Swap confirm and back in [navigation] and the
+ * same action comes from Circle. Draw the NAV_CONFIRM prompt to follow
+ * the edit automatically. Menu and list controls share that section.
+ * The examples below use the original assignments.
+ *
  * Main asks for one reading per turn, before changing screens. For example,
  * Cross gives Browse a Confirm action. Hold it as an album opens and
  * the next reading has no new action. The highlighted song stays silent.
@@ -17,8 +23,54 @@
  * The caller supplies a small record for this turn. Screens use the actions
  * in that record without knowing which PSP buttons produced them. HOLD is
  * separate so the display timer keeps running while all actions are locked.
+ * Feed sample.hold to controls_hold_phase() and save its result in
+ * app_state.hold before the next read. A momentary open contact then
+ * leaves a black screen black and a dim screen on its original timer.
  */
 #pragma once
+
+/** Each row in controls.ini has a distinct role. The two ranges keep
+ * a swap in the player independent of a menu opened over the player.
+ * PLAYER_PLAY_PAUSE starts the second range. COUNT is one past its end. */
+typedef enum control_role {
+    NAV_CONFIRM, NAV_BACK, NAV_PLAY_PAUSE,
+    NAV_STOP, NAV_UP, NAV_DOWN,
+    NAV_PARENT, NAV_OPEN_FOLDER, NAV_TAB_LEFT,
+    NAV_TAB_RIGHT, NAV_CONTEXT, NAV_EXIT,
+    PLAYER_PLAY_PAUSE, PLAYER_BACK, PLAYER_STOP,
+    PLAYER_PREVIOUS, PLAYER_NEXT, PLAYER_TAB_LEFT,
+    PLAYER_TAB_RIGHT, PLAYER_CONTEXT, PLAYER_EXIT,
+    CONTROL_ROLE_COUNT
+} ControlRole;
+
+/** Physical game keys accepted in the file. The ordinal here selects a
+ * name and picture. Only controls.c needs the corresponding PSP bit. */
+typedef enum control_button {
+    BUTTON_CROSS, BUTTON_CIRCLE, BUTTON_SQUARE, BUTTON_TRIANGLE,
+    BUTTON_UP, BUTTON_DOWN, BUTTON_LEFT, BUTTON_RIGHT,
+    BUTTON_L, BUTTON_R, BUTTON_START, BUTTON_SELECT,
+    CONTROL_BUTTON_COUNT
+} ControlButton;
+
+/**
+ * @brief Read the two sections of store/controls.ini at launch.
+ *
+ * Call once on main before input, drawing or starting the file worker.
+ * A missing file gets an editable copy if writable. A conflicting or
+ * unknown key leaves the entire affected section on familiar defaults.
+ * Neither saving a bookmark nor changing a preference touches this file.
+ */
+void controls_load(void);
+
+/**
+ * @brief Choose the physical picture for an action on a particular screen.
+ *
+ * For a menu over the player use NAV_CONFIRM, even when the underlying
+ * blue button uses PLAYER_PLAY_PAUSE. The two can have different keys.
+ * @param role One of the named roles above, excluding CONTROL_ROLE_COUNT.
+ * @return Physical button assigned at launch. No file or texture is opened.
+ */
+ControlButton controls_button(ControlRole role);
 
 /** Each action gets one bit. Shifting 1 left by two places gives 4.
  * Combining that with 8 gives 12, so a single reading can ask Files to
@@ -42,7 +94,7 @@ typedef enum input_action {
 /** A successful reading can have zero actions and still report HOLD. */
 typedef struct input_sample {
     unsigned int actions; /**< Combine InputAction bits only for this turn. */
-    int hold;             /**< 1 while the last good sample has HOLD down. */
+    int hold;             /**< 1 while HOLD is confirmed, including a possible release. */
     int active;           /**< A button is down or just released. Restart the idle timer. */
 } InputSample;
 
@@ -57,12 +109,12 @@ typedef enum hold_phase {
 /**
  * @brief Decide whether to show the tab normally, dim it or leave it dark.
  *
- * On each good reading pass the previous result and the current switch.
+ * On each good reading pass the previous result and sample.hold.
  * Use the PSP system clock even when the song is paused. Releasing HOLD
  * at nine seconds cancels that countdown. The next lock gets ten seconds.
  *
  * @param previous Last phase on the main thread, initially HOLD_OPEN.
- * @param locked Nonzero if the switch is down.
+ * @param locked Confirmed position returned in sample.hold.
  * @param now Low 32 bits of the system clock in microseconds.
  * @return The phase to keep until the next good reading.
  */
@@ -74,9 +126,11 @@ HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now);
  * Call only from the main thread, including while checking for the demo.
  * This keeps a button held during startup from acting on the first screen.
  * Check the result before using any field. A failed read says nothing
- * about whether the listener released a button. HOLD locks immediately.
- * The first open sample restores the picture without triggering SELECT
- * or other held keys. Fresh presses work from the next reading onward.
+ * about whether the listener released a button. It also cancels any
+ * switch change still being checked. HOLD blocks commands immediately.
+ * The picture dims after 30 ms of consistent lock readings and returns
+ * after 60 ms of consistent open readings. A held SELECT cannot exit on
+ * release. Fresh presses work from the reading after the screen wakes.
  *
  * @param menu Nonzero when a context menu owns Cross and the arrows.
  * @param[out] sample Writable record belonging to the caller. Never retained.

@@ -11,7 +11,7 @@
  * Only the background file thread calls cover_load(). The result tells the
  * drawing code where to find the square. It does not give the caller another
  * copy. If there is no usable picture, the screen can draw the empty cover
- * instead. A single startup walk tries cover.jpg, cover.jpeg and cover.png
+ * instead. After library refresh, one pass tries cover.jpg, cover.jpeg and cover.png
  * in order. During that walk the worker has a separate scratch page.
  * Album files stay untouched. The player keeps one page in RAM and
  * saves reusable rows under cache/artwork/ beside the executable.
@@ -72,7 +72,7 @@ typedef enum cover_progress { COVER_MORE, COVER_WAIT, COVER_DONE } CoverProgress
 /**
  * @brief Give startup one turn on the file worker between user requests.
  *
- * Begin with the first idle turn. Keep the walk alive across song changes
+ * Begin after the library has settled on its final album numbers. Keep the walk alive across song changes
  * and stop scheduling it after COVER_DONE. On a low memory reply, space
  * out retries. The caller can still queue a song immediately.
  *
@@ -86,8 +86,8 @@ CoverProgress cover_step(const atomic_uint *cancelled, const TextureRegion **rea
 /**
  * @brief Release the startup walk when the file worker exits.
  *
- * Call on the worker after any conversion returns. Closing a half-read
- * directory gives the PSP its handle back. Safe after normal completion.
+ * Call on the worker after any conversion returns. The scratch page can
+ * go away while the display keeps its own picture. Safe after normal completion.
  */
 void cover_scan_close(void);
 

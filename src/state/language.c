@@ -171,8 +171,8 @@ void language_apply(Language choice) {
     /* The built-in copy also serves incomplete installations. */
     if (!file) return;
     /* Use temporary stack only while switching. One extra byte detects
-     * files larger than 4 KiB without accepting half a final phrase. */
-    unsigned char buffer[4096 + 1];
+     * files larger than 8 KiB without accepting half a final phrase. */
+    unsigned char buffer[8192 + 1];
     size_t count = fread(buffer, 1, sizeof(buffer), file);
     int complete = count < sizeof(buffer) && !ferror(file);
     fclose(file);

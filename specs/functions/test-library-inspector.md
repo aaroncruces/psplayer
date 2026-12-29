@@ -118,7 +118,7 @@ distinguishes a valid empty library from a truncated file.
 
 </details>
 
-### [`test_invalid_data`](../../tests/test_library_inspector.py#L72)
+### [`test_invalid_data`](../../tests/test_library_inspector.py#L86)
 
 Change one field at a time in a fresh copy of a valid library. Each subtest
 identifies which malformed value the inspector was expected to reject.
@@ -141,6 +141,29 @@ identifies which malformed value the inspector was expected to reject.
                 self.assertNotIn(b"Traceback", run.stderr)
         for short in [original[:4], original[:-1]]:
             self.assertEqual(self.inspect(short).returncode, 1)
+```
+
+</details>
+
+### [`test_saved_collections`](../../tests/test_library_inspector.py#L72)
+
+Build a version 2 list without using the writer. A short last entry or a path escaping MUSIC must make inspection fail.
+
+<details>
+<summary>Read the full function</summary>
+
+```python
+    def test_saved_collections(self):
+        mix, album = b"ms0:/MUSIC/Walk.m3u8", b"ms0:/MUSIC/Eve"
+        header = struct.pack("<4sHH4I", b"PSPL", 2, 0, 0, 1, 1, len(mix) + len(album) + 2)
+        data = header + b"".join(struct.pack("<H", len(row)) + row for row in (mix, album))
+        result = self.inspect(data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "version": 2, "root": "ms0:/MUSIC", "playlists": [mix.decode()], "albums": [album.decode()]})
+        for broken in (data[:-1], data + b"x", data.replace(b"Walk.m3u8", b"../a.m3u8"),
+                       data.replace(b"Walk.m3u8", b"Track.mp3"), data.replace(b"Eve", b"E\0e")):
+            self.assertEqual(self.inspect(broken).returncode, 1)
 ```
 
 </details>

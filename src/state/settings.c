@@ -2,6 +2,9 @@
  * @file settings.c
  * @brief Remember how Browse returns and what Now Playing opens on launch.
  *
+ * HOLD has two independent choices. A bad delay still lets a listener
+ * disable the sound keys. Main writes both choices together on exit.
+ *
  * Suppose you quit one minute into song 3. On launch you can select
  * song 1, song 3 at zero, song 3 at 01:00, or no song. Main loads this
  * choice before searching for a bookmark. It saves only a changed choice
@@ -42,7 +45,6 @@ static unsigned int saved_seconds = DEFAULT_RETURN_SECONDS;
 static const char *const startup_names[START_MODE_COUNT] = {
     [START_FIRST] = "first",
     [START_BEGINNING] = "beginning",
-    [START_SAVED] = "saved_time",
     [START_EMPTY] = "empty"
 };
 static PlaybackStart original_start; /* Last value known to be on the card. */
@@ -59,7 +61,7 @@ static PlaybackStart read_startup(void) {
     FILE *file = fopen(PLAYBACK_PATH, "r");
     /* No file is needed for the default setting. */
     if (!file) return START_BEGINNING;
-    char name[16]; /* The longest valid value uses ten bytes plus a zero. */
+    char name[16]; /* Room for old words as well as the current choices. */
     int found = storeReadString(file, "playback", "startup", name, sizeof(name));
     fclose(file);
     /* Examine one disk word per row. A missing key skips the loop. */
@@ -67,7 +69,7 @@ static PlaybackStart read_startup(void) {
         /* An exact match is enough. Later choices are distinct. */
         if (!strcmp(name, startup_names[i])) return (PlaybackStart)i;
     }
-    /* Unknown modes from another version get the same safe default. */
+    /* Older saved_time settings now select the last song at 00:00. */
     return START_BEGINNING;
 }
 
@@ -154,6 +156,81 @@ int settings_save_display(void) {
     return 1;
 }
 
+/* Store milliseconds, so half a second stays exact in either language. */
+#define HOLD_PATH "store/hold.ini"
+const unsigned int settings_power_ms[SETTINGS_POWER_COUNT] = {
+    0, 500, DEFAULT_POWER_MS, 2000, 3000
+};
+/* Main keeps the last saved pair for comparison on exit. */
+static unsigned int saved_power = DEFAULT_POWER_MS;
+static int saved_volume = 1;
+
+/**
+ * @brief Restore the two HOLD preferences before the first button read.
+ *
+ * For example, power_ms=500 accepts a slip after 400 ms. A typo such
+ * as 500x leaves the one-second default. Compare whole words so a
+ * malformed number cannot silently disable protection.
+ */
+static void read_hold(void) {
+    FILE *file = fopen(HOLD_PATH, "r");
+    /* Start each load with independent defaults, even after a retry. */
+    saved_power = DEFAULT_POWER_MS;
+    saved_volume = 1;
+    /* A missing file is normal until the listener changes a choice. */
+    if (file) {
+        char text[12]; /* Ten decimal digits or a short word and its final zero. */
+        /* A missing delay leaves the default and still allows Ignore below. */
+        if (storeReadString(file, "hold", "power_ms", text, sizeof(text))) {
+            /* Compare one menu value per step until the first match or the end. */
+            for (int i = 0; i < SETTINGS_POWER_COUNT; ++i) {
+                char number[12];
+                snprintf(number, sizeof(number), "%u", settings_power_ms[i]);
+                /* An exact match identifies a unique row. Skip later choices. */
+                if (!strcmp(text, number)) {
+                    saved_power = settings_power_ms[i];
+                    break;
+                }
+            }
+        }
+        /* A hand-edited file can list the keys in either order. */
+        rewind(file);
+        /* Only a complete Ignore disables sound buttons. */
+        if (storeReadString(file, "hold", "volume_keys", text, sizeof(text)))
+            saved_volume = strcmp(text, "ignore") != 0;
+        fclose(file);
+    }
+    /* The power callback reads this one word. Main alone reads the key choice. */
+    atomic_store(&app_state.power_ms, saved_power);
+    app_state.hold_volume = saved_volume;
+}
+
+/**
+ * @brief Save both HOLD choices in one small file at normal exit.
+ *
+ * Changing only the delay still writes the key choice, so a later launch
+ * reads the same pair. Opening a picker or undoing a change costs no write.
+ * @return One for success or no change, zero on a storage error.
+ */
+int settings_save_hold(void) {
+    unsigned int ms = atomic_load(&app_state.power_ms);
+    int volume = app_state.hold_volume;
+    /* Leave an unchanged file, including any personal comments, intact. */
+    if (ms == saved_power && volume == saved_volume) return 1;
+    sceIoMkdir("store", 0777); /* Harmless if another preference created it. */
+    FILE *file = fopen(HOLD_PATH, "w");
+    /* Other exit saves can still proceed on a failed open. */
+    if (!file) return 0;
+    int written = fprintf(file, "[hold]\npower_ms=%u\nvolume_keys=%s\n",
+                          ms, volume ? "accept" : "ignore");
+    /* Flush buffered characters even when the earlier write failed. */
+    if (fclose(file) || written < 0) return 0;
+    saved_power = ms;
+    saved_volume = volume;
+    /* A second save can now skip both values. */
+    return 1;
+}
+
 /* Create theme settings only beside the installed player.
  * The other two paths below let a development build find existing files. */
 #define DEFAULT_SETTINGS_PATH "store/settings.ini"
@@ -223,6 +300,7 @@ static int isSafeThemeName(const char *themeName) {
 void initSettingsState(void) {
 	/* Load before the theme search. Finding a theme can return early
 	 * and must never prevent a saved Off or longer delay from applying. */
+	read_hold();
 	original_start = app_state.startup = read_startup();
 	saved_seconds = read_delay();
 	app_state.return_seconds = saved_seconds;

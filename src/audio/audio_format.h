@@ -124,10 +124,21 @@ enum { AAC_PACKET_BYTES = 1536 };
  */
 int adts_packet(FILE *file, unsigned int rate, unsigned char *packet);
 
-/** Credits in WMA, M4A or Matroska. All three rows keep at most 95 printable
- * characters and a final zero, matching the player's TrackInfo fields. */
+/** The details panel can show the album artist separately from the
+ * performer. Each field uses 95 font cells and a final zero. A missing
+ * field starts empty so the screen can omit it. Track and disc stay as
+ * text to preserve values such as 03/12. */
+typedef struct song_credits {
+    char album_artist[96], composer[96], genre[96], date[96];
+    char track[96], disc[96], comment[96];
+} SongCredits;
+
+/** WMA, M4A and Matroska fill this temporary record when reading tags.
+ * Keep album browsing cheap by passing NULL for tags on header probes.
+ * Only the file worker keeps the additional credits for inspection. */
 typedef struct audio_tags {
     char title[96], artist[96], album[96];
+    SongCredits *credits; /**< Initialize to NULL for playback or lend a zeroed record for this call. */
 } AudioTags;
 
 /**
@@ -139,6 +150,7 @@ typedef struct audio_tags {
  *
  * @param file Borrowed file at byte zero. Close or rewind after the call.
  * @param tags Optional destination for text, usable only on success.
+ *        Initialize tags->credits to NULL or lend a cleared SongCredits for this call.
  * @return Rate, duration in pairs and any fallback type, or zeroes on failure.
  */
 AudioHeader audio_wma(FILE *file, AudioTags *tags);
