@@ -86,11 +86,12 @@ with tempfile.TemporaryDirectory() as folder:
     buttons = Path("classic/buttons.rgba4444")
     formats = Path("classic/formats.rgba4444")
     symbols = Path("classic/symbols.rgba4444")
+    menu = Path("classic/menu_a.rgb565")
     page = Path("classic/browse_a.rgb565")
     body = Path("classic/now_playing_a.rgb565")
     header = Path("classic/now_playing_b.rgb565")
     palette = Path("classic/colors.rgba8888")
-    assert set(assets) == {buttons, symbols, formats, page, body, header, palette} and assets == files(tmp / "themes")
+    assert set(assets) == {buttons, symbols, formats, page, body, header, palette, menu} and assets == files(tmp / "themes")
     assert len(assets[palette]) == 40 and assets[palette][:4] == bytes.fromhex("273345ff")
     # Classic exchanges the two 240-pixel halves of the tab bar.
     # Only the player image includes four white rows below the bar.
@@ -103,6 +104,10 @@ with tempfile.TemporaryDirectory() as folder:
     # Verify RGB565 channel order and the selection's row padding.
     word = 22 // 8 + 32 * (115 // 4) + 2048 * (216 // 8)
     assert assets[page][:20 * 1024] == (word.to_bytes(2, "little") * 480 + bytes(64)) * 20
+    # Menu row 76 has two eight-pixel white margins around the blue bar.
+    assert len(assets[menu]) == 128 * 1024
+    assert assets[menu][76 * 1024:77 * 1024] == (b"\xff" * 16 + word.to_bytes(2, "little") * 312
+                                                   + b"\xff" * 16 + bytes(368))
     # A narrow meter still advances one full texture row at a time.
     track = bytes.fromhex("3ce7") * 60 + bytes(904)
     assert assets[body][251 * 1024:] == track * 5
@@ -157,6 +162,10 @@ with tempfile.TemporaryDirectory() as folder:
             (formats, "ac3_selected", 20, 40, 20, 10),
             (formats, "ffmpeg", 40, 70, 12, 10),
             (formats, "ffmpeg_selected", 52, 70, 12, 10),
+            (formats, "m3u", 48, 120, 16, 8),
+            (formats, "m3u_selected", 40, 100, 16, 8),
+            (formats, "m3u8", 0, 120, 24, 8),
+            (formats, "m3u8_selected", 24, 120, 24, 8),
             (formats, "aac", 0, 110, 26, 10),
             (formats, "aac_selected", 26, 110, 26, 10),
             (formats, "wma", 0, 30, 20, 10),

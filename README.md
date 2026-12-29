@@ -79,9 +79,37 @@ Use **L** and **R** to move one tab at a time, wrapping at either end.
 
 **Now Playing → Playlist → Browse → Settings**
 
-Playlist shows **Coming soon**. From Browse, press **R** twice
-to see Now Playing. By default, after five seconds without a button press, Browse and
-Playlist [fade back to Now Playing](specs/003-now-playing.md#idle-return).
+[Playlist](specs/playlist.md) finds albums and local M3U8 or M3U files at startup.
+**×** or **Right** opens a list without starting playback. Press **×** on a song
+to play it. **Left** or **Circle** returns to the same album or mix.
+To [add a song](specs/playlist-menu.md#add-a-song), highlight it in Browse
+or inside a list and press **START → Add to playlist**. This also works
+on whole albums, saved mixes and folders. Folders include direct tracks only.
+Inside an open saved mix or Now Playing shortcut, **Remove from playlist**
+drops one occurrence from that list and keeps the audio file.
+For Add, choose a saved playlist with **↑ / ↓**
+and **×**, or choose **Create playlist** to start one with that song.
+Choose **Now Playing** to add to the current queue in RAM. Songs may
+repeat. Saved files and Now Playing are independent. On the Now Playing
+shortcut in Playlist, **START** lets you save a new M3U8 or confirm
+replacement of an existing M3U8 with the complete order.
+
+Use **START** in Now Playing or on its shortcut to [shuffle or loop the queue](specs/playlist-menu.md#shuffle-and-loop).
+Shuffle puts the current song first and mixes the rest without restarting playback.
+Repeat offers Off, Repeat playlist and Repeat song. The choice returns with the saved queue. A new queue starts
+with loop off. On a saved M3U or M3U8, confirming **Shuffle** rewrites that
+file and leaves the playing copy alone.
+
+At the top of Playlist, press **START** for [Create playlist](specs/playlist-menu.md).
+Type a name on the PSP keyboard or leave it blank for the suggested number.
+Finish with **START** to save an empty M3U8.
+On a saved M3U or M3U8, **Delete playlist** defaults to Cancel and leaves
+all songs intact. A folder with songs needs no playlist file. The [Now Playing shortcut](specs/playlist.md#now-playing-shortcut)
+opens the current album or mix at the selected song, even when paused or stopped.
+Saved mixes and edited queues resume in their last order. From Browse, press **R** twice
+to see Now Playing. While music plays, open folders, albums, mixes and the open queue
+[fade back to Now Playing](specs/003-now-playing.md#idle-return) after five quiet seconds by default.
+Both top-level lists and menus stay open. Pause or Stop also keeps your list open.
 Circle brings back your highlighted row. Settings stays open.
 
 Open [Settings → Language](specs/functions/language.md) with **×** or
@@ -96,15 +124,21 @@ In [Settings → Display](specs/functions/settings.md#return-to-now-playing),
 choose **Off**, **5**, **10**, **15**, **30** or **60 seconds**. Navigate
 with Up and Down. **×** or Right opens Display and applies a highlighted
 delay. **○** or Left backs out without applying a preview. The Current
-label identifies the applied choice. Playback, Controls and Library are
-reserved for later.
+label identifies the applied choice. The only categories in v0.1 are Display, Playback and Language.
+
+In [Settings → Playback](specs/functions/settings.md#playback-on-startup),
+choose whether to restart the playlist from song 1, restart the last song
+at 00:00 (default), resume where you left off, or open without a playlist.
+The choice takes effect on the next launch. Press × to start a selected song.
 
 Press **SELECT** to save the album, song and whole second
 in [`store/session.ini`](specs/003-now-playing.md#return-to-the-last-song) on exit.
 The first run can import an existing `session.bin`. Reopening is silent.
-Press **×** to resume. Just looking around leaves an unchanged INI alone.
-Stop keeps the song and resets its clock. A missing or absent selection
-leaves Now Playing on **No song selected**.
+Just looking around leaves an unchanged INI alone.
+Stop keeps the song and resets its clock. When an album or mix
+[ends naturally](specs/playlist.md#after-the-last-song), the shortcut
+disappears and Now Playing shows **No song selected**. Normal exit
+clears the previous bookmark unless another song has started.
 [Follow one bookmark](specs/003-now-playing.md#return-to-the-last-song).
 
 YAPMP sends audio at 100% channel gain. Use the PSP's physical **+/−**
@@ -135,7 +169,7 @@ appears while a missing or damaged picture is being prepared. You can play
 music during this check. Low RAM postpones conversion. Choosing a song uses
 only the current picture or a saved thumbnail. Restart to discover new
 images. The [64 MiB cache](specs/006-artwork.md) holds up to 769 covers.
-Nothing is written to the music folders.
+Artwork preparation leaves the music folders untouched.
 
 To try the [one-song demo](tests/fixtures/README.md) in an interactive
 emulator, place a copy of `tests/fixtures/demo/` beside the EBOOT as
@@ -152,7 +186,7 @@ silent. Without the demo, Now Playing shows your saved selection or the empty me
 | ○ | Up one folder, stay at the music root | Jump to Browse |
 | L / R | Playlist / Settings | Settings / Playlist |
 | SELECT | Exit this build | Exit this build |
-| START | Reserved for the context menu | Reserved for playback options |
+| START | Add songs or groups and manage playlists | Shuffle or choose a repeat mode |
 
 The **Browse** tab tries `ms0:/MUSIC/`, then `ms0:/PSP/MUSIC/`, then
 `MUSIC/` beside the program. The first directory that opens wins, even if
@@ -161,6 +195,15 @@ folders first. Playback follows the displayed order from the selected song
 and stops at the end. Browsing leaves that order intact. Selecting another
 file replaces the list. The browser shows the song, position and elapsed
 time. See the [folder playback review](specs/002-folder-playback.md).
+
+### Installing v0.1
+
+The [v0.1 package](release/YAPMP-v0.1.zip) contains the YAPMP folder.
+For a fresh installation with the Categories plugin, copy it to
+`PSP/GAME/TOOLS/YAPMP/` and open **Game → TOOLS → Yet Another PSP Media Player**.
+The system reads `DISC_VERSION=0.10`. With this package all runtime files
+live on the card. USB can stay disconnected. Press SELECT for a normal exit
+that saves your preferences and playback bookmark.
 
 On a homebrew-enabled PSP, install the EBOOT, `licenses/`, `codecs/`, `languages/`, `store/` and `themes/`
 together under `PSP/GAME/YAPMP/` for a new installation. When updating,
@@ -178,7 +221,7 @@ Edit the [Classic icons](src/themes/classic/icons/) or the [background
 PNGs](src/themes/classic/backgrounds/). Supply [independent folder, song and format drawings](specs/theme-design.md#selectable-icons)
 for normal and selected rows. Choose [edge smoothing](specs/theme-design.md#choose-icon-edges)
 in `src/themes/classic/theme.ini`. Run `./scripts/prepare-theme-assets.sh`
-or build normally. Copy the seven files in `release/themes/classic/` with
+or build normally. Copy the eight files in `release/themes/classic/` with
 the matching EBOOT. PSPLink gets the same files under `tmp/themes/classic/`.
 
 | Runtime file | Stored size | Destination |
@@ -189,6 +232,7 @@ the matching EBOOT. PSPLink gets the same files under `tmp/themes/classic/`.
 | `browse_a.rgb565` | 512 × 152 | Main RAM → page A for Browse |
 | `now_playing_a.rgb565` | 512 × 256 | Main RAM → same page A for Now Playing |
 | `now_playing_b.rgb565` | 512 × 61 | Main RAM → page B for Now Playing |
+| `menu_a.rgb565` | 512 × 128 | Permanent START menu backgrounds |
 | `colors.rgba8888` | 40 bytes | Text, meter and empty screen colors in main RAM |
 
 The [memory map](specs/functions/framebuffer.md#where-circle-lives)

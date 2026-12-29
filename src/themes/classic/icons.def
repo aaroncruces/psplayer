@@ -68,3 +68,12 @@ ICON(AC3,                 2,  0,  40, 20, 10, ui.icon_ac3)
 ICON(AC3_SELECTED,        2, 20,  40, 20, 10, ui.icon_ac3)
 ICON(FFMPEG,              2, 40,  70, 12, 10, ui.icon_ffmpeg)
 ICON(FFMPEG_SELECTED,     2, 52,  70, 12, 10, ui.icon_ffmpeg)
+ICON(M3U8,                2,  0, 120, 24,  8, ui.icon_m3u8)
+ICON(M3U8_SELECTED,       2, 24, 120, 24,  8, ui.icon_m3u8)
+/* Shorter M3U fits beside the two M3U8 drawings and beside MONO. */
+ICON(M3U,                 2, 48, 120, 16,  8, ui.icon_m3u)
+ICON(M3U_SELECTED,        2, 40, 100, 16,  8, ui.icon_m3u)
+/* The last 12 columns alongside the two VORBIS states, rows 60..69. */
+ICON(LOOP,                2, 52,  60, 12, 10, "")
+/* Fill the gap beside AAC. The 12 × 10 image ends just above M3U. */
+ICON(LOOP_ONE,            2, 52, 110, 12, 10, "")

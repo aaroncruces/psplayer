@@ -85,9 +85,10 @@ outside that texture. The same calculation applies to both buffers.
 The [background pages](../theme-design.md#reuse-background-vram-across-tabs)
 begin immediately after the two framebuffers. Page A takes 256 KiB
 and page B takes 64 KiB. The independent badge sheet follows page B at
-`0x0d8000` and ends before `0x0dc000`. It takes 16 KiB. Together with both
-screen buffers the renderer reserves **880 KiB**.
-This leaves **1,168 KiB outside these allocations**
+`0x0d8000` and ends before `0x0dc000`. It takes 16 KiB. The 128 KiB
+[menu sheet](../theme-design.md#context-menu-backgrounds) follows it and
+ends before `0x0fc000`. Including both screen buffers, the renderer
+reserves **1,008 KiB**. This leaves **1,040 KiB outside these allocations**
 in a 2 MiB planning budget. These numbers describe the layout. They do
 not measure free system memory.
 
@@ -207,7 +208,7 @@ is off for this test. Check the silver header and round keys in the
 
 ## `src/lib/graphics/framebuffer.c`
 
-### [`prepare_font`](../../src/lib/graphics/framebuffer.c#L298)
+### [`prepare_font`](../../src/lib/graphics/framebuffer.c#L309)
 
 The font describes each letter with eight rows of eight on/off dots. Expand
 a lit dot to white and an unlit dot to transparent. That gives the graphics
@@ -262,7 +263,7 @@ static void prepare_font(void) {
 
 </details>
 
-### [`finish_list`](../../src/lib/graphics/framebuffer.c#L345)
+### [`finish_list`](../../src/lib/graphics/framebuffer.c#L356)
 
 There are two separate events. First the CPU finishes writing all the
 instructions. Then the graphics chip finishes reading them and drawing.
@@ -284,7 +285,7 @@ static void finish_list(void) {
 
 </details>
 
-### [`read_atlas`](../../src/lib/graphics/framebuffer.c#L364)
+### [`read_atlas`](../../src/lib/graphics/framebuffer.c#L375)
 
 Imagine a truncated button file with 16,383 bytes. The last pixel
 needs two complete bytes. The read falls short, so we close the file,
@@ -321,7 +322,7 @@ static unsigned char *read_atlas(const char *path, size_t bytes) {
 
 </details>
 
-### [`upload_page`](../../src/lib/graphics/framebuffer.c#L408)
+### [`upload_page`](../../src/lib/graphics/framebuffer.c#L419)
 
 For buttons, row 1 begins 64 bytes after row 0 in the file and 1,024
 bytes later in video memory. Passing both row lengths in pixels lets
@@ -358,9 +359,9 @@ static void upload_page(const char *path, TexturePage *page, unsigned char *dest
 
 </details>
 
-### [`load_theme`](../../src/lib/graphics/framebuffer.c#L448)
+### [`load_theme`](../../src/lib/graphics/framebuffer.c#L460)
 
-Follow [the seven files](../theme-design.md#one-file-per-vram-page).
+Follow [the eight files](../theme-design.md#one-file-per-vram-page).
 Only the icon sheets go to VRAM at startup. The renderer keeps the
 palette and the background rows in main RAM. It fills the reserved VRAM
 pages when [the first screen draws](#select_backgrounds). If the last
@@ -394,6 +395,14 @@ static void load_theme(void) {
 	/* Visit every tab, even if an earlier one had a damaged file. */
 	for (size_t i = 0; i < TAB_COUNT; ++i) {
 		BackgroundTab *tab = tabs[i];
+		/* The menu starts just past the 64 × 128 badge sheet. Upload
+		 * once, then skip the retained copies used for tab switches. */
+		if (tab == &tab_MENU) {
+			unsigned char *after_badges = base + (LARGE_ROWS + SMALL_ROWS) * ROW_BYTES
+			                              + BADGE_WIDTH * BADGE_ROWS * PIXEL_BYTES;
+			upload_page(tab->path[0], &menu_page, after_badges);
+			continue;
+		}
 		/* Read A then B, stopping after the last required page. A zero
 		 * row count means this tab has no artwork on that page. */
 		for (int page = 0; page < PAGE_COUNT && tab->rows[page]; ++page) {
@@ -413,7 +422,7 @@ static void load_theme(void) {
 
 </details>
 
-### [`reserve_draw`](../../src/lib/graphics/framebuffer.c#L494)
+### [`reserve_draw`](../../src/lib/graphics/framebuffer.c#L514)
 
 The list holds both the instructions and the coordinates they use. Check how
 much space is left while the drawing is still in one piece. If it may not
@@ -437,7 +446,7 @@ static void reserve_draw(void) {
 
 </details>
 
-### [`framebuffer_rgb`](../../src/lib/graphics/framebuffer.c#L518)
+### [`framebuffer_rgb`](../../src/lib/graphics/framebuffer.c#L538)
 
 Think of four spaces of eight bits each in one integer. Red sits at the
 right, then green, then blue. The last space is filled with 255 for a fully
@@ -459,7 +468,7 @@ unsigned int framebuffer_rgb(unsigned char red, unsigned char green, unsigned ch
 
 </details>
 
-### [`framebuffer_begin_frame`](../../src/lib/graphics/framebuffer.c#L533)
+### [`framebuffer_begin_frame`](../../src/lib/graphics/framebuffer.c#L553)
 
 The CPU and the graphics chip can work at the same time. As the CPU adds
 commands, the chip can begin following them. Forget which picture we used in
@@ -488,7 +497,7 @@ void framebuffer_begin_frame(void) {
 
 </details>
 
-### [`framebuffer_init`](../../src/lib/graphics/framebuffer.c#L560)
+### [`framebuffer_init`](../../src/lib/graphics/framebuffer.c#L580)
 
 Each image occupies 512 slots per row times 272 rows times two bytes. The
 first begins at byte zero of video memory. The second begins 278,528 bytes
@@ -573,12 +582,14 @@ void framebuffer_init(void) {
 
 </details>
 
-### [`framebuffer_swap_buffers`](../../src/lib/graphics/framebuffer.c#L632)
+### [`framebuffer_swap_buffers`](../../src/lib/graphics/framebuffer.c#L655)
 
 The LCD reads the screen a row at a time. Changing pictures halfway down can
 leave the top of one and the bottom of another visible together. Let the
 chip finish its drawing, ask the PSP to exchange the pictures and wait for
 the gap between refreshes. That gap is called vertical blank.
+While typing, [let the PSP draw the keyboard](../playlist-menu.md#playlist_menu_overlay)
+after the player finishes drawing and before requesting the swap.
 
 <details>
 <summary>Read the full function</summary>
@@ -589,7 +600,7 @@ the previous front buffer. This preserves the LCD timing fix from the
 [original hardware check](../001-development-tools/navigation-review.md#preventing-partial-frames-on-the-psp-3000).
 
 ```c
-void framebuffer_swap_buffers(void) {
+void framebuffer_swap_buffers(FrameOverlay overlay) {
 	/* Take the first swap as an example. The drawing must finish
 	 * before A is safe to show. The display must also stop reading B
 	 * before B is safe to draw into.
@@ -604,6 +615,9 @@ void framebuffer_swap_buffers(void) {
 	 * Swap chooses the new display image. Waiting for vertical blank lets
 	 * the LCD switch before we draw over the old one. */
 	finish_list();
+	/* Let a system dialog add its own graphics to the completed frame.
+	 * A plain swap during HOLD must leave the screen completely black. */
+	if (overlay) overlay();
 	sceGuSwapBuffers();
 	sceDisplayWaitVblankStart();
 }
@@ -611,7 +625,7 @@ void framebuffer_swap_buffers(void) {
 
 </details>
 
-### [`framebuffer_shutdown`](../../src/lib/graphics/framebuffer.c#L659)
+### [`framebuffer_shutdown`](../../src/lib/graphics/framebuffer.c#L685)
 
 Main stops drawing first. Every frame ends with a swap that waits for any
 remaining graphics work. The GE can no longer read a tab's source,
@@ -645,7 +659,7 @@ void framebuffer_shutdown(void) {
 
 </details>
 
-### [`framebuffer_clear`](../../src/lib/graphics/framebuffer.c#L688)
+### [`framebuffer_clear`](../../src/lib/graphics/framebuffer.c#L714)
 
 If a new screen has much less text than the previous one, uncovered letters
 could still be in the drawing buffer. A clear gives every visible pixel a
@@ -677,7 +691,7 @@ void framebuffer_clear(unsigned int color) {
 
 </details>
 
-### [`framebuffer_fill_rect`](../../src/lib/graphics/framebuffer.c#L717)
+### [`framebuffer_fill_rect`](../../src/lib/graphics/framebuffer.c#L743)
 
 During HOLD, the last rectangle covers the visible 480 × 272 pixels.
 Its opacity is 112 out of 255, leaving about 56% of the picture.
@@ -731,7 +745,7 @@ void framebuffer_fill_rect(int x, int y, int width, int height, unsigned int col
 
 </details>
 
-### [`bind_page`](../../src/lib/graphics/framebuffer.c#L769)
+### [`bind_page`](../../src/lib/graphics/framebuffer.c#L795)
 
 Drawing a line of text uses many small areas of the same font picture. The
 chip can keep using that picture until we switch to a different one. A
@@ -801,7 +815,7 @@ static void bind_page(const TexturePage *page) {
 
 </details>
 
-### [`write_sprite`](../../src/lib/graphics/framebuffer.c#L830)
+### [`write_sprite`](../../src/lib/graphics/framebuffer.c#L856)
 
 A sprite is a rectangle the graphics chip draws from a picture. Suppose a
 letter starts at (8, 32) in the font and should appear at (100, 20). The
@@ -832,7 +846,7 @@ static void write_sprite(SpriteVertex *pair, int x, int y, const TextureRegion *
 
 </details>
 
-### [`framebuffer_draw_region`](../../src/lib/graphics/framebuffer.c#L863)
+### [`framebuffer_draw_region`](../../src/lib/graphics/framebuffer.c#L889)
 
 A 168-pixel cover becomes five strips 32 pixels wide and a last strip eight
 pixels wide. Each strip uses two corners, so this draw needs twelve corners
@@ -907,7 +921,7 @@ void framebuffer_draw_region(int x, int y, const TextureRegion *region) {
 
 </details>
 
-### [`select_backgrounds`](../../src/lib/graphics/framebuffer.c#L930)
+### [`select_backgrounds`](../../src/lib/graphics/framebuffer.c#L956)
 
 Start with a visible Browse list. R chooses the Now Playing header.
 Page A currently contains list rows, so the GE must copy the body and
@@ -968,7 +982,7 @@ static int select_backgrounds(const BackgroundTab *tab) {
 
 </details>
 
-### [`framebuffer_background`](../../src/lib/graphics/framebuffer.c#L989)
+### [`framebuffer_background`](../../src/lib/graphics/framebuffer.c#L1016)
 
 When the highlight moves from slot zero to slot one, the destination
 changes from row 51 to row 71. Both draws start at row zero of the same
@@ -986,6 +1000,16 @@ int framebuffer_background(ThemeBackground background, int x, int y) {
 	/* Unsigned comparison also rejects a negative index before we
 	 * borrow an owner or source rectangle from the map. */
 	if ((unsigned)background >= BACKGROUND_COUNT) return 0;
+	/* A menu uses its own sheet without switching the tab underneath.
+	 * Copy only the small rectangle descriptor, never the pixels. */
+	if (backgrounds[background].owner == &tab_MENU) {
+		/* A missing sheet leaves all menu strips on the color fallback. */
+		if (!menu_page.pixels) return 0;
+		TextureRegion strip = backgrounds[background].region;
+		strip.page = &menu_page;
+		framebuffer_draw_region(x, y, &strip);
+		return 1;
+	}
 	/* Never sample stale pixels when the incoming tab lacks a file.
 	 * The screen can safely use its built-in colors instead. */
 	if (!select_backgrounds(backgrounds[background].owner)) return 0;
@@ -998,7 +1022,7 @@ int framebuffer_background(ThemeBackground background, int x, int y) {
 
 </details>
 
-### [`framebuffer_icon`](../../src/lib/graphics/framebuffer.c#L1015)
+### [`framebuffer_icon`](../../src/lib/graphics/framebuffer.c#L1052)
 
 Look up Circle in the shared map. Its page is zero and its first pixel
 is 20 rows down the button page. At center (23, 261) its
@@ -1064,7 +1088,7 @@ flowchart LR
     gpu --> row["LCD row with number, note, name and badge"]
 ```
 
-### [`framebuffer_text`](../../src/lib/graphics/framebuffer.c#L1062)
+### [`framebuffer_text`](../../src/lib/graphics/framebuffer.c#L1099)
 
 First find how many complete characters fit before the right edge. Then make
 two corners for each one. For the word Play that is eight corners. Each pair
@@ -1131,7 +1155,7 @@ void framebuffer_text(int x, int y, const char *text, unsigned int color) {
 
 </details>
 
-### [`framebuffer_tab_header`](../../src/lib/graphics/framebuffer.c#L1132)
+### [`framebuffer_tab_header`](../../src/lib/graphics/framebuffer.c#L1169)
 
 Follow the underline from Now Playing to Playlist. The player header in
 page B stores the gray style on the left and the selected style on the

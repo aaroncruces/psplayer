@@ -3,7 +3,8 @@
 ## Current player
 
 The [current button table](../README.md#try-it-in-ppsspp) describes the
-development build. SELECT exits YAPMP during development. START currently does nothing. It is reserved for the context menu. In Browse, Cross pauses or resumes the highlighted song if it is already
+development build. SELECT exits YAPMP during development. START opens [playlist options](playlist-menu.md) at the top of Playlist. On a song or folder choose **Add to playlist** to see destinations. Only open saved mixes and the Now Playing shortcut offer **Remove from playlist**.
+Use Up and Down, Cross to add or Circle to cancel. In Browse, Cross pauses or resumes the highlighted song if it is already
 open. Square pauses or resumes even if the cursor is on another row.
 In Now Playing, Square stops the song. The [input reader](functions/controls.md)
 chooses the action before the screen handles it. The buttons are fixed in
@@ -21,14 +22,14 @@ Settings and back to Now Playing. L reverses that order. Pressing both
 together leaves the tab alone. Circle in Now Playing goes directly to Browse.
 Playlist accepts tab changes and SELECT. In [Settings](functions/settings.md#return-to-now-playing),
 Up and Down move one row. Right or Cross opens Display and confirms the
-chosen wait. Left or Circle cancels. Other categories are reserved. Cross resumes a restored time on
+chosen wait. Left or Circle cancels. Playback and Language use the same keys. Cross resumes a restored time on
 the matching Browse row or in Now Playing. Stop clears the saved time in RAM.
 
-[Idle return](003-now-playing.md#idle-return) applies to Browse and Playlist
-even before choosing a song. Holding any game button keeps the tab open.
+[Idle return](003-now-playing.md#idle-return) applies inside an open folder, album, playlist
+or queue while music plays. Both top-level lists stay open. Holding any game button keeps the tab open.
 The default wait after release is five seconds. Off keeps the screen
 open until the listener leaves it. Settings, Now Playing
-and future menu or modal interactions stay open.
+and the playlist menu stay open.
 
 Holding a button through a screen change produces no second press.
 The HOLD switch is read on each successful sample, even when no new
@@ -55,7 +56,7 @@ exit prompt from both tabs. Its future action is undecided.
 | Circle | Back or cancel | Back |
 | Square | Play or pause | Stop |
 | Triangle | Additional action when available | Track information |
-| START | Reserved | Reserved |
+| START | Add songs or groups and manage playlists | [Shuffle or choose a repeat mode](playlist-menu.md#shuffle-and-loop) when a queue exists |
 | PSP / HOME | System exit prompt | System exit prompt |
 | SELECT | Reserved | Reserved |
 | L / R | Previous or next tab | Previous or next tab |
@@ -64,7 +65,7 @@ exit prompt from both tabs. Its future action is undecided.
 | Analog stick | Fast scrolling | Reserved |
 
 Always open Now Playing. With no saved song, show **No song selected**. An open modal takes priority over the screen behind it.
-Seeking and the START menu are [deferred](../TODO.md#playback-controls-and-modes).
+Seeking and other context menus are [deferred](../TODO.md#playback-controls-and-modes).
 The analog stick is a candidate for seeking in Now Playing.
 
 The [physical HOLD switch](003-device-status.md#listening-with-hold)

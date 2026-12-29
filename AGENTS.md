@@ -60,6 +60,23 @@ reader can try and mention any behavior you could not verify.
    questions before starting another increment. If the user asks for
    documentation only, keep implementation and runtime behavior unchanged.
 
+## Test each change in order
+
+Repeat these steps for every feature, iteration and fix. Verify each
+changed behavior before handing the player to the user.
+
+1. **PPSSPP first.** Build and run targeted checks for each changed
+   behavior. A full regression suite is optional.
+2. **PSPLink second.** Exercise those same behaviors yourself on the
+   user's physical PSP. Inspect the actual results, including any
+   reported failure case. Launching the app alone proves only startup.
+3. **User last.** After your checks, give the user the regular player
+   with physical controls and the volume meter for their own verdict.
+
+If a fix changes the build, start again at step 1. Report results for
+each stage separately. If a platform cannot exercise a behavior, explain
+the limitation and mark that check pending.
+
 ## Personal testing on the user's PSP
 
 After every implementation, iteration and fix, give the user a turn with
@@ -76,7 +93,11 @@ them as much time as they need. Silence never counts as acceptance.
 Between personal tests, the user authorizes opening and closing YAPMP,
 moving through screens with USB input and taking screenshots. Verify
 saves, restarts and navigation yourself before asking about the look or
-feel. When an exit needs to save a preference, use the player's normal
+feel. Check each reported issue on hardware yourself where possible.
+For example, compare both normal and selected badges with the real file
+extensions and confirm the playback status before timing a pause.
+Keep automated playback checks separate from the listener’s turn.
+When an exit needs to save a preference, use the player's normal
 shutdown path and verify the resulting file before relaunching. Do not
 ask the user to drive these checks. Keep the listening session separate.
 
@@ -92,6 +113,17 @@ Record their feedback separately from automated checks. If the PSP is
 unavailable, mark the hands-on check pending. Offer the next build for
 another hands-on check after any fix. Only move on when the user accepts
 the result or explicitly asks to defer the check.
+
+## Keep every interface change editable
+
+For every screen, menu, confirmation, warning and status, add the wording to
+`src/languages/labels.def` and both `en.ini` and `es.ini`. Read it through
+the dictionary. Check both translations for missing keys, accents and fit.
+Keep artwork, icons, backgrounds and colors in the theme. Supply separate
+normal and selected drawings for selectable icons. Reuse existing theme
+assets when appropriate. Verify the packaged languages and theme in both
+the development and standalone builds. Keep these requirements in the
+feature review, including any checks that remain pending.
 
 ## Keep approved features in the standalone player
 
@@ -112,7 +144,9 @@ again about the connection. Verify the PSPLink prompt before sending commands.
 The user authorizes PSPLink resets whenever needed for development. A
 reset unloads other PSPLink modules too. Check for a fresh prompt and confirm
 the previous module unloaded before starting the next test.
-Ask the user to connect USB and start PSPLink only if needed. Keep sessions
+Ask the user to connect USB and start PSPLink only if needed. When launching a build from host0:/, remind the listener
+to keep USB connected. Artwork, settings and modules may still need the
+PC while music plays from the Memory Stick. Keep sessions
 short and stop only this checkout's host processes when done. Tell the user
 when it is safe to disconnect or power off. Ask before changing /etc/nixos.
 

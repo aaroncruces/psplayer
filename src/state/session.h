@@ -1,6 +1,6 @@
 /**
  * @file session.h
- * @brief Reopen the album you heard last, with the speakers silent.
+ * @brief Reopen the song and queue you heard last, with the speakers silent.
  *
  * Only main uses these calls. After the optional demo probe misses, call
  * session_scan(). If it returns one, pass the file worker's next folder
@@ -8,7 +8,13 @@
  * removed. Keep Now Playing empty and prepare the root list for Browse.
  *
  * A bookmark in store/session.ini contains [session], path and seconds.
- * For example, seconds=118 puts 01:58 on the clock. A missing INI lets
+ * Use loop=1 to repeat the queue or loop=one for the song. A missing key means
+ * play once. An edited queue also records its origin, one-based position and one
+ * numbered path per song. The worker reads those rows once on startup.
+ * Load settings before session_scan(). For song 3 at 01:58, the first
+ * choice selects song 1 at 00:00. The default selects song 3 at 00:00.
+ * Resume selects song 3 at 01:58. Opening without a playlist skips the
+ * bookmark entirely. A missing INI lets
  * the first run import an older session.bin. If the album still exists,
  * normal exit replaces that old save with the text version.
  *
@@ -20,21 +26,36 @@
 
 #include "files/music_folder.h"
 
+/** Main writes the bookmark here. Only the file worker loads the extra rows. */
+#define SESSION_FILE "store/session.ini"
+
+/**
+ * @brief Check whether a saved name can safely identify a local song.
+ *
+ * The worker uses this before opening an entry from an editable INI.
+ * A path such as MUSIC/../notes must be rejected before any card access.
+ * @param path Borrowed complete name, including its music root.
+ * @return One for a local, bounded name, zero for an unsafe or incomplete path.
+ */
+int session_music_path(const char *path);
+
 /**
  * @brief Ask the file worker to list the saved album.
  *
- * Call once at startup with the worker idle. A song can move from row
+ * Call once at startup with the worker idle. Opening without a playlist returns zero
+ * without opening the bookmark. A song can move from row
  * 2 to row 3, so the saved path must match a name in a new listing.
  * Invalid INI content leaves Now Playing empty and the file untouched.
  *
- * @return 1 if a folder reply is due, 0 for missing or unusable state.
+ * @return 1 if a folder reply is due, 0 to open Browse at the root.
  */
 int session_scan(void);
 
 /**
- * @brief Select the saved song and request its labels and cover.
+ * @brief Select the first or last played song and request its labels and cover.
  *
- * A match puts the Browse cursor on the song behind Now Playing. Poll
+ * A plain album also restores the Browse cursor. A saved queue has
+ * independent rows, so Browse starts at its own music root. Poll
  * again for the track details before showing Now Playing. No sound starts.
  *
  * @param album Finished listing from session_scan(), borrowed by the queue.
@@ -43,9 +64,10 @@ int session_scan(void);
 int session_restore(const MusicFolder *album);
 
 /**
- * @brief Remember the song that just started without writing to storage.
+ * @brief Record a confirmed start, shuffle, loop change or natural end in RAM.
  *
- * Call when the player reports actual playback. Moving the cursor or
+ * Call when playback begins and again after the final song clears the
+ * queue. Manual Stop keeps the selection. Moving the cursor or
  * unsuccessfully opening another song must leave this name alone.
  */
 void session_remember(void);
@@ -55,6 +77,7 @@ void session_remember(void);
  *
  * Call once after the workers stop. Restoring a song and exiting at the
  * same time without playback skips the write. A pending conversion is
- * saved even on a silent exit. A storage error never prevents shutdown.
+ * saved even on a silent exit. A finished queue leaves only [session]
+ * if a previous path needs clearing. A storage error never blocks exit.
  */
 void session_save(void);

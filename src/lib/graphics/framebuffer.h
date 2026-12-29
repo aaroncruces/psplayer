@@ -27,6 +27,8 @@
  * from Browse to Now Playing reuses two texture pages after buffer B.
  * The renderer keeps the original rows in RAM until shutdown. The
  * first call queues a copy only when the needed artwork changes.
+ * For a START menu, draw the tab first, then the menu header and rows.
+ * The menu has its own page so these calls leave the tab images in place.
  * A zero result asks you to use a fill and the default text colors.
  *
  * Initialize the graphics system once. For a changed screen, begin a frame,
@@ -80,7 +82,7 @@ typedef enum theme_background {
  *
  * Call on the main thread between begin and swap. For example, a selection
  * at y = 71 covers rows 71 through 90. Draw the song name afterwards.
- * Use only the active tab's regions in a frame. The first draw also
+ * Use the active tab's regions, then MENU strips over that tab. The first draw also
  * selects the proper label colors. If one required file is missing,
  * every region on that tab returns zero. Draw the built-in fills.
  *
@@ -184,12 +186,17 @@ void framebuffer_begin_frame(void);
  */
 void framebuffer_shutdown(void);
 
+/** Optional main-thread drawing by a PSP utility after our commands finish.
+ * The callback lives only for the duration of the swap. */
+typedef void (*FrameOverlay)(void);
+
 /**
  * @brief Show the completed picture at the start of the next screen refresh.
  *
  * Call after all screen elements have been drawn. The graphics chip has
  * finished reading this frame's textures by the time this returns. The
  * previous display area can take the next drawing.
+ * @param overlay Optional PSP utility drawing call, or NULL for a plain swap.
  *
  * @verbatim
  *                  Before swap     After the next vertical blank
@@ -198,7 +205,7 @@ void framebuffer_shutdown(void);
  *   Keys / symbols     A / B                   A / B
  * @endverbatim
  */
-void framebuffer_swap_buffers(void);
+void framebuffer_swap_buffers(FrameOverlay overlay);
 
 /**
  * @brief Paint the visible screen one solid color.

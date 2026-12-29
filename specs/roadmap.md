@@ -11,8 +11,8 @@ to keep track of deferred features. Adjust the order as we learn.
 
 [Now Playing opens first](003-now-playing.md#four-tab-navigation),
 followed by Playlist, Browse and Settings. [Settings](functions/settings.md#return-to-now-playing) now offers a
-display timer. Playlist is still a placeholder. The player keeps the
-current folder queue. Keep the
+display timer. [Playlist](playlist.md) discovers folders and local mixes. Opening
+a list keeps the current queue until a song is selected. Keep the
 [existing decoders](007-formats.md) working as navigation grows. Track
 [FFmpeg compatibility](ffmpeg-08.md#ffmpeg-fallback-compatibility) separately.
 The PSP-3000 [hands-on check](003-playback-tests.md#shared-tabs-and-exit-bookmarks) covered the shared tabs and playback after reopening.
@@ -38,5 +38,13 @@ the [architecture](architecture.md) for GPU rendering and thread ownership.
 Use the PSP-1000 budget throughout. Test in PPSSPP first and check for an
 existing PSPLink connection before requesting one for a hardware test.
 
-Keep normal folder order for [1.0](first-release.md). The [backlog](../TODO.md#playback-controls-and-modes)
-holds analog seeking, the START menu, repeat and shuffle. Video comes later.
+## Current listening priorities
+
+1. In Now Playing and its Playlist shortcut, use START to pick Off, Repeat playlist or Repeat song. Keep shuffle independent.
+2. Open song details with START on a track in Playlist or Browse. Show all available metadata for the highlighted song, even if another song is playing.
+3. Refresh and reindex albums and playlists at startup on a background thread. Reuse the last good index while scanning. Show progress in the footer alongside artwork preparation. Defer Genres, Artists and All Songs.
+4. Load a plain text `store/controls.ini` using the same editing workflow as the dictionaries. Keep the existing controls as defaults and the button prompts accurate.
+5. Then address suspend, wake and the HOLD-to-POWER grace period on hardware.
+
+Keep the [checklist](../TODO.md) for later refinements such as manual
+reordering, seeking and a remapping screen. Video comes later.

@@ -16,6 +16,8 @@
  * to the queue as Next, even if music continues beneath the folder list.
  * Slide HOLD back to the middle and the first good unlocked reading
  * wakes the display. A fresh button press works on the very next reading.
+ * START takes a whole reading on the player and both lists, even if Cross arrives with
+ * it. A second press closes the menu without changing songs.
  * The system power switch is handled separately from game controls.
  */
 #include "controls.h"
@@ -57,10 +59,11 @@ HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now) 
  * The first open reading restores the picture. Right already down at
  * that moment cannot skip a song, but a fresh press works immediately.
  *
+ * @param menu Nonzero when a context menu owns Cross and the arrows.
  * @param[out] sample Main's storage for the actions and switch position.
  * @return 1 when all fields are ready, 0 if the PSP supplied no reading.
  */
-int controls_read(InputSample *sample) {
+int controls_read(InputSample *sample, int menu) {
     /* Static storage starts at zero and survives a screen change. The
      * temporary pad belongs to this call and receives one PSP reading. */
     static unsigned int previous;
@@ -95,10 +98,17 @@ int controls_read(InputSample *sample) {
     if (!pressed) return 1;
 
     /* SELECT takes priority even if Cross arrived in the same reading.
-     * Return immediately so an exit never starts a song. START stays
-     * free for a future menu and pressing it alone takes no action. */
+     * Main lets the native keyboard use SELECT while entering text. */
     if (pressed & PSP_CTRL_SELECT) {
         sample->actions = ACTION_EXIT;
+        return 1;
+    }
+
+    /* The queue and both lists have context actions. Consume the reading
+     * before the shoulders or Cross can change the highlighted item. */
+    if (app_state.active_screen != SETTINGS &&
+        (pressed & PSP_CTRL_START)) {
+        sample->actions = ACTION_CONTEXT;
         return 1;
     }
 
@@ -113,9 +123,6 @@ int controls_read(InputSample *sample) {
         else if (shoulders == PSP_CTRL_RTRIGGER) sample->actions = ACTION_TAB_RIGHT;
         return 1;
     }
-    /* Playlist has no local commands yet. Global keys still work. */
-    if (app_state.active_screen == PLAYLIST) return 1;
-
     /* Settings uses arrows and face buttons without changing the song.
      * Back wins over Confirm so opposite directions cannot apply a
      * pending choice. Limit each reading to a single menu action. */
@@ -134,7 +141,10 @@ int controls_read(InputSample *sample) {
 
     /* On Now Playing, one command wins. Leaving takes priority over
      * Stop, then Play/Pause, then Previous and finally Next. */
-    if (app_state.active_screen == AUDIO_PLAYER) {
+    /* A modal over the player needs the same Up, Down, Cross and Back
+     * actions as Playlist. Let it use the list bindings below. Otherwise
+     * pressing Cross on Shuffle would pause the song instead. */
+    if (app_state.active_screen == AUDIO_PLAYER && !menu) {
         /* Circle is a shortcut to the existing browser. */
         if (pressed & PSP_CTRL_CIRCLE) sample->actions = ACTION_BACK;
         /* Stopping must win over replay when both face buttons go down. */
@@ -150,7 +160,7 @@ int controls_read(InputSample *sample) {
         return 1;
     }
 
-    /* In Browse a playback command can accompany navigation.
+    /* In Browse and Playlist a playback command can accompany navigation.
      * |= adds a request without erasing earlier ones from this reading. */
     if (pressed & PSP_CTRL_SQUARE) sample->actions |= ACTION_PLAY_PAUSE;
     /* Triangle stops playback. Do not also enter a folder if the thumb

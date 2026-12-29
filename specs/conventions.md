@@ -6,12 +6,15 @@ Work on one small, testable part of a subsystem at a time.
 
 1. Before coding, explain the behavior, how it fits into the subsystem,
    and how we will verify it.
-2. Implement the change and run the relevant checks.
+2. Implement the change. For every feature, iteration and fix, first
+   test each changed behavior in PPSSPP. Then verify it yourself on the
+   physical PSP through PSPLink before the user's turn. Targeted tests
+   are sufficient. Follow the [testing order](../AGENTS.md#test-each-change-in-order).
 3. In the review, show each new or changed function in full, one at a
    time, with its name and a source link. Use the actual implementation.
    Explain how the functions call each other and point out any important
    C or PSP details.
-4. Report the automated results separately. After every implementation,
+4. Report PPSSPP and PSPLink results separately. After every implementation,
    iteration and fix, let the user try the build on their own PSP. Leave
    the session open and undisturbed until they finish. Ask how it looked,
    sounded or felt to use. Keep acceptance pending until they give their

@@ -3,6 +3,17 @@
  * @brief Let the listener browse folders and choose songs without
  *        interrupting playback.
  *
+ * Playlist borrows the same song rows. A separate cursor remembers its
+ * open list, so browsing a different album never moves the highlight here.
+ * Press START at the top level to edit playlists or on a folder or song in either
+ * list to add it to a mix. Creating or deleting a mix
+ * moves only mix pointers. Now Playing and the saved list can change
+ * independently without moving the current playback position.
+ * First open a collection to inspect it. Only selecting a song replaces
+ * the playing order. Now Playing at the top of Playlist opens the rows
+ * already held by playback. With no song yet, the first ordinary mix or
+ * album takes its place. An empty mix still allows Circle back to the list.
+ *
  * Open Files and think of three different positions. selected is the row
  * under the blue highlight. first is the row at the top of the visible list.
  * app_state.queue.position is the song playing, possibly in a different
@@ -31,9 +42,12 @@
 #include "state/language.h"
 #include "file_browser_screen.h"
 #include "tab_bar.h"
+#include "playlist_menu.h"
 #include "song_badges.h"
 
 #include "files/file_worker.h"
+#include "files/collections.h"
+#include "audio/cover.h"
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -61,14 +75,23 @@
 /* folder is our own copy of the directory name. listing is just the
  * address of the completed rows. When that memory goes back to the reader
  * we set listing to NULL so no button can accidentally use old rows. */
-static const MusicFolder *listing;
+typedef struct list_cursor {
+    const MusicFolder *listing; /* Borrowed until the next scan for this tab. */
+    int selected, first; /* Zero-based highlight and first visible line. */
+    FolderNotice notice; /* Translated only when drawing. */
+} ListCursor;
+
+static ListCursor browser, songs; /* Main owns both for the entire launch. */
+static int inside; /* Playlist is showing songs or waiting for them. */
+/* Keep the ordinary index stable when the first song creates a shortcut.
+ * -1 stands just above item 0 and never indexes the catalog. */
+static int collection_row = -1;
+static int collection_first; /* Top visible line including section headings. */
 static char folder[MUSIC_PATH_SIZE] = MUSIC_ROOT;
 /* One path remembers several levels. The folder's terminating zero
  * becomes the slash, so the filename still has its full 256 bytes.
  * This array starts empty and belongs to main for the whole session. */
 static char last_item[MUSIC_PATH_SIZE + TRACK_NAME_SIZE];
-static int selected, first; /* Zero-based cursor and first visible row. */
-static FolderNotice notice; /* Keep the cause until the next scan, even across language changes. */
 
 /**
  * @brief Return to the folder the listener was browsing.
@@ -80,7 +103,7 @@ static FolderNotice notice; /* Keep the cause until the next scan, even across l
  */
 void file_browser_resume(void) {
     /* The demo can enter Now Playing before the first directory scan. */
-    if (!listing || !listing->count) file_browser_open();
+    if (!browser.listing || !browser.listing->count) file_browser_open();
 }
 
 /**
@@ -97,9 +120,12 @@ void file_browser_open(void) {
      * question mark below chooses what to show if the request itself
      * failed. A saved error code allows file_browser_ready() to return
      * true right away. */
-    listing = NULL;
-    selected = first = 0;
-    notice = file_worker_scan(folder_queue_scan_target(), folder)
+    /* A new scan supersedes an unfinished request on the other tab.
+     * If no songs arrived yet, return that tab to its highlighted album. */
+    if (inside && !songs.listing) inside = 0;
+    browser.listing = NULL;
+    browser.selected = browser.first = 0;
+    browser.notice = file_worker_scan(folder_queue_scan_target(songs.listing), folder, BROWSE_FOLDER)
         ? FOLDER_OK : FOLDER_OPEN_ERROR;
 }
 
@@ -152,20 +178,28 @@ static int remembered_row(const MusicFolder *rows) {
  * @param result Static listing safe to read until the next open.
  */
 void file_browser_accept(const MusicFolder *result, int row) {
+    /* A reply belongs to the tab that requested it, even after a shoulder
+     * press. Ignore a list closed with Circle while the scan was running. */
+    if (result->kind != BROWSE_FOLDER) {
+        /* An earlier scan can finish after Back and a visit to Now
+         * Playing. Only a tab still waiting needs those rows. */
+        if (inside && !songs.listing) songs = (ListCursor){.listing = result, .notice = result->notice};
+        return;
+    }
     int match = remembered_row(result);
     /* Zero is a real match on the first row. Only -1 means no match. */
     if (match >= 0) row = match;
     /* Put a restored row back inside the eight visible slots. Row 9
      * needs rows 2 through 9. Empty lists keep both indices at zero. */
-    selected = row;
-    first = row < ROWS ? 0 : row - ROWS + 1;
-    listing = result;
-    strcpy(folder, listing->path);
-    notice = listing->notice;
+    browser.selected = row;
+    browser.first = row < ROWS ? 0 : row - ROWS + 1;
+    browser.listing = result;
+    strcpy(folder, browser.listing->path);
+    browser.notice = browser.listing->notice;
 }
 
 /**
- * @brief Tell main whether Files has something safe to draw.
+ * @brief Tell main when to start the idle countdown for a list.
  *
  * An empty directory has a real list with a count of zero. A scan still
  * running has no list at all. We also want to show a message if the scan
@@ -174,10 +208,35 @@ void file_browser_accept(const MusicFolder *result, int row) {
  * @return 1 for a completed scan or immediate error, 0 while waiting.
  */
 int file_browser_ready(void) {
+    /* Delay the idle timer until the listener can actually use this list. */
+    if (app_state.active_screen == PLAYLIST)
+        return collections_ready() && (!inside || songs.listing || songs.notice);
     /* Either a completed list or a message is enough. The double vertical
      * bar means "or". With neither one ready, the previous picture stays
      * on the LCD. */
-    return listing != NULL || notice != FOLDER_OK;
+    return browser.listing != NULL || browser.notice != FOLDER_OK;
+}
+
+/**
+ * @brief Let an open list return to the song after a quiet interval.
+ *
+ * Highlighting Live in MUSIC still means the listener is choosing a
+ * folder. Right opens MUSIC/Live. Only after the worker returns those
+ * rows may the timer run. Playlist keeps a separate cursor, so leaving
+ * Live open in Browse cannot start a countdown on the Playlist root.
+ *
+ * @return One inside an open folder, album, mix or queue with no error.
+ */
+int file_browser_idle_allowed(void) {
+    /* A saved mix may live directly under MUSIC. The inside flag tells
+     * us whether the listener actually opened it, regardless of path. */
+    if (app_state.active_screen == PLAYLIST)
+        return inside && songs.listing && songs.notice == FOLDER_OK;
+    /* Check each supported music location. A relative path is possible
+     * in development. A scan in progress or a warning needs to stay put. */
+    return app_state.active_screen == FILE_BROWSER && browser.listing &&
+           browser.notice == FOLDER_OK && strcmp(folder, MUSIC_ROOT) &&
+           strcmp(folder, PSP_MUSIC_ROOT) && strcmp(folder, "MUSIC");
 }
 
 /**
@@ -187,14 +246,120 @@ int file_browser_ready(void) {
  * the next row changes Cross back to Open. Returning to the paused song
  * brings back Resume even if we have left and reopened its folder.
  *
+ * @param listing Borrowed song list, NULL while waiting.
+ * @param selected Row under this tab's highlight.
  * @param status Playback state for this input or drawing pass.
  * @return 1 to toggle pause, 0 to open the row normally.
  */
-static int can_toggle_selected(PlaybackState status) {
+static int can_toggle_selected(const MusicFolder *listing, int selected, PlaybackState status) {
     /* A stopped song still has a name, but its decoder has closed.
      * Only compare the highlighted file when sound can pause or resume. */
     return (status == PLAYBACK_PLAYING || status == PLAYBACK_PAUSED) &&
            folder_queue_matches(listing, selected);
+}
+
+/* Main computes this small map from the published counts. A line includes
+ * headings, an item is selectable. With two mixes and two albums,
+ *
+ *   line     0         1       2       3      4      5       6       7
+ *          [Playing] Queue  [Lists]  Walk   Work  [Albums] Jazz    Pop
+ *   item              -1               0      1              2       3
+ *   first mix -------------------------^   first album ------^
+ */
+typedef struct collection_layout {
+    const MusicFolder *queue; /* Borrowed for this input or drawing pass. */
+    int mixes, albums; /* First selectable line of each group, past its heading. */
+    int headings, lines; /* Label ordinary sections when there is more than one. */
+} CollectionLayout;
+
+/**
+ * @brief Leave room for the current order without changing the saved catalog.
+ *
+ * Both keys and drawing need the same line numbers. An album alone starts
+ * at line zero. Add a queue and the first three lines become its heading,
+ * the shortcut and the Albums heading. Only the album moves to line three.
+ * @return Positions for this pass. Call only after startup published the names.
+ */
+static CollectionLayout collection_layout(void) {
+    CollectionLayout map = {.queue = folder_queue_current()};
+    int albums = collections.count - collections.mixes;
+    /* An empty group takes no heading. A lone queue keeps its own label. */
+    map.headings = map.queue || (collections.mixes && albums);
+    map.mixes = (map.queue ? 2 : 0) + (map.headings && collections.mixes);
+    map.albums = map.mixes + collections.mixes + (map.headings && albums);
+    map.lines = map.albums + albums;
+    return map;
+}
+
+/**
+ * @brief Locate the blue highlight without ever selecting a heading.
+ *
+ * Ordinary item numbers count mixes first. Subtracting the mix count
+ * gives the offset within Albums. For two mixes, item 2 is album zero.
+ * @param map Layout for the current root screen.
+ * @param item Catalog index or -1 for the shortcut.
+ * @return Absolute line before scrolling, counting from zero.
+ */
+static int collection_line(CollectionLayout map, int item) {
+    /* The shortcut always follows its own heading on line zero. */
+    if (item < 0) return 1;
+    /* Each starting line already accounts for any headings above it. */
+    return item < collections.mixes ? map.mixes + item : map.albums + item - collections.mixes;
+}
+
+/**
+ * @brief Open the actual playing order or request a different list.
+ *
+ * A restored song is selectable even before the decoder starts. Cross on
+ * its shortcut borrows the rows directly. Cross on a regular album still
+ * asks the file thread to read it. Neither action starts sound.
+ * @param actions Main's navigation bits, or zero to refit the window on Back.
+ * @return One if a row moved or a song list opened, zero at a boundary.
+ */
+static int update_collections(unsigned int actions) {
+    /* The worker may still be sorting. Back has no parent here. */
+    if (!collections_ready() || (actions & ACTION_BACK)) return 0;
+    CollectionLayout map = collection_layout();
+    /* The shortcut can disappear while an album ends. Resolve the
+     * visible selection before opening options, even on an empty card. */
+    if (!map.queue && collection_row < 0) collection_row = 0;
+    /* Create remains available when there are no saved lists or songs. */
+    if (actions & ACTION_CONTEXT) return playlist_menu_update(actions, collection_row, 1);
+    /* Without a queue or discovered music even Cross has no destination. */
+    if (!map.lines) return 0;
+    int top = map.queue ? -1 : 0;
+    int old = collection_row;
+    /* Only a real shortcut lets Up move above catalog item zero. */
+    if ((actions & ACTION_UP) && collection_row > top) --collection_row;
+    /* Count is one past the last valid row, even with a shortcut. */
+    if ((actions & ACTION_DOWN) && collection_row + 1 < collections.count) ++collection_row;
+    int line = collection_line(map, collection_row);
+    /* Keep the heading visible at the top. */
+    if (collection_row == top) collection_first = 0;
+    /* Scroll just enough to reveal the new highlight at either edge. */
+    if (line < collection_first) collection_first = line;
+    /* For example, line 8 needs a window beginning at line 1. */
+    if (line >= collection_first + ROWS) collection_first = line - ROWS + 1;
+    /* Moving alone never changes the playing queue. */
+    if (!(actions & (ACTION_CONFIRM | ACTION_OPEN_FOLDER))) return old != collection_row;
+    inside = 1;
+    /* A queue borrowed from Browse can begin with directories. Skip
+     * those rows so position 2 after three folders opens entry 4.
+     * For position 9 start at song 2 to fit song 9 in the eighth slot. */
+    if (collection_row < 0) {
+        int start = map.queue->directories;
+        int offset = app_state.queue.position - 1;
+        songs = (ListCursor){.listing = map.queue, .selected = start + offset,
+                             .first = start + (offset < ROWS ? 0 : offset - ROWS + 1)};
+        /* The queue already holds the exact order, including repeats. */
+        return 1;
+    }
+    songs = (ListCursor){0};
+    FolderKind kind = collection_row < collections.mixes ? CUSTOM_LIST : ALBUM_FOLDER;
+    /* Protect Browse and the playing queue until the new songs arrive. */
+    if (!file_worker_scan(folder_queue_scan_target(browser.listing), collections_path(collection_row), kind))
+        songs.notice = FOLDER_OPEN_ERROR;
+    return 1;
 }
 
 /**
@@ -204,6 +369,7 @@ static int can_toggle_selected(PlaybackState status) {
  * are waiting for rows. With a list, Up and Down move the highlight first.
  * If it would leave the window, move the window just enough to keep it
  * visible. Cross acts on any resulting row. Right accepts folders only.
+ * START uses the highlighted song even if a different one is playing.
  *
  * Choosing a song leaves Files open. The bottom line changes to show what is
  * playing. Main handles the request to show that song before calling us,
@@ -213,6 +379,22 @@ static int can_toggle_selected(PlaybackState status) {
  * @return 1 for a changed view or a new selection, 0 for no visible action.
  */
 int file_browser_screen_update(unsigned int actions) {
+    int playlist = app_state.active_screen == PLAYLIST;
+    /* The top level chooses a list. Its rows can never start a song. */
+    if (playlist && !inside) return update_collections(actions);
+    ListCursor *view = playlist ? &songs : &browser;
+    /* A private queue may have replaced the original album while
+     * Browse was active. Rebind its shortcut before accepting input. */
+    if (playlist && collection_row < 0 && songs.listing != folder_queue_current()) file_browser_sync_queue();
+    /* Leave the mix without changing Browse or the playing queue. */
+    if (playlist && (actions & ACTION_BACK)) {
+        inside = 0;
+        songs = (ListCursor){0};
+        /* Playing the first song may have inserted two lines above
+         * this album. Keep its highlight in the eight visible slots. */
+        update_collections(0);
+        return 1;
+    }
     /* Handle Back before looking at the rows. Even a slow or empty
      * folder has a path we can use to find its parent. */
     if (actions & ACTION_BACK) {
@@ -226,12 +408,12 @@ int file_browser_screen_update(unsigned int actions) {
         /* Save the highlighted name before the worker can reuse the
          * rows. Leave an existing match alone. Going up twice from
          * Jazz/Dawn.mp3 must not shorten that memory to just Jazz. */
-        if (listing && listing->count) {
+        if (view->listing && view->listing->count) {
             /* A different selection replaces the last path. Both names
              * fit by construction, including the slash and final zero. */
-            if (remembered_row(listing) != selected) {
+            if (remembered_row(view->listing) != view->selected) {
                 snprintf(last_item, sizeof(last_item), "%s/%s",
-                         folder, listing->entries[selected].name);
+                         folder, view->listing->entries[view->selected].name);
             }
         } else {
             /* An empty or loading list has no selected name to append. */
@@ -250,45 +432,61 @@ int file_browser_screen_update(unsigned int actions) {
     /* A missing or empty list has no row zero to select. For a real list
      * keep the old selection in previous so we can tell main if the blue
      * highlight moved. */
-    if (!listing || !listing->count) return 0;
-    int count = listing->count;
-    int previous = selected;
-    /* At row zero there is no row above. Only subtract one when we are
-     * below the top. */
-    if ((actions & ACTION_UP) && selected > 0) selected--;
+    if (!view->listing || !view->listing->count) return 0;
+    /* The menu copies the folder or song path now. An automatic track change can
+     * then release a borrowed queue without changing what we save. */
+    if (actions & ACTION_CONTEXT) {
+        /* A shortcut can borrow the very same rows as a saved mix.
+         * Choose by the open screen, never by guessing from a filename. */
+        int source = playlist && collection_row < collections.mixes ? collection_row : -2;
+        return playlist_menu_song(view->listing, view->selected, source);
+    }
+    int count = view->listing->count;
+    int previous = view->selected;
+    /* Browse shows directories. A Playlist opened from its queue begins
+     * at the first song and must never navigate into a directory. */
+    int top = playlist ? view->listing->directories : 0;
+    /* Stop Up at the first visible choice even when top is greater than zero. */
+    if ((actions & ACTION_UP) && view->selected > top) view->selected--;
     /* Moving down is valid only when the next row exists. count is one past
      * the final valid index. */
-    if ((actions & ACTION_DOWN) && selected + 1 < count) selected++;
+    if ((actions & ACTION_DOWN) && view->selected + 1 < count) view->selected++;
     /* Keep the cursor inside [first, first + ROWS). Scrolling down places
      * the selection in the last visible slot. */
-    if (selected < first) first = selected;
+    if (view->selected < view->first) view->first = view->selected;
     /* With first at 0, the eight visible rows are 0 through 7. Moving to
      * row 8 should make first equal to 1. The +1 is what keeps the newly
      * selected row inside the window. */
-    if (selected >= first + ROWS) first = selected - ROWS + 1;
+    if (view->selected >= view->first + ROWS) view->first = view->selected - ROWS + 1;
     /* Right and Cross share the path checks and scan for a folder. */
     if (actions & (ACTION_CONFIRM | ACTION_OPEN_FOLDER)) {
-        const MusicEntry *entry = &listing->entries[selected];
+        const MusicEntry *entry = &view->listing->entries[view->selected];
         /* The folder field is zero for a song. The ! flips that to true,
          * so this branch handles music. Only directories reach the
          * path-building code below. */
         if (!entry->folder) {
             /* Right alone must never start, pause or replace a song. If a
              * diagonal press also moved the highlight, redraw just for that. */
-            if (!(actions & ACTION_CONFIRM)) return selected != previous;
+            if (!(actions & ACTION_CONFIRM)) return view->selected != previous;
             /* A second Cross on the same file should leave its decoder
              * and playback position intact. Stopped, finished and failed
              * selections must still be able to start normally below. */
-            if (can_toggle_selected(mp3_state())) {
+            if (can_toggle_selected(view->listing, view->selected, mp3_state())) {
                 mp3_toggle_pause();
-                notice = FOLDER_OK;
+                view->notice = FOLDER_OK;
                 /* Redraw the status and key legend without reloading tags. */
                 return 1;
             }
             /* Give the queue the whole list and the selected row. Success
              * clears any old message. Failure displays the browser's
              * existing warning. */
-            notice = folder_queue_start(listing, selected) ? FOLDER_OK : FOLDER_LONG_PATH;
+            view->notice = folder_queue_start(view->listing, view->selected) ? FOLDER_OK : FOLDER_LONG_PATH;
+            /* A new selection from Browse gives the shortcut first
+             * focus. Leave a separately opened Playlist album alone. */
+            if (!playlist && !inside && view->notice == FOLDER_OK) {
+                collection_row = -1;
+                collection_first = 0;
+            }
             /* Stay in Files and request a redraw of the playback summary.
              * Return here so the code below cannot mistake the song for a
              * folder. */
@@ -302,8 +500,8 @@ int file_browser_screen_update(unsigned int actions) {
         if (snprintf(path, sizeof(path), "%s/%s", folder, entry->name) >= (int)sizeof(path)) {
             /* If the warning is already on screen, the only reason to
              * draw again is that Up or Down moved the highlight. */
-            if (notice == FOLDER_LONG_PATH) return selected != previous;
-            notice = FOLDER_LONG_PATH;
+            if (view->notice == FOLDER_LONG_PATH) return view->selected != previous;
+            view->notice = FOLDER_LONG_PATH;
         } else {
             /* Only a complete path replaces the current one. Opening it
              * also replaces the row that entry points to. */
@@ -314,7 +512,128 @@ int file_browser_screen_update(unsigned int actions) {
         return 1;
     }
     /* Moving the highlight also covers any corresponding scroll. */
-    return selected != previous;
+    return view->selected != previous;
+}
+
+/**
+ * @brief Find a queued album's miniature even when Browse supplied the rows.
+ *
+ * Two artists may both have an album called Live. Compare the full folder
+ * path. Remember the last successful index so regular redraws need only
+ * one comparison. Album slots stay in place until shutdown.
+ * @param path Borrowed album directory from the playing order.
+ * @return Published index or -1 when a full catalog left this album out.
+ */
+static int queued_album(const char *path) {
+    static int last = -1; /* Main remembers one index, never a reusable folder address. */
+    /* Verify the name in case the listener started a different album. */
+    if (last >= 0 && !strcmp(path, collections.paths[last])) return last;
+    /* Skip mixes and try one album per pass until a match or the end. */
+    for (int i = 0; i < collections.albums; ++i) {
+        /* Save the match for next frame and stop looking immediately. */
+        if (!strcmp(path, collections.paths[i])) {
+            last = i;
+            return i;
+        }
+    }
+    /* The folder icon is still safe for an unindexed album. */
+    return -1;
+}
+
+/**
+ * @brief Draw one section heading or one selectable Playlist row.
+ *
+ * When Loop is on, keep its icon beside Now Playing. Centering the
+ * whole label and icon together keeps the two horizontal rules equal.
+ *
+ * The shortcut uses the same drawings as the ordinary rows below it.
+ * Its path comes from the playing order, so moving through Browse cannot
+ * replace a mix badge with the current song's album cover.
+ * @param line Visual line including headings, counted from zero.
+ * @param y Top LCD pixel of the 20-pixel row.
+ * @param active One for the highlighted item.
+ * @param map First item lines and the queue for this frame.
+ */
+static void draw_collection(int line, int y, int active, CollectionLayout map) {
+    const char *text = NULL; /* A missing caption means this is a selectable row. */
+    /* Each present section puts its label just above the first item.
+     * Check the group size so a missing group cannot steal another line. */
+    if (map.queue && !line) text = ui.now_playing;
+    /* A lone ordinary group has no heading. */
+    if (map.headings && collections.mixes && line == map.mixes - 1) text = ui.playlists;
+    /* Albums occupy the remaining lines, if any. */
+    if (map.headings && map.albums < map.lines && line == map.albums - 1) text = ui.albums;
+    /* Only the first heading can show a repeat symbol. */
+    if (text) {
+        /* The loop belongs only to the very first heading. Center the
+         * words and icon as one group so the two rules stay balanced.
+         *   rule | 12 gap | title | 5 gap | 12 icon | 12 gap | rule */
+        int loop = map.queue && !line && app_state.repeat != REPEAT_OFF;
+        int width = 7 * (int)strlen(text); /* One byte per translated glyph. */
+        int x = (480 - width - (loop ? 17 : 0)) / 2;
+        framebuffer_fill_rect(14, y + 10, x - 26, 1, MUTED);
+        framebuffer_fill_rect(492 - x, y + 10, x - 26, 1, MUTED);
+        framebuffer_text(x, y + 6, text, MUTED);
+        /* Icon coordinates name its center, six pixels beyond the gap. */
+        if (loop) {
+            /* The same 12-pixel slot fits plain arrows or arrows with a 1. */
+            ThemeIcon icon = app_state.repeat == REPEAT_ONE ? ICON_LOOP_ONE : ICON_LOOP;
+            framebuffer_icon(icon, x + width + 11, y + 10);
+        }
+        return;
+    }
+    /* For a shortcut the path and kind are known even if the catalog
+     * filled up. Only an album picture needs its ordinary catalog index. */
+    int shortcut = map.queue && line == 1;
+    int mix = shortcut ? map.queue->kind == CUSTOM_LIST : line < map.albums;
+    int index = -1; /* A shortcut to a mix needs no catalog lookup. */
+    const char *path;
+    /* A shortcut always names the source of the queue. */
+    if (shortcut) {
+        path = map.queue->path;
+        /* An edited or restored queue keeps its original label. Look
+         * at the suffix to keep the M3U badge without linking the file. */
+        if (map.queue->kind == RAM_QUEUE) {
+            const char *dot = strrchr(path, '.');
+            mix = dot && (!strcasecmp(dot, ".m3u8") || !strcasecmp(dot, ".m3u"));
+        }
+        /* Only folders have cached album pictures. */
+        if (!mix) index = queued_album(path);
+    } else {
+        /* A mix has a visible item number. A thumbnail always uses the
+         * same album slot even when the playlist count changes. */
+        index = mix ? line - map.mixes : line - map.albums;
+        path = mix ? collections_path(index) : collections.paths[index];
+    }
+    const char *slash = strrchr(path, '/');
+    const char *name = slash ? slash + 1 : path;
+    TextureRegion tile; /* Only a successful lookup initializes these coordinates. */
+    int limit = 58; /* Keep seven-pixel letters clear of the arrow at x=460. */
+    /* Hide the extension in the caption. The stored path stays intact. */
+    if (mix) {
+        const char *dot = strrchr(name, '.');
+        /* A long title still needs the same margin as an album. */
+        if (dot && dot > name && dot - name < limit) limit = dot - name;
+        /* Discovery accepts both extensions in any letter case. Read
+         * the real suffix before clipping the caption. Walk.M3U and
+         * Walk.m3u8 must stay distinguishable even on the blue row. */
+        if (dot && !strcasecmp(dot, ".m3u")) {
+            framebuffer_icon(active ? ICON_M3U_SELECTED : ICON_M3U, 20, y + 10);
+        } else {
+            /* The only other extension admitted by the scan is M3U8. */
+            framebuffer_icon(active ? ICON_M3U8_SELECTED : ICON_M3U8, 20, y + 10);
+        }
+    } else if (index >= 0 && cover_tile(index, line, &tile)) {
+        /* Two pixels of breathing space remain above and below the picture. */
+        framebuffer_draw_region(12, y + 2, &tile);
+    } else {
+        /* A missing or pending picture never hides the album name. */
+        framebuffer_icon(active ? ICON_FOLDER_SELECTED : ICON_FOLDER, 20, y + 10);
+    }
+    char label[59]; /* Up to 58 bytes and the terminating zero. */
+    snprintf(label, sizeof(label), "%.*s", limit, name);
+    framebuffer_text(40, y + 6, label, active ? SELECTED_TEXT : INK);
+    framebuffer_text(460, y + 6, ui.arrow, active ? SELECTED_TEXT : ACCENT);
 }
 
 /**
@@ -357,9 +676,31 @@ void file_browser_screen_render(void) {
      * and saves the letters' positions. We can therefore reuse the same
      * 66 bytes for the next row. */
     char line[66];
-    /* If the worker could not start, render an empty list and the notice. */
-    int count = listing ? listing->count : 0;
-    int truncated = listing && listing->truncated;
+    /* Use the same geometry and footer in both tabs. A root has no
+     * MusicFolder. Never read its counters while the worker sorts them. */
+    int playlist = app_state.active_screen == PLAYLIST;
+    /* A new song chosen in Browse can have replaced the shortcut’s
+     * old rows. Refresh before drawing, even before the first key. */
+    if (playlist && songs.listing != folder_queue_current()) file_browser_sync_queue();
+    int root = playlist && !inside;
+    const ListCursor *view = playlist ? &songs : &browser;
+    const MusicFolder *listing = view->listing;
+    FolderNotice notice = view->notice;
+    int ready = file_browser_ready();
+    /* Keep published names untouched. A shortcut adds one selectable
+     * item. A Browse queue can include folders before the first song,
+     * so keep absolute row numbers for drawing but omit folders in 2/8. */
+    CollectionLayout map = root && ready ? collection_layout() : (CollectionLayout){0};
+    int extra = map.queue != NULL;
+    int skip = playlist && listing ? listing->directories : 0;
+    int count = root && ready ? collections.count + extra : listing ? listing->count - skip : 0;
+    int truncated = root && ready ? collections.truncated : listing && listing->truncated;
+    /* Before any press, -1 means start at the top even with no queue. */
+    int item = !extra && collection_row < 0 ? 0 : collection_row;
+    int selected = root ? item + extra : view->selected;
+    int first = root ? collection_first : view->first;
+    int highlight = root && count ? collection_line(map, item) : selected;
+    int lines = root ? map.lines : count + skip;
     /* The three fixed regions and eight row pictures cover all 272
      * lines. When the page is missing, start with a white screen and
      * rebuild the tabs and footer. Both paths erase the previous list.
@@ -377,7 +718,7 @@ void file_browser_screen_render(void) {
          * names. Each pass advances one slot, stopping after slot seven. */
         for (int slot = 0; slot < ROWS; ++slot) {
             /* With no entries there is no selection, even in slot zero. */
-            int active = count && first + slot == selected;
+            int active = count && first + slot == highlight;
             ThemeBackground row = active ? BACKGROUND_BROWSE_SELECTION : BACKGROUND_BROWSE_NORMAL;
             framebuffer_background(row, 0, LIST_TOP + slot * ROW_HEIGHT);
         }
@@ -389,9 +730,11 @@ void file_browser_screen_render(void) {
 
     /* Show the last folder name even on a deeply nested path. A local
      * MUSIC has no slash. Keep the full path intact for playback. */
-    const char *slash = strrchr(folder, '/');
-    /* Keep the last 118 pixels for the two direction keys and counter. */
-    snprintf(line, sizeof(line), "%.49s", slash ? slash + 1 : folder);
+    /* Use the mix name or album directory without disturbing Browse. */
+    const char *title = !playlist ? folder : root ? ui.music :
+                        listing ? listing->path : collections_path(collection_row);
+    const char *slash = strrchr(title, '/');
+    snprintf(line, sizeof(line), "%.49s", slash ? slash + 1 : title);
     framebuffer_text(12, 35, line, INK);
     /* Up and Down only have a job when there is another row to reach. */
     if (count > 1) {
@@ -400,26 +743,40 @@ void file_browser_screen_render(void) {
     }
     /* The listener counts from one. An empty list has no first item.
      * Leave room for 128/128+ when more entries exist than we can keep. */
-    snprintf(line, sizeof(line), "%d/%d%s", count ? selected + 1 : 0, count, truncated ? "+" : "");
+    snprintf(line, sizeof(line), "%d/%d%s", count ? selected - skip + 1 : 0, count, truncated ? "+" : "");
     framebuffer_text(468 - 7 * (int)strlen(line), 35, line, MUTED);
-    /* An empty list has no cursor. Fill its space with instructions. */
-    if (!count) {
+    /* Loading can finish with songs or an empty list. Wait before suggesting files. */
+    if (!ready) {
+        /* A scan still in progress is different from an empty list. */
+        framebuffer_text(24, 101, ui.loading, INK);
+    } else if (!count && listing && listing->kind == CUSTOM_LIST) {
+        /* Playlist 01 starts with just a header. Adding music to the
+         * card and restarting cannot add a line to this particular mix. */
+        framebuffer_text(24, 101, ui.empty_mix, INK);
+    } else if (!count) {
+        /* The walk completed without finding any songs. */
         framebuffer_text(24, 101, ui.empty_folder, INK);
         framebuffer_text(24, 121, ui.add_songs, MUTED);
     }
     /* Start at first. Stop when we either run out of entries or have
      * drawn eight rows. On each turn subtract first to turn a list index
      * into a screen position. */
-    for (int i = first; i < count && i < first + ROWS; i++) {
+    for (int i = first; i < lines && i < first + ROWS; i++) {
         int y = LIST_TOP + (i - first) * ROW_HEIGHT;
-        const MusicEntry *entry = &listing->entries[i];
+
         /* Compare list positions, so scrolling down leaves one active row. */
-        int active = selected == i;
+        int active = highlight == i;
         /* The normal path already painted the selection. Only the
          * fallback needs a blue rectangle behind the selected name. */
         if (!themed && active) {
             framebuffer_fill_rect(0, y, 480, ROW_HEIGHT, ACCENT);
         }
+        /* A collection line can be a heading and has no MusicEntry. */
+        if (root) {
+            draw_collection(i, y, active, map);
+            continue;
+        }
+        const MusicEntry *entry = &listing->entries[i];
         /* A folder uses the full label area and ends in an arrow.
          * A song reserves space for its number, notes and format. */
         if (entry->folder) {
@@ -510,27 +867,107 @@ void file_browser_screen_render(void) {
      * and the wider SELECT key need more room than the round buttons.
      * Cross follows the selected row. Square always controls playback. */
     framebuffer_icon(ICON_CROSS, 21, 255);
-    framebuffer_icon(ICON_CIRCLE, 92, 255);
+    /* There is no parent above the collection list. */
+    if (!root) framebuffer_icon(ICON_CIRCLE, 92, 255);
     /* Subir takes five cells instead of two for Up. Move the Square
      * group six pixels into the spare space before Triangle. Its longest
      * label then ends at 173 + 6 × 7 = 215, before Triangle at 233. */
     int square_x = strlen(ui.up) > 4 ? 158 : 152;
     framebuffer_icon(ICON_SQUARE, square_x, 255);
     framebuffer_icon(ICON_TRIANGLE, 233, 255);
-    framebuffer_icon(ICON_LEFT, 306, 255);
-    framebuffer_icon(ICON_RIGHT, 326, 255);
+    /* Right opens a collection. Within an album only Back applies. */
+    if (!playlist || root) {
+        /* Only Browse can go both up and down a directory tree. */
+        if (!root) framebuffer_icon(ICON_LEFT, 306, 255);
+        framebuffer_icon(ICON_RIGHT, 326, 255);
+        framebuffer_text(341, 251, root ? ui.open : ui.folders, MUTED);
+    }
     framebuffer_icon(ICON_SELECT, 422, 255);
     /* Keep the legend in step with the input rule. Resume and Seguir are six letters
      * wide, ending before the Circle key. Other rows still say Open. */
     const char *confirm = ui.open;
-    if (can_toggle_selected(status)) {
+    if (can_toggle_selected(listing, selected, status)) {
         /* Name the action the listener can take next. */
         confirm = status == PLAYBACK_PLAYING ? ui.pause : ui.resume_short;
     }
     framebuffer_text(36, 251, confirm, MUTED);
-    framebuffer_text(107, 251, ui.up, MUTED);
+    /* Keep the same gap as the hidden Circle drawing above. */
+    if (!root) framebuffer_text(107, 251, ui.up, MUTED);
     framebuffer_text(square_x + 15, 251, status == PLAYBACK_PAUSED ? ui.resume_short : ui.pause, MUTED);
     framebuffer_text(248, 251, ui.stop, MUTED);
-    framebuffer_text(341, 251, ui.folders, MUTED);
     framebuffer_text(442, 251, ui.exit, MUTED);
+}
+
+/**
+ * @brief Keep the selection visible when playlist headings come and go.
+ *
+ * With only albums, the first Create adds two headings. Removing the
+ * last mix takes both away. Fit the new item using the ordinary scrolling
+ * rules without sending any button to the underlying songs.
+ * @param result Worker confirmation or a negative file error.
+ */
+void file_browser_edit_done(int result) {
+    collection_row = playlist_menu_finish(result, collection_row);
+    /* Recompute from the top only after the set of rows changed. */
+    if (result == 1) {
+        collection_first = 0;
+        update_collections(0);
+    }
+}
+
+/**
+ * @brief Remove the shortcut when the last song ends on any tab.
+ *
+ * Main calls this after clearing the queue. If the listener opened
+ * the shortcut, return to the normal collection list. A separately
+ * opened album or mix still belongs to the listener. Keep it open,
+ * even when it happens to contain the last song.
+ */
+void file_browser_queue_ended(void) {
+    /* Only the shortcut uses item -1. Its rows lose their purpose at
+     * the end, so release the tab's reference and show the top again. */
+    if (collection_row < 0) {
+        inside = 0;
+        songs = (ListCursor){0};
+        collection_first = 0;
+    }
+    /* Ordinary items keep their catalog indices. Fit the highlight
+     * around the remaining headings without sending an Open command. */
+    update_collections(0);
+}
+
+/**
+ * @brief Keep an open shortcut attached to the playing list after an edit.
+ *
+ * An album copied from Browse drops its leading folders. For example,
+ * song 2 moves from index 4 to index 1 if there were three folders.
+ * Center attention on the current song, and never change a
+ * separately opened album just because its name matches the queue.
+ */
+void file_browser_sync_queue(void) {
+    const MusicFolder *queue = folder_queue_current();
+    /* Only the shortcut has row -1. Ordinary user selections stay put. */
+    if (!inside || collection_row >= 0 || !queue) return;
+    /* A new order can also arrive from choosing another folder. Reset
+     * to its actual playing position, always within the visible window. */
+    int index = queue->directories + app_state.queue.position - 1;
+    int first = index - ROWS + 1;
+    songs = (ListCursor){.listing = queue, .selected = index,
+                         .first = first < queue->directories ? queue->directories : first};
+}
+
+/**
+ * @brief Reread a saved list after adding a song from either tab.
+ *
+ * The listener may be looking at Walk in Playlist while adding to it
+ * from Browse. Ask the worker for fresh rows in the usual free slot.
+ * The Now Playing shortcut has index -1 and keeps its independent order.
+ * @param path Exact destination path, borrowed for this main-thread call.
+ */
+void file_browser_refresh_mix(const char *path) {
+    /* Another mix, an album and the root all keep their own cursors. */
+    if (!inside || collection_row < 0 || !songs.listing ||
+        songs.listing->kind != CUSTOM_LIST || strcmp(songs.listing->path, path)) return;
+    /* The normal open command also protects the playing list during the scan. */
+    update_collections(ACTION_CONFIRM);
 }

@@ -175,8 +175,8 @@ static void sample_row(Crop *crop, const unsigned char *row, unsigned int y,
          * interlaced file, skip an entire row when this pass has no
          * colors for it. */
         if (pass >= 0 && !PNG_ROW_IN_INTERLACE_PASS(y, pass)) continue;
-        /* Stop at the crop edge. The unused 88 texels at the right of each
-         * stored row never appear on screen. */
+        /* Stop at the crop edge. Leave the 88 spare columns alone here.
+         * The miniature uses part of that space after decoding finishes. */
         for (int i = 0; i < COVER_SIZE; ++i) {
             unsigned int x = crop->x[i];
             /* Adam7 also splits columns. Ignore any byte left over from an
@@ -506,6 +506,39 @@ failed:
 }
 
 /**
+ * @brief Make the Playlist picture while the decoded album is still here.
+ *
+ * Divide 168 by 16 and each little square covers 10 or 11 source pixels
+ * along each edge. Average the red, green and blue separately. Averaging
+ * packed numbers would let a carry from one channel change its neighbor.
+ * The four spare strips are saved with the large cover in the same write.
+ */
+static void make_album_tile(void) {
+    /* Walk 256 destinations in reading order, from top left to bottom right. */
+    for (int i = 0; i < TILE_COLORS; ++i) {
+        int x = i % TILE_SIDE, y = i / TILE_SIDE;
+        unsigned red = 0, green = 0, blue = 0, samples = 0;
+        /* Round both edges down. The next box starts right where this
+         * one ends, so even the last source row contributes exactly once. */
+        for (int v = y * COVER_SIZE / TILE_SIDE; v < (y + 1) * COVER_SIZE / TILE_SIDE; ++v) {
+            /* Advance across this row of the box, excluding its right edge. */
+            for (int u = x * COVER_SIZE / TILE_SIDE; u < (x + 1) * COVER_SIZE / TILE_SIDE; ++u) {
+                unsigned color = pixels[v * COVER_TEXTURE_SIZE + u];
+                /* PSP RGB565 puts red in the low five bits, then six green. */
+                red += color & 31;
+                green += (color >> 5) & 63;
+                blue += color >> 11;
+                ++samples;
+            }
+        }
+        /* Pixel 64 starts a new strip at (168,1). None of these writes
+         * touch the large square that Now Playing will sample. */
+        int offset = (i / TILE_STRIP) * COVER_TEXTURE_SIZE + COVER_SIZE + i % TILE_STRIP;
+        pixels[offset] = red / samples | (green / samples << 5) | (blue / samples << 11);
+    }
+}
+
+/**
  * @brief Try the album's known pictures until one fills every visible row.
  *
  * The file name gives us a preference, while the first byte tells us which
@@ -547,6 +580,8 @@ static int read_artwork(const char *const *paths, const atomic_uint *cancelled,
         }
         fclose(file);
     }
+    /* A failed or cancelled decode must never contribute a partial tile. */
+    if (complete == 1) make_album_tile();
     /* Forget the borrowed page and switch back to the player's variables
      * before it sees our answer. The caller checks cancellation again. */
     pixels = NULL;

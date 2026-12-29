@@ -18,7 +18,10 @@ await once(socket, 'open');
  * @returns {Promise<object>} Matching reply, or a rejection on error or timeout.
  */
 async function request(event, fields = {}) {
-    const messages = on(socket, 'message', { signal: AbortSignal.timeout(6500) });
+    // In turbo mode a large screenshot can wait behind many idle
+    // controller turns. Allow longer reads for the playlist sequence.
+    const timeout = process.argv[3] === 'playlists' && event === 'memory.read' ? 30000 : 6500;
+    const messages = on(socket, 'message', { signal: AbortSignal.timeout(timeout) });
     socket.send(JSON.stringify({ event, ...fields }));
     try {
         for await (const [message] of messages) {
@@ -229,7 +232,7 @@ async function checkTone() {
 const albumView = 'e8155bf782ef11a11f24ffc0c05cad4b2bf8befcf3a95b462036be13ced790de';
 const files = 'f43fcecaaf7df59f23fbf672f3ab39ec2933c939a7ae30ad702582452dfc342c';
 const browsing = 'c0e95cb11abf9792e16f2ed806f4bf52efa78e5f8744974df64f1b76266d634c';
-const finished = '0147a09a129828f390589214ed9ae7795477f0d3eef244fc87daf4abf3a15094';
+const emptyPlayer = 'b8625a5bbd6441c9d6036ba4d78c1be8afdf1e8a08a7e109fe13496de6499353';
 const replaced = '16918766a6ff293c1c576cba1759e399435eb881747bee25a85905cc2e6c2c0d';
 const unsupported = '036392f6b54e8656511f3bbfc7673b3629d6f62fd238d91af74b39c1e905169d';
 const invalid = '53a2a3d7c0d56ac5d97d3f29a21916f83bdeeae4b37944f292e295ece7bc50b0';
@@ -240,16 +243,19 @@ try {
     await request('cpu.resume');
     await delay(350);
     // Turbo can advance five PSP seconds during a single debugger read.
-    // Keep an unassigned key down for manual navigation. The idle cases
-    // in checkTabs release it and let the real PSP clock drive the fade.
-    if (!['demo', 'exit'].includes(process.argv[3])) {
+    // Hold START only on an empty player. A restored queue would open
+    // its context menu before we could check the launch or the saved row.
+    // checkTabs releases the key to let the real PSP clock drive the fade.
+    const restoredQueue = /^(shuffle|resume|settings-(begin|time|first))/.test(process.argv[3]);
+    if (!['demo', 'exit'].includes(process.argv[3]) && !restoredQueue) {
         await request('input.buttons.send', {buttons: {start: true}});
     }
     // Only the navigation test needs the empty first screen. File tests
     // use the same Circle shortcut a listener uses to jump to Browse.
     const preferences = process.argv[3].startsWith('settings');
     const resume = process.argv[3].startsWith('resume');
-    if (!preferences && !resume && !['tabs', 'demo', 'exit'].includes(process.argv[3])) await press('circle');
+    const shuffle = process.argv[3].startsWith("shuffle");
+    if (!preferences && !resume && !shuffle && !['tabs', 'playlists', 'demo', 'exit'].includes(process.argv[3])) await press('circle');
     if (process.argv[3] === 'demo') {
         await checkAlbum();
     } else if (process.argv[3] === 'ffmpeg-file') {
@@ -694,12 +700,18 @@ try {
         await checkFormats();
     } else if (process.argv[3] === 'exit') {
         await checkExit();
+    } else if (shuffle) {
+        await checkShuffle();
     } else if (resume) {
         await checkResume();
     } else if (['settings-language', 'settings-spanish'].includes(process.argv[3])) {
         await checkLanguage();
+    } else if (['settings-begin', 'settings-empty', 'settings-time', 'settings-first'].includes(process.argv[3])) {
+        await checkStartup();
     } else if (preferences) {
         await checkSettings();
+    } else if (process.argv[3] === 'playlists') {
+        await checkPlaylists();
     } else if (process.argv[3] === 'tabs') {
         await checkTabs();
     } else {
@@ -763,11 +775,11 @@ function checkFileWorker(text) {
         const freed = text.indexOf('00000000=sceKernelDeleteEventFlag(' + flag + ')');
         assert.ok(deleted >= 0 && freed > deleted && freed < text.indexOf('sceKernelExitGame('));
     }
-    // Five original listings each add one badge job. The reorder test
-    // adds three more listings and the three matching badge jobs.
-    // The startup walk finds two music folders (discovery and check
-    // for each, then the final close) or checks the demo and empty root.
-    const jobs = process.argv[3] === 'folders' ? 15 + 5 + 6 + 5 : 1 + 2;
+    // Both runs probe the demo, discover the catalog and close the walk.
+    // The demo adds one cover. The folder run checks two covers and
+    // ten listings with badges, including reentering the finished album.
+    // Nine track requests include the two bad tags and one short file.
+    const jobs = 3 + (process.argv[3] === 'folders' ? 2 + 10 * 2 + 9 : 1);
     assert.deepEqual(signals, Array(jobs).fill([1, 2]).flat(), 'File handoff out of order');
 }
 
@@ -818,6 +830,8 @@ async function checkExit() {
     const beforeStart = outputs().length;
     await press('start');
     assert.ok(outputs().length > beforeStart && !releases(), 'START interrupted playback');
+    // Close the queue menu before SELECT can exit.
+    await press('circle');
     // SELECT ends the process. A button-up request would target a closed
     // debugger. Follow the local log instead of reading another screen.
     await request('input.buttons.send', { buttons: { select: true } });
@@ -868,9 +882,9 @@ async function checkAlbum() {
     }
     console.log('PCM peak', peak, 'different stereo frames', differences);
     for (let i = 0; i < 150 && !releases(); ++i) await delay(100);
-    await capture('finished');
+    await capture('finished', emptyPlayer);
     // Each full 1,152-frame block advances the clock at 44.1 kHz. Allow
-    // Ready, Loading, Playing, Finished and two preview device changes.
+    // Ready, Loading, Playing, empty and two preview device changes.
     const blocks = outputs().length;
     const seconds = Math.floor(blocks * 1152 / 44100);
     const end = displayStats();
@@ -898,7 +912,7 @@ async function checkTabs() {
     const playingList = 'aefe49be9800927434b997a2472a7c85f73af901c1a5c96eb6a79c5f43da5b01';
     // Before any input the first screen must be the empty player.
     // No playback action can invent a song or start an audio worker.
-    const emptyScreen = await capture('empty', 'b8625a5bbd6441c9d6036ba4d78c1be8afdf1e8a08a7e109fe13496de6499353');
+    const emptyScreen = await capture('empty', emptyPlayer);
     const empty = displayStats();
     for (const button of ['cross', 'right', 'left', 'square']) await press(button);
     assert.deepEqual(displayStats(), empty);
@@ -906,19 +920,22 @@ async function checkTabs() {
     // Both directions wrap. Face buttons and arrows on Playlist
     // must leave the hidden Browse cursor and playback alone.
     await press('ltrigger');
-    const settings = await capture('settings', 'ec2200baf6b7efe6c00f23d6b41d50abf33ffd49bd1513096bb798fa273c23dc');
+    const settings = await capture('settings', '4610249354822e97ce5f3491c7c96022603bf9f01f8990677777e121eff8e8b4');
     await press('rtrigger');
     await capture('wrapToPlayer', emptyScreen);
     await press('rtrigger');
-    const playlist = await capture('playlist', 'b9ac50e1bbf1d2c2ea0d9af67473682b558073b1835d9fd70fa229235bdbf02b');
+    const playlist = await capture('playlist', '1d4e132d5087d5c4014cd5861807256d419cde1dcaf3a7c1ca23ce80fd8b51a7');
     await press('cross');
     await press('right');
+    const songList = await capture('albumSongs', '1ebbec9d17f1ab33d7a595edcc2fea7d3984ea660fe72086f939c5cbc0998410');
     await press('rtrigger');
     await capture('files', files);
     await press('rtrigger');
     await capture('settingsAgain', settings);
     await press('ltrigger');
     await press('ltrigger');
+    await capture('albumStillOpen', songList);
+    await press('circle');
     await capture('playlistAgain', playlist);
     await press('ltrigger');
     await capture('playerAgain', emptyScreen);
@@ -968,8 +985,32 @@ async function checkTabs() {
     assert.ok(outputs().length > browsePaused && !releases(), 'Browse restarted the song');
     // Playlist and Settings navigation must leave the current song alone.
     await press('ltrigger');
-    await press('triangle');
-    await capture('playlistDuringPlayback', playlist);
+    // The first item opens the playing song, even with a different Browse cursor.
+    const pinned = await capture('pinnedAlbum', 'f0f5686357e69902245027b7ff45f29bc0e54717227dea91a482f5a8dc1a1fda', true);
+    // Neither root may time out during playback. At 44.1 kHz, 230
+    // blocks of 1152 samples span six seconds, past the five-second delay.
+    await request('input.buttons.send', {buttons: {start: false}});
+    for (const tab of ['playlistRoot', 'browseRoot']) {
+        if (tab === 'browseRoot') {
+            // Keep R held while leaving the nested folder. Turbo can
+            // otherwise finish the entire fade between these two keys.
+            await request('input.buttons.send', {buttons: {rtrigger: true}});
+            await delay(100);
+            await press('left');
+            await request('input.buttons.send', {buttons: {rtrigger: false}});
+        }
+        const root = await capture(tab, tab === 'browseRoot' ? browsing : pinned, true);
+        const end = outputs().length + 230;
+        for (let retry = 0; retry < 150 && outputs().length < end; ++retry) await delay(60);
+        assert.ok(outputs().length >= end, 'Playback stopped before the idle check');
+        await capture(tab + 'StillOpen', root, true);
+    }
+    // Return to the same song and open the queue. Only now may it fade.
+    await request('input.buttons.send', {buttons: {start: true}});
+    await press('right');
+    await press('ltrigger');
+    await press('cross');
+    await capture('playlistDuringPlayback', 'afa95972877530f857dcfeffbd5bbd8d0336d2d73d8a13180216833469b8e476', true);
     // Release the last key while the song is still playing. A second
     // of music, a new badge or a spinner update must not reset idle.
     await waitForIdleReturn();
@@ -988,11 +1029,20 @@ async function checkTabs() {
     await press('circle');
     await press('down');
     const cursor = await capture('beforeIdle');
-    await waitForIdleReturn();
-    await capture('lastSong', stopped);
-    // Circle must reveal the very same highlighted row after the fade.
-    await press('circle');
+    // Releasing the key after Stop must keep the browsing cursor in place
+    // beyond the five-second setting. Return manually to check the bookmark.
+    await request('input.buttons.send', {buttons: {start: false}});
+    await delay(5500);
+    await request('input.buttons.send', {buttons: {start: true}});
+    await delay(100);
+    await press('circle'); // Close the picker opened by the held START.
     await capture('afterIdle', cursor);
+    await openPlayerFromBrowse();
+    await capture('lastSong', stopped);
+    // The idle decoder has released its output but the order is still there.
+    await press('rtrigger');
+    await press('circle');
+    await capture('stoppedQueue', '9eebb1d400e148dcf9513067f933283de09d033847387bddf42e1869258a4f77', true);
     // No first-run bookmark exists during playback, navigation or Stop.
     const save = process.argv[2] + '/store/session.ini';
     assert.ok(!existsSync(save));
@@ -1013,6 +1063,36 @@ async function checkTabs() {
 async function checkResume() {
     const save = process.argv[2] + '/store/session.ini';
     const old = process.argv[2] + '/store/session.bin';
+    // The previous run paused in the middle of a real album. Let its
+    // last song end with the shortcut open. Only SELECT may change disk.
+    if (process.argv[3] === 'resume-end') {
+        const saved = readFileSync(save);
+        await press('rtrigger');
+        await press('cross');
+        await press('down');
+        await press('cross');
+        for (let i = 0; i < 80 && !releases(); ++i) await delay(50);
+        assert.equal(releases(), 1);
+        await capture('queueEnded', '1d4e132d5087d5c4014cd5861807256d419cde1dcaf3a7c1ca23ce80fd8b51a7');
+        await press('ltrigger');
+        await capture('cleared', emptyPlayer);
+        assert.deepEqual(readFileSync(save), saved);
+        await request('input.buttons.send', {buttons: {select: true}});
+        for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
+        assert.match(log(), /sceKernelExitGame\(/);
+        assert.equal(readFileSync(save, 'utf8'), '[session]\n');
+        console.log('PASS completed album cleared only at shutdown');
+        return;
+    }
+    // The empty section must suppress any previous selection on relaunch.
+    if (process.argv[3] === 'resume-empty') {
+        await capture('stillEmpty', emptyPlayer);
+        await press('rtrigger');
+        await capture('stillNoShortcut', '1d4e132d5087d5c4014cd5861807256d419cde1dcaf3a7c1ca23ce80fd8b51a7');
+        assert.equal(outputs().length, 0);
+        console.log('PASS completed queue stayed empty on relaunch');
+        return;
+    }
     const importing = process.argv[3] === 'resume-import';
     const play = process.argv[3] === 'resume';
     const before = readFileSync(importing ? old : save);
@@ -1026,6 +1106,13 @@ async function checkResume() {
         assert.ok(!existsSync(old));
     }
     await capture('restored', '6eaaec771d3b95eb0e9ad325631dc035ed1d7dbd2187d73ff279ed1c41a3a0ae');
+    // A restored bookmark already has an order before the first press of Play.
+    await press('rtrigger');
+    await capture('restoredQueue', 'b56d0b0799ec661214c55ed2f2480cfed3c4fe347d65f8e000aabea9e0e560fc');
+    await press('right');
+    await capture('restoredQueueSong', 'cb31d97716d6035e8ddb75b78f6bf243690ada674fefe7e335fe3d4a1c83bfda');
+    assert.equal(outputs().length, 0);
+    await press('ltrigger');
     await press('circle');
     await capture('restoredRows', 'ef42645a3bc75647546637744a19879d064e43e757d04e57fff8645bfa9c0acb');
     assert.doesNotMatch(log(), /=sceMp3InitResource\(/);
@@ -1200,17 +1287,22 @@ async function checkFolders() {
     await press('square');
     await openPlayerFromBrowse();
     await press('right');
-    const finalSong = await capture('lastTrack', null);
+    // Very short ends before the next tap. Now Playing must already
+    // match a fresh launch and both skip directions must be harmless.
+    const finalSong = await capture('lastTrack', emptyPlayer);
     const last = displayStats();
     await press('right');
     await capture('boundary', finalSong);
     assert.deepEqual(displayStats(), last, 'Blocked skip requested another frame');
     assert.equal(releases(), 3, 'Next at the end should not wrap');
     await press('circle');
-    await capture('finished', finished, true);
-    await openPlayerFromBrowse();
+    await capture('finished', files);
+    // Browse still remembers the first song. Automatic advance moved
+    // only playback. Choose the second song again from the album.
+    await press('right');
+    await press('down');
+    await press('cross');
     await press('left');
-    await press('circle');
     await capture('previous', browsing, true);
     await checkTone();
     // Stay at the music root during playback. The timer can advance,
@@ -1232,7 +1324,8 @@ async function checkFolders() {
     await press('up');
     await press('up');
     await press('cross');
-    await press('down');
+    // Leaving this album on song two stored that row. Opening the
+    // folder restored it, so Down would select the one-second clip.
     await press('cross');
     await capture('recovered', null, true);
     await checkTone();
@@ -1314,17 +1407,17 @@ async function checkFallbackFile() {
         pairs += count;
     }
     console.log('Speaker pairs', pairs, 'desktop pairs', expected, 'rate', rate);
-    // Classic draws the word Finished in this fixed rectangle on Browse.
+    // Classic draws the word Ready in this fixed rectangle on Browse.
     // Ignore the track name, badges and changing clock outside it.
     const status = execFileSync('magick', [dir + '/ending.png', '-crop', '68x14+4+222',
         '+repage', '-depth', '8', 'rgb:-']);
     assert.equal(createHash('sha256').update(status).digest('hex'),
-        'fd6d3d3fd017866d4d15be10bb8cdecdf9b9929b0ed577fe771d6a473a464e13',
-        'Browse did not show Finished. See ending.png');
+        '37cb93db46d3916029a1d06b46c3363029b2302443c08f40d7c85bee765094a3',
+        'Browse did not return to Ready. See ending.png');
     // The two WMA v1 decoders disagree by one 2,048-pair frame. Allow
     // that much padding here. This checks length, not sample accuracy.
     assert.ok(pairs > 0 && Math.abs(pairs - expected) <= 2048, 'Unexpected playback length');
-    console.log('PASS shared decoder, output clock, length, Finished and unload');
+    console.log('PASS shared decoder, output clock, length, cleared queue and unload');
 }
 
 /**
@@ -1373,9 +1466,9 @@ async function checkSettings() {
     await press('ltrigger');
     // Check both the category summary and the Current mark at startup.
     const categories = {
-        0: 'b3151a9e85d7f6414cde49822e40482c771aa3638f594d22cd57feea1a10375b',
-        5: 'ec2200baf6b7efe6c00f23d6b41d50abf33ffd49bd1513096bb798fa273c23dc',
-        15: 'c40ec709eafe166b654dc0934bbeb0a26d0f700750107c1dd6f497d05e2a37b1',
+        0: 'cc7b0f318fd653dada23d507bb9287b691b768c62be0b638f30290fdbaf34fdf',
+        5: '4610249354822e97ce5f3491c7c96022603bf9f01f8990677777e121eff8e8b4',
+        15: '05014a468707000844668473161632401c47c0f425a0350db7ee812e7c47245e',
     };
     const choices = {
         0: '38892e1f7754dee0806933aa4a78f06d37ad732e6778720c22819ee93bcb83de',
@@ -1393,10 +1486,14 @@ async function checkSettings() {
         await press('circle');
         await capture('cancelled', category);
         await press('down');
-        const reserved = await capture('futureCategory', '5561fdda5f4fe2f225ee6e28c0c65fd865c0aae549aedb210fe869ba8ef0eb44');
-        assert.notEqual(reserved, category);
+        const playback = await capture('playbackCategory', '2be7912e7df8dfaec14495fc10f12efcc94e8e4dba2c599aa69ad296828620fa');
+        assert.notEqual(playback, category);
         await press('cross');
-        await capture('stillReserved', reserved);
+        const playbackMenu = await capture('playbackModes', '8960f026130cecc5d8e2e2409c776579eaa09c7a3e51f7baa82cf37f7931e01c');
+        assert.notEqual(playbackMenu, playback);
+        await press('down');
+        await press('circle');
+        await capture('cancelPlayback', playback);
         await press('up');
         await press('cross');
         await capture('reopened', list);
@@ -1443,7 +1540,7 @@ async function checkLanguage() {
     if (restored) {
         await capture('spanishStart', 'd126a697142d33a4fc651fe0b71c25cb5df28bb51c177b01471612ae65ad9a8e');
         await press('rtrigger');
-        await capture('spanishPlaylist', 'a755ae531564fa6b8f1b16513938e33507bfc71a5e0792d2df8fcd1ccc2c6215');
+        await capture('spanishPlaylist', '71993be5c162f16e53a597f92ea5f9a52d23a8944231cb6778303dea38363ac9');
         await press('rtrigger');
         await capture('spanishBrowse', '9ac8ca6c740ed3fbc6e12c0f4ada3eeba1bae20bbd6660f62db7a2d51538fff1');
         // The second track is a ten-minute tone. Confirm both the
@@ -1457,19 +1554,25 @@ async function checkLanguage() {
         await press('cross');
         await capture('spanishPaused', 'f43750a3927dc885f3273f514ca71b57364d3dccedf07ccf26e079d5c92be471', 'progress');
         await press('ltrigger');
-        await capture('spanishRoot', '89173c8ddeec9f43643a30ef1984c6059f71c06f19102ea4e0aa6959a598cfc1');
+        await capture('spanishRoot', 'f6310b5f5afc1e77c9ddb71067bcbd13884e6b7badd45a4ff32fd814f1ac8cc5');
         await press('right');
         await capture('spanishDelay', 'a28f6b5fbeb2157f346c7878fec5bf840d0261572927463dc5d0f9980b1e83b6');
         await press('circle');
+        // Verify that the longer Spanish descriptions fit beside Actual.
+        for (const key of ['down', 'right']) await press(key);
+        await capture('spanishPlayback', 'bf6090d9b913e4a7d8fd48fc8ab487e1d834b111951492b30a5b169411621917');
+        for (const key of ['circle', 'up']) await press(key);
     } else {
         await press('ltrigger');
     }
-    // Language is the fifth category. Either direction into the menu
-    // should put the cursor on the currently applied preference.
-    for (let i = 0; i < 4; ++i) await press('down');
+    // Two steps from Display reach Language. One more Down must keep
+    // the same row selected, with no placeholder after it.
+    for (let i = 0; i < 2; ++i) await press('down');
     const row = await capture(restored ? 'idioma' : 'language', restored
-        ? 'af878deab63bb8c4a5c207a2c9242a345d7f8df12d393e4977d98e69b77bfbce'
-        : '635dd0d595ba897d8f72451d69c2755dc42095c78adda50aaa0c79346b809018');
+        ? 'b32489af5649ba67236527a976ef6aa27a00a76117955288287fa228643e136e'
+        : '53ffc8710d0f57d17772bda8be7de03dac77cfdc0fc88250d000e2f12a8f87c0');
+    await press('down');
+    await capture('lastCategory', row);
     await press('right');
     if (!restored) {
         await capture('systemDefault', '4ee54bf440b52b39dc8025cda0a99461de45b5e50b26d804c506f609905836d6');
@@ -1482,16 +1585,16 @@ async function checkLanguage() {
         await press('down');
         await press('down');
         await press('cross');
-        await capture('appliedSpanish', 'af878deab63bb8c4a5c207a2c9242a345d7f8df12d393e4977d98e69b77bfbce');
+        await capture('appliedSpanish', 'b32489af5649ba67236527a976ef6aa27a00a76117955288287fa228643e136e');
     } else {
         await capture('currentSpanish', 'a857f748dfbb9140b15c3a74d6d350147760387a0c907f76191d291b8edf4558');
         await press('up');
         await press('right');
-        await capture('explicitEnglish', '2b4a4caac78caf574a479a24eca317b4d46653a82d6df3847a9e0c6d3a0dbd49');
+        await capture('explicitEnglish', '67bf12bf975bceb8c8cdc8452a17c18d0f9c85f5f8b30cc6e6cd260974e97633');
         await press('right');
         await press('up');
         await press('cross');
-        await capture('systemAgain', '635dd0d595ba897d8f72451d69c2755dc42095c78adda50aaa0c79346b809018');
+        await capture('systemAgain', '53ffc8710d0f57d17772bda8be7de03dac77cfdc0fc88250d000e2f12a8f87c0');
     }
     assert.equal(existsSync(path) ? readFileSync(path, 'utf8') : null, before);
     await request('input.buttons.send', {buttons: {select: true}});
@@ -1500,4 +1603,373 @@ async function checkLanguage() {
     assert.equal(readFileSync(path, 'utf8'), '[language]\nchoice=' + (restored ? 'system' : 'es') + '\n');
     assert.equal(readFileSync(folder + 'display.ini', 'utf8'), '[display]\nreturn_seconds=15\n');
     console.log('PASS', process.argv[3], 'applied on screen and saved on exit');
+}
+
+
+/**
+ * Check mixed sections, thumbnails and a queue that crosses two albums.
+ * The order starts with Live even though Album sorts first. Both songs
+ * have the same name, so the changing cover is evidence of the parent.
+ * Save the same row twice, reopen it, then check that nested and root
+ * playlists preserve the old text when adding another song.
+ * @returns {Promise<void>} Rejects if a list starts playback or loses a row.
+ */
+async function checkPlaylists() {
+    await press('rtrigger');
+    // Check the permanent overlay independently of Classic's solid colors.
+    const menuPage = readFileSync(theme + 'menu_a.rgb565');
+    const actual = await request('memory.read', {address: 0x040dc000, size: 128 * 1024});
+    assert.ok(Buffer.from(actual.base64, 'base64').equals(menuPage));
+    const mixed = await capture('mixed', '2d6faa7701df8cfb9f4e7ea488df77af44b94cc2ca08fccc676da1009959033a');
+    await press('cross');
+    await capture('mixSongs', '32474d47d4dc4d43c7ede0b45efeec637efb61589694fc70f2c7808f026d68d8');
+    assert.equal(outputs().length, 0);
+    await press('left');
+    await capture('mixedAgain', mixed);
+    await press('down');
+    // Work.m3u now has its own selected badge below Walk.M3U8.
+    await capture('shortExtension', '7da2019d9e736f5bd5b104677fc36078f839ca3d49a4a093f99f59adc9b67e27');
+    await press('down');
+    await capture('firstAlbum', '3ef74b31a63e900d5f7f7cdc9945b63faccb76919fe5b3e1009dece5b982b9b7');
+    // START offers Add first, then Create. The shoulder press must stay
+    // inside the modal. A second creation should propose number 02.
+    const music = process.argv[2] + '/.ppsspp/MUSIC/';
+    const created = music + 'Playlist 01.m3u8';
+    await request('input.buttons.send', {buttons: {start: false}});
+    await press('start');
+    await press('ltrigger');
+    await capture('albumOptions', 'f5ea9d13da003e710a759674c9bab247650a3b024a822a3292790045fa3b1026');
+    await press('down');
+    await press('cross');
+    // The debugger sees the plain dark surface under the native
+    // keyboard. Finish without typing to choose Playlist 01 directly.
+    const keyboard = await capture('keyboard', 'cbb34fe07d029d0168aa50f3bf43f1dda56c236ca55b3587dc9e8c8ecf2fc58f');
+    await press('start');
+    const saved = await capture('created', 'b10d62798ebbb8179e3b8d944d7f338cf5f4684f385b2bfa7cccb9aa69ee35c1');
+    assert.equal(readFileSync(created, 'utf8'), '#EXTM3U\n');
+    // A new mix has no rows. Opening it should never tell the
+    // listener to add music to the card or to restart the player.
+    await press('cross');
+    await capture('emptyMix', 'c81c555096fb1f1e1c52414ec169c73cd06d07c9d7077db37a9b5f6e53c9ed64');
+    assert.equal(outputs().length, 0);
+    await press('circle');
+    // Browse supplies the first entry. Cancelling must leave just the
+    // header. Two deliberate confirmations must produce two full lines.
+    for (const key of ['rtrigger', 'right', 'start']) await press(key);
+    const actions = await capture('songActions', 'd1dd8011b65cc1ce5957f6e13668405823e52258194c64bb7678e0cad1e9ac07');
+    await press('cross');
+    await capture('picker', 'b52caaf123aa75d63b2fa6ba83a4d06e293324daa8d4db919256cab8b4d7ba54');
+    await press('circle');
+    await capture('songBack', actions);
+    await press('circle');
+    const entry = 'Album/First song.mp3\n';
+    assert.equal(readFileSync(created, 'utf8'), '#EXTM3U\n');
+    for (let copies = 1; copies <= 2; ++copies) {
+        await press('start');
+        await press('cross');
+        await press('cross');
+        assert.equal(readFileSync(created, 'utf8'), '#EXTM3U\n' + entry.repeat(copies));
+    }
+    // Reopen the result. The second row must use its real album path
+    // even when copying from a playlist back into the same playlist.
+    for (const key of ['ltrigger', 'cross', 'down']) await press(key);
+    await capture('repeatRows', 'a569a43f67341edde8724f4513c55714d946bd1ca8efc28d14142fc484babe8c');
+    await press('start');
+    await press('cross');
+    await press('cross');
+    assert.equal(readFileSync(created, 'utf8'), '#EXTM3U\n' + entry.repeat(3));
+    assert.equal(outputs().length, 0);
+    await press('circle');
+    await press('start');
+    await capture('options', '9f5c4cabe3c03ee8a8b376e60e28695e3262fe4b6983123bc7bd9b57a637261d');
+    await press('down');
+    await press('cross');
+    await capture('secondKeyboard', keyboard);
+    // PPSSPP uses Circle as backspace inside its keyboard. Submit
+    // another blank name, check the increment and remove the new mix.
+    await press('start');
+    const second = music + 'Playlist 02.m3u8';
+    await delay(400);
+    assert.equal(readFileSync(second, 'utf8'), '#EXTM3U\n');
+    for (const key of ['start', 'down', 'down', 'down', 'cross', 'down', 'cross', 'up']) await press(key);
+    await capture('firstAgain', saved);
+    assert.ok(!existsSync(second));
+    // Cross defaults to Cancel. Only a deliberate second Down can
+    // approve deletion, and the original two mixes must survive it.
+    for (const confirm of [false, true]) {
+        await press('start');
+        await press('down');
+        await press('down');
+        await press('down'); // Pass Shuffle to reach Delete.
+        await press('cross');
+        await capture(confirm ? 'confirmAgain' : 'cancel', '4f09d16f4f43c5ed61c833f094b8f83881f57ec08cf7c44976247bc57ebe52f1');
+        if (confirm) await press('down');
+        await press('cross');
+        await capture(confirm ? 'restoredMix' : 'kept', confirm ? mixed : saved);
+        assert.equal(existsSync(created), !confirm);
+    }
+    assert.ok(existsSync(music + 'Mixes/Walk.M3U8') && existsSync(music + 'Work.m3u'));
+    await press('down');
+    await press('down');
+    await press('right');
+    await request('input.buttons.send', {buttons: {start: true}});
+    await delay(100);
+    await press('circle'); // Dismiss the destination list while START stays down.
+    await capture('playlistTracks', '1ebbec9d17f1ab33d7a595edcc2fea7d3984ea660fe72086f939c5cbc0998410');
+    assert.equal(outputs().length, 0);
+    await press('circle');
+    await press('up');
+    await press('up');
+    await press('cross');
+    await press('cross');
+    await checkTone();
+    await press('ltrigger');
+    await capture('liveCover', '0f404acbf8d2a524329ebfb1c06ff8f14903d85cfb94d43c1984f0ced7fc4cfc', 'progress');
+    await press('right');
+    await checkTone();
+    await capture('albumCover', 'fa8d5a69c3b7379dedccc9e4d6803ed60cd544b67b1d48aac1432864736400a2', 'progress');
+    await press('right');
+    await checkTone();
+    await capture('repeatCover', '5db549dc64e5a33c472a451b1995782b067744d40ee0ed18f16333e2510c2042', 'progress');
+    // The first and third lines are the same file. Opening the paused
+    // shortcut should highlight the third without sending any new samples.
+    await press('cross');
+    const quiet = outputs().length;
+    await press('rtrigger');
+    await press('circle');
+    await press('up');
+    await capture('pinnedMix', 'f30b32eede06d5c086ff6956d75713ba364d61fd3f7eda688fe911c66f1bef6e', true);
+    await press('cross');
+    await capture('currentMixSong', 'a233a5909f17a5fa140f0689ed00043e5b206d71d9a4d3bb498a7b60bf1f4c9d', true);
+    assert.equal(outputs().length, quiet);
+    assert.equal(releases(), 2);
+    // Work is a one-song mix. After the last note its regular row stays
+    // available, while Now Playing and its shortcut both disappear.
+    await press('circle');
+    await press('down');
+    await press('down');
+    await press('cross');
+    await press('cross');
+    for (let i = 0; i < 100 && releases() < 4; ++i) await delay(50);
+    assert.equal(releases(), 4);
+    await press('circle');
+    await capture('mixEnded', '7da2019d9e736f5bd5b104677fc36078f839ca3d49a4a093f99f59adc9b67e27');
+    await press('ltrigger');
+    await capture('emptyAfterMix', emptyPlayer);
+    // The same selection in Browse can add to either file type.
+    // Check the original BOM, comments and line endings byte for byte.
+    await request('input.buttons.send', {buttons: {start: false}});
+    await press('circle');
+    const nested = music + 'Mixes/Walk.M3U8';
+    const before = readFileSync(nested, 'utf8');
+    for (const key of ['down', 'start', 'cross', 'cross']) await press(key);
+    const next = 'Album/Test tone.mp3\n';
+    assert.equal(readFileSync(nested, 'utf8'), before + '../' + next);
+    for (const key of ['start', 'cross', 'down', 'cross']) await press(key);
+    assert.equal(readFileSync(music + 'Work.m3u', 'utf8'), entry + next);
+    // Creating from a song must include that song immediately.
+    for (const key of ['start', 'cross', 'down', 'down', 'cross']) await press(key);
+    await capture('createWithSong', keyboard);
+    await press('start');
+    await delay(400);
+    assert.equal(readFileSync(created, 'utf8'), '#EXTM3U\n' + next);
+    // Start the single saved tone and keep Cross down until START
+    // opens its menu. In turbo mode a gap can trigger an idle fade.
+    for (const key of ['ltrigger', 'up', 'up', 'cross']) await press(key);
+    await request('input.buttons.send', {buttons: {cross: true}});
+    await delay(350);
+    await checkTone();
+    const beforeAdd = outputs().length;
+    await request('input.buttons.send', {buttons: {start: true}});
+    await delay(150);
+    await request('input.buttons.send', {buttons: {cross: false}});
+    // Let the game sample the release before confirming the destination.
+    await delay(150);
+    await press('cross');
+    await press('cross');
+    // Now Playing comes first. Its extra copy stays in memory.
+    assert.equal(readFileSync(created, 'utf8'), '#EXTM3U\n' + next);
+    assert.ok(outputs().length > beforeAdd && releases() === 4);
+    // The source still shows one song. Only the shortcut has two.
+    await press('square');
+    const original = await capture('unchangedMix', null, true);
+    for (const key of ['circle', 'up', 'cross']) await press(key);
+    const extended = await capture('extendedShortcut', null, true);
+    assert.notEqual(original, extended);
+    // Export the private order as a new list with the default name.
+    await request("input.buttons.send", {buttons: {start: false}});
+    for (const key of ['circle', 'start', 'down', 'down', 'cross']) await press(key);
+    await capture('copyKeyboard', keyboard);
+    await press('start');
+    await delay(400);
+    assert.equal(readFileSync(second, 'utf8'), '#EXTM3U\n' + next.repeat(2));
+    // Return to the shortcut. Cancel protects the one-song file, then
+    // a second visit deliberately replaces it with both copies.
+    for (const key of ['up', 'up', 'start', 'down', 'down', 'down', 'cross', 'cross', 'cross']) await press(key);
+    assert.equal(readFileSync(created, 'utf8'), '#EXTM3U\n' + next);
+    for (const key of ['start', 'down', 'down', 'down', 'cross', 'cross', 'down', 'cross']) await press(key);
+    assert.equal(readFileSync(created, 'utf8'), '#EXTM3U\n' + next.repeat(2));
+    assert.equal(releases(), 4);
+    // Album and Browse folder insert the same three direct songs.
+    // The queue is paused throughout. An export preserves both repeats.
+    const album = entry + next + 'Album/Very short.mp3\n';
+    for (const key of ['down','down','down','down','down','start','cross','down','cross']) await press(key);
+    await delay(250);
+    assert.equal(readFileSync(created, 'utf8'), '#EXTM3U\n' + next.repeat(2) + album);
+    for (const key of ['rtrigger','left','start','cross','down','cross']) await press(key);
+    await delay(250);
+    assert.equal(readFileSync(created, 'utf8'), '#EXTM3U\n' + next.repeat(2) + album.repeat(2));
+    // Append a whole saved list to the queue, then save it to a different file.
+    for (const key of ['ltrigger','up','up','up','up','start','cross','cross']) await press(key);
+    await delay(300);
+    for (const key of ['up','start','down','down','down','cross','down','cross','down','cross']) await press(key);
+    await delay(300);
+    assert.equal(readFileSync(second, 'utf8'), '#EXTM3U\n' + next.repeat(4) + album.repeat(2));
+    assert.equal(releases(), 4);
+    // Remove only occurrence 3 from the saved eight-song mix.
+    for (const key of ['down','cross','down','down','start']) await press(key);
+    await capture('removeActions', null, true);
+    for (const key of ['down','cross']) await press(key);
+    await delay(300);
+    assert.equal(readFileSync(created, 'utf8'), '#EXTM3U\n' + next.repeat(3) + 'Album/Very short.mp3\n' + album);
+    // Remove a different occurrence from the queue. The song remains paused.
+    for (const key of ['circle','up','cross','down','start','down','cross']) await press(key);
+    await capture('shorterQueue', null, true);
+    assert.equal(releases(), 4);
+    // Remove the current row. The next tone must actually play.
+    for (const key of ['up','start','down','cross']) await press(key);
+    await delay(350);
+    await checkTone();
+    await press('square');
+    await capture('nextAfterRemoval', null, true);
+    assert.equal(readFileSync(second, 'utf8'), '#EXTM3U\n' + next.repeat(4) + album.repeat(2));
+    assert.doesNotMatch(log(), /Bad memory access/);
+    console.log('PASS playlist order, mixed albums and repeated song');
+}
+
+
+/**
+ * Open the same 01:58 bookmark under each playback preference.
+ *
+ * Restart the last song, open an empty queue, resume at the saved
+ * second and restart the whole list. A silent trip through Settings
+ * must leave both the saved path and its clock intact.
+ * @returns {Promise<void>} Rejects on a wrong screen or saved choice.
+ */
+async function checkStartup() {
+    const mode = process.argv[3];
+    const store = process.argv[2] + '/store/';
+    const file = store + 'playback.ini';
+    const before = readFileSync(store + 'session.ini', 'utf8');
+    assert.match(before, /seconds=118/);
+    const states = {
+        'settings-begin': ['b291febb485b2566d6795b9936e8d5e0898cd7ec65cdcae55dd27c58ae6516a2', 'empty', ['down','down']],
+        'settings-empty': [emptyPlayer, 'saved_time', ['up']],
+        'settings-time': ['858936f028639b5c89736cd39e1078745520f991af6fa5465a4160e4d2a644c1', 'first', ['up', 'up']],
+        'settings-first': ['3d5f0e405c0a47008f38c3506e7b207691d75a70ee75050f9edfbdbf6dd43dbf', 'beginning', ['down']],
+    };
+    const [expected, choice, steps] = states[mode];
+    await capture(mode, expected);
+    for (const key of ['ltrigger', 'down', 'cross', ...steps, 'cross']) await press(key);
+    // After confirmation, the full phrase must also fit on the root row.
+    const applied = {
+        first: '02ab533499a3e8b6cb67e3449754f04ca82b9920fedb72436d11d13bd04c0103',
+        beginning: 'cc8790970ee52268a9811309b1a755ed7af5c835977e28b1866aef71d14c2c92',
+        saved_time: 'e67faf949e54165cb127f93efcfc431a0f2c89bc1ea2f8032f0dd835d6a4dea3',
+        empty: 'd48543a3dfc4fbb203d21b012fe3b06182cf3d458702f0f682d49c9b6bdf1b2a',
+    };
+    await capture('applied-' + choice, applied[choice]);
+    assert.equal(outputs().length, 0);
+    await request('input.buttons.send', {buttons: {select: true}});
+    for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
+    assert.match(log(), /sceKernelExitGame\(/);
+    assert.equal(readFileSync(file, 'utf8'), '[playback]\nstartup=' + choice + '\n');
+    assert.equal(readFileSync(store + 'session.ini', 'utf8'), before);
+    console.log('PASS', mode, 'to', choice);
+}
+
+/**
+ * Follow one private queue through a shuffle, an exit and a natural wrap.
+ *
+ * A and B are real disposable playlists. Changing both must leave the
+ * playing tone alone. On relaunch, play the final short song and listen
+ * for the first tone again. Select Repeat song through the shortcut. On
+ * the third launch, skip once and check that row 2 survives two endings.
+ * Turn repeat off in Spanish and check the new bookmark.
+ * @returns {Promise<void>} Rejects on a restart, lost row, bad save or failed wrap.
+ */
+async function checkShuffle() {
+    const root = process.argv[2];
+    const bookmark = root + '/store/session.ini';
+    const music = root + '/.ppsspp/MUSIC/';
+    const before = readFileSync(bookmark, 'utf8');
+    const single = process.argv[3] === 'shuffle-one';
+    const restored = single || process.argv[3] === 'shuffle-restore';
+    await request('input.buttons.send', {buttons: {start: false}});
+    await delay(500);
+    if (single) {
+        assert.match(before, /^loop=one$/m);
+        await capture('repeatOnePlayer', '4944287b05a826107a801086799bf38521c74acc981871538a18766549e91612');
+        for (const key of ['start', 'down', 'cross']) await press(key);
+        await capture('repeatSpanish', '7b099ad72f03f7ae97f417b7851256c441ab2f0af9b873511749c86df979cf2d');
+        // Preview Off, then cancel back to the parent without applying it.
+        for (const key of ['up', 'up', 'circle', 'start', 'cross', 'right']) await press(key);
+        // Moving off the tone releases it once. Wait for two more clean
+        // endings. With repeat disabled this would have reached row 4.
+        for (let i = 0; i < 200 && releases() < 3; ++i) await delay(100);
+        assert.ok(releases() >= 3, 'Repeat song failed to replay the short track');
+        await press('square');
+        for (const key of ['start', 'down', 'cross', 'up', 'up', 'cross']) await press(key);
+        await capture('repeatOffPlayer', null);
+    } else if (!restored) {
+        const original = readFileSync(music + 'A.m3u8', 'utf8');
+        await press('cross');
+        await checkTone();
+        const playing = outputs().length;
+        for (const key of ['start', 'cross', 'start', 'down', 'cross', 'down', 'cross']) await press(key);
+        assert.ok(outputs().length > playing && !releases(), 'Queue edits restarted playback');
+        await press('cross');
+        await capture('shuffledPlayer', null, 'progress');
+        await press('rtrigger');
+        await capture('loopHeading', null, true);
+        assert.equal(readFileSync(music + 'A.m3u8', 'utf8'), original);
+        for (const key of ['up', 'down', 'start', 'down', 'down', 'cross']) await press(key);
+        await capture('shuffleConfirm', null);
+        await press('cross');
+        assert.equal(readFileSync(music + 'A.m3u8', 'utf8'), original);
+        for (const file of ['A.m3u8', 'B.M3U']) {
+            for (const key of ['start', 'down', 'down', 'cross', 'down', 'cross']) await press(key);
+            const expected = file === 'A.m3u8'
+                ? '\ufeff#EXTM3U\r\nAlbum/Test tone.mp3\r\n#keep\r\nmissing.mp3\r\n#EXTINF:1,Short\r\nSolo.mp3'
+                : 'Album/Test tone.mp3\nSolo.mp3\n';
+            assert.equal(readFileSync(music + file, 'utf8'), expected);
+            await press('down');
+        }
+        assert.equal(readFileSync(bookmark, 'utf8'), before);
+    } else {
+        // The restored shortcut is first. Its final song lasts at most six seconds.
+        await press('rtrigger');
+        await capture('restoredLoop', 'abb5c8eeba6e1cdc7c16a726f1ffe6d4969f600be685ca4b901480c182abaebe');
+        for (const key of ['up', 'cross', 'down', 'down', 'down', 'cross']) await press(key);
+        for (let i = 0; i < 150 && !releases(); ++i) await delay(100);
+        await delay(350);
+        assert.equal(releases(), 1);
+        await checkTone();
+        for (const key of ['circle', 'start', 'down', 'cross']) await press(key);
+        await capture('repeatPicker', null, true);
+        await press('down');
+        await press('cross');
+        await capture('repeatOneHeading', null, true);
+    }
+    await request('input.buttons.send', {buttons: {select: true}});
+    for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
+    assert.match(log(), /sceKernelExitGame\(/);
+    const after = readFileSync(bookmark, 'utf8');
+    assert.equal(after.match(/^loop=(.*)$/m)?.[1], single ? undefined : restored ? 'one' : '1');
+    assert.ok(after.includes(single ? 'position=2\n' : 'position=1\n'));
+    assert.match(after, /item001=ms0:\/MUSIC\/Album\/Test tone\.mp3/);
+    const paths = text => text.split('\n').filter(line => line.startsWith('item')).map(line => line.slice(8));
+    assert.deepEqual(paths(after).sort(), paths(before).sort());
+    if (restored) assert.deepEqual(paths(before), paths(after));
+    console.log('PASS', process.argv[3], 'queue order, playback and independent saves');
 }

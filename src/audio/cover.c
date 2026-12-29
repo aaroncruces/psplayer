@@ -15,11 +15,12 @@
  * Only a complete result for the selected album can replace a placeholder.
  * A failed save can still supply that album's current picture. A failed
  * read leaves the screen free to show a placeholder.
- * No code here writes to the music folder or runs in the drawing loop.
+ * Album slots stay fixed while new playlist files change the visible rows.
+ * Playlist requests visible pictures from RAM. Only the worker opens cache files.
  */
 #include "artwork.h"
 #include "audio_format.h"
-#include "files/music_folder.h"
+#include "files/collections.h"
 #include "mp3_player.h"
 
 #include <pspkernel.h>
@@ -48,8 +49,8 @@ static unsigned short pixels[COVER_TEXTURE_SIZE * COVER_TEXTURE_SIZE] __attribut
  * separately chooses where that square appears on the LCD.
  *
  *   pixels[]      |<────── 256 stored colors per row ──────>|
- *   row 0         [168 sampled colors       ][88 unused     ]
- *   row 1         [168 sampled colors       ][88 unused     ]
+ *   row 0         [168 sampled colors       ][64 tile,24 free]
+ *   row 1         [168 sampled colors       ][64 tile,24 free]
  *   ...           ...
  *   row 167       [168 sampled colors       ][88 unused     ]
  *
@@ -59,6 +60,20 @@ static const TexturePage cover_page = {
     pixels, COVER_TEXTURE_SIZE, COVER_TEXTURE_SIZE, COVER_TEXTURE_SIZE, TEXTURE_RGB565
 };
 static const TextureRegion cover_region = {&cover_page, 0, 0, COVER_SIZE, COVER_SIZE};
+
+/* Eight visible rows share 4 KiB of system RAM. The graphics chip can
+ * read this 16 × 128 page directly. Row 8 reuses row 0's slot after it
+ * scrolls away. Store index + 1 so zero always means an unused slot. */
+enum { TILE_SLOTS = 8, TILE_ROWS = TILE_COLORS / TILE_STRIP };
+_Static_assert(COVER_SIZE + TILE_STRIP <= COVER_TEXTURE_SIZE, "Tile overlaps next cover row");
+static unsigned short tiles[TILE_SLOTS][TILE_COLORS] __attribute__((aligned(64)));
+static const TexturePage tile_page = {
+    tiles, TILE_SIDE, TILE_SIDE * TILE_SLOTS, TILE_SIDE, TEXTURE_RGB565
+};
+static int wanted[TILE_SLOTS], loaded[TILE_SLOTS]; /* Main owns both tables. */
+static atomic_uint prepared[COLLECTION_LIMIT]; /* Worker publishes verified covers only. */
+static int requested, requested_slot, success; /* One job between FILE_WORK and FILE_DONE. */
+static unsigned short reply[TILE_COLORS]; /* Worker never writes to a live texture. */
 
 /* Each name has its own slot so adding cover.jpg invalidates a cached
  * PNG too. A missing or empty file leaves both fields zero. */
@@ -124,6 +139,97 @@ static unsigned int cover_hash(const void *data, size_t size) {
     }
     /* The same bytes in the same order always give the same answer. */
     return hash;
+}
+
+/**
+ * @brief Look up the tile for a visible row without making the LCD wait.
+ *
+ * Now Playing can show album 9 beside album 1. Both album numbers
+ * would choose slot 1 if divided by eight. Instead use the remainder
+ * of the screen line in the whole list. Eight consecutive lines always
+ * have eight different remainders, even when some are headings.
+ * @param index Fixed album slot, counting from zero without mixes.
+ * @param line Absolute Playlist line counting headings from zero.
+ * @param[out] region Coordinates into the eight-slot page on success.
+ * @return One for an exact match, zero for missing or pending art.
+ */
+int cover_tile(int index, int line, TextureRegion *region) {
+    int slot = line % TILE_SLOTS;
+    wanted[slot] = index + 1;
+    /* Slot ownership matters even if two covers have the same dimensions. */
+    if (loaded[slot] != wanted[slot]) return 0;
+    *region = (TextureRegion){&tile_page, 0, slot * TILE_SIDE, TILE_SIDE, TILE_SIDE};
+    return 1;
+}
+
+/**
+ * @brief Pick a requested cover after its normal cache check succeeds.
+ *
+ * A failed read is remembered as a negative row number. This avoids
+ * reopening a missing cache file sixty times a second.
+ * @return One for a new worker job, zero when all requests must wait or are done.
+ */
+int cover_request_tile(void) {
+    /* Inspect each slot once and hand over at most one album per poll. */
+    for (int i = 0; i < TILE_SLOTS; ++i) {
+        int id = wanted[i];
+        /* Zero has no row. A completed or failed request needs no work. */
+        if (id && abs(loaded[i]) != id && atomic_load(&prepared[id - 1])) {
+            /* The same cover can appear at the top and in Albums.
+             * Keep the destination alongside this one outstanding job. */
+            requested_slot = i;
+            requested = id;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/**
+ * @brief Recover a thumbnail from the start of a verified .art file.
+ *
+ * Read four rows of 256 colors after the header. In each, skip the
+ * visible cover and copy the next 64 colors. A cache eviction or hash
+ * collision leaves the row with its ordinary folder drawing.
+ */
+void cover_read_tile(void) {
+    const char *folder = collections.paths[requested - 1];
+    char path[sizeof(ART_DIRECTORY "/00000000.art")];
+    snprintf(path, sizeof(path), ART_DIRECTORY "/%08x.art", cover_hash(folder, strlen(folder)));
+    success = 0; /* A previous album's reply must never count as this one. */
+    int file = sceIoOpen(path, PSP_O_RDONLY, 0);
+    /* No handle to close when the cache file has disappeared. */
+    if (file < 0) return;
+    CoverHeader header;
+    unsigned short rows[TILE_ROWS][COVER_TEXTURE_SIZE];
+    /* Only trust the folder bytes after receiving a complete header. */
+    success = sceIoRead(file, &header, sizeof(header)) == sizeof(header) &&
+              header.key.version == ARTWORK_VERSION &&
+              !strncmp(header.key.folder, folder, sizeof(header.key.folder)) &&
+              sceIoRead(file, rows, sizeof(rows)) == sizeof(rows);
+    sceIoClose(file);
+    /* Each successful pass supplies four more rows of the small picture. */
+    for (int i = 0; success && i < TILE_ROWS; ++i)
+        memcpy(reply + i * TILE_STRIP, rows[i] + COVER_SIZE, TILE_STRIP * sizeof(*reply));
+}
+
+/**
+ * @brief Replace one small square after the graphics chip finishes a frame.
+ *
+ * A quick scroll can replace request 1 with 9 while reading the card.
+ * Ignore the obsolete result so the new occupant never shows the old art.
+ */
+void cover_accept_tile(void) {
+    /* Main saved this line's slot before handing the job to the worker. */
+    int slot = requested_slot;
+    /* A newer request for the same slot still needs its own turn. */
+    if (wanted[slot] != requested) return;
+    loaded[slot] = success ? requested : -requested;
+    /* Make all 512 bytes visible to the graphics chip before drawing. */
+    if (success) {
+        memcpy(tiles[slot], reply, sizeof(reply));
+        sceKernelDcacheWritebackRange(tiles[slot], sizeof(reply));
+    }
 }
 
 /**
@@ -462,7 +568,8 @@ static struct cover_scan {
     char folder[MUSIC_PATH_SIZE];
     struct { SceUID dir; int checked; } level[MUSIC_PATH_SIZE / 2];
     int depth;     /* Number of open directories, zero during the demo check. */
-    int pending;   /* Keep this folder across a cancellation or low RAM. */
+    int next;      /* Next sorted album to prepare once discovery finishes. */
+    int demo;      /* The optional demo has no row in Playlist. */
     int waiting;   /* Avoid repeating file reads while RAM is scarce. */
     size_t pictures; /* Bound a single pass to the cache's album budget. */
     unsigned short scratch[COVER_TEXTURE_SIZE * COVER_TEXTURE_SIZE];
@@ -489,7 +596,7 @@ void cover_scan_close(void) {
  *
  * The PSP remembers the next name in each open directory. Descend into
  * Eve, read Kaizin, then close Kaizin and continue with Eve's next name.
- * A song marks its folder for the next turn. If a title request interrupts
+ * The first song records its album for the second pass. If a title request interrupts
  * conversion the same folder stays pending, even if it has only one song.
  *
  * @param cancelled Main sets this to let a user request take priority.
@@ -506,12 +613,18 @@ CoverProgress cover_step(const atomic_uint *cancelled, const TextureRegion **rea
         SceIoStat info = {0};
         /* The bundled demo lives outside the normal music tree. */
         if (sceIoGetstat("demo/track.mp3", &info) >= 0) {
-            strcpy(scan->folder, "demo");
-            scan->pending = 1;
+            scan->demo = 1;
         }
     }
-    /* Finish the previous discovery before moving its directory cursor. */
-    if (scan->pending) {
+    /* Names come first. Even a long wait for JPEG memory must leave
+     * every discovered album selectable. Prepare just one cover per turn. */
+    if (collections_ready()) {
+        /* Stop writing when the cache is full to avoid evicting earlier albums. */
+        if (scan->pictures == ART_CAPACITY || (!scan->demo && scan->next == collections.albums)) {
+            cover_scan_close();
+            return COVER_DONE;
+        }
+        strcpy(scan->folder, scan->demo ? "demo" : collections.paths[scan->next]);
         /* While waiting, check only RAM. A healthy entry on the first
          * visit works with any amount of free module space. */
         if (scan->waiting && !cover_has_room()) return COVER_WAIT;
@@ -523,7 +636,14 @@ CoverProgress cover_step(const atomic_uint *cancelled, const TextureRegion **rea
         /* A skip may have stopped a JPEG halfway through. Retry this
          * folder after the user's request has received its reply. */
         if (atomic_load_explicit(cancelled, memory_order_relaxed)) return COVER_MORE;
-        scan->pending = 0;
+        /* A completed album advances even if it has no picture. Only a
+         * verified square permits a later tile read. Demo has no index. */
+        if (scan->demo) scan->demo = 0;
+        else {
+            /* Remember successful verification before moving to the next album. */
+            atomic_store(&prepared[scan->next], found == 1);
+            ++scan->next;
+        }
         /* Update a placeholder only for the album still selected. Never
          * overwrite a page that the graphics chip could be reading. */
         if (found && !page_valid && !strcmp(scan->folder, cover_folder)) {
@@ -535,10 +655,7 @@ CoverProgress cover_step(const atomic_uint *cancelled, const TextureRegion **rea
         /* A walk longer than the cache could evict its own first album
          * and redo the same writes on every launch. Count successful
          * pictures, including hits. Empty folders consume no places. */
-        if (found && ++scan->pictures == ART_CAPACITY) {
-            cover_scan_close();
-            return COVER_DONE;
-        }
+        if (found) ++scan->pictures;
         /* Leave any further directory reads for the next turn. */
         return COVER_MORE;
     }
@@ -550,6 +667,9 @@ CoverProgress cover_step(const atomic_uint *cancelled, const TextureRegion **rea
             SceUID dir = sceIoDopen(roots[i]);
             /* This root owns the rest of the walk. Ignore later aliases. */
             if (dir >= 0) {
+                /* Keep the same root for a new playlist even if this
+                 * directory has no albums. The string survives the walk. */
+                collections.root = roots[i];
                 strcpy(scan->folder, roots[i]);
                 scan->level[0].dir = dir;
                 scan->depth = 1;
@@ -592,14 +712,20 @@ CoverProgress cover_step(const atomic_uint *cancelled, const TextureRegion **rea
         } else if (!scan->level[top].checked && audio_format(item.d_name) != AUDIO_UNKNOWN) {
             /* A playable suffix identifies an album. Later songs share the
              * same picture, but keep walking for possible subfolders. */
-            scan->level[top].checked = scan->pending = 1;
-            return COVER_MORE;
+            scan->level[top].checked = 1;
+            collections_add(scan->folder, NULL);
+        } else {
+            /* A playlist can occur before or after this folder's first song. */
+            collections_add(scan->folder, item.d_name);
         }
     }
     /* A full budget leaves work for later. No root means we are finished. */
     if (scan->depth) return COVER_MORE;
-    cover_scan_close();
-    return COVER_DONE;
+    /* Album slots begin at zero and never move. The worker must
+     * leave the editable playlist count to main after publication. */
+    scan->next = 0;
+    collections_publish();
+    return COVER_MORE;
 }
 
 /**

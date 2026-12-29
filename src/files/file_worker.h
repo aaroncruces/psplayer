@@ -10,7 +10,8 @@
  * so the listener can press Cross while the worker reads song headers.
  *
  * A NULL answer means there is nothing to read yet. When you get a
- * FileResult, look at its folder field. A folder address means a list of
+ * FileResult, handle a nonzero edit first. It answers file_worker_edit()
+ * and has no track information. For other replies, redraw Playlist for tile_only. Otherwise look at its folder field. A folder address means a list of
  * rows. When badges_only is set the same rows have new labels. Leave
  * the cursor alone. A NULL folder means song details unless art_only is
  * set. In that case copy just track.cover into the current song. Read or copy
@@ -18,17 +19,30 @@
  */
 #pragma once
 
-#include "music_folder.h"
+#include "collections.h"
 #include "audio/track_info.h"
 
 /** One completed job. A non-NULL folder identifies a directory result. */
 typedef struct file_result {
+    int edit;            /**< Zero for other jobs, 1 saved, -1 failed, -2 name taken, -3 full, -4 empty. */
     MusicFolder *folder; /**< Caller-owned scan destination, NULL for a track. */
+    int tile_only;       /**< Playlist gained a picture. Ignore the other fields. */
     int art_only;        /**< One when only track.cover is valid after a startup conversion. */
     int badges_only;     /**< One for an update to an already visible list. */
     TrackInfo track;     /**< Full labels for a track or just the cover for art_only. */
     int opened;          /**< Whether the selected song opened successfully. */
 } FileResult;
+
+/**
+ * @brief Queue one confirmed playlist edit without blocking playback.
+ *
+ * Keep both paths alive and unmodified until file_worker_poll() reports a
+ * nonzero edit. For example, a failed save leaves main responsible for
+ * freeing the name it reserved. Do not queue another edit until then.
+ * @param request Copied command. Its strings and rows must live until the reply.
+ * @return One when queued, zero when the worker cannot accept it.
+ */
+int file_worker_edit(PlaylistRequest request);
 
 /**
  * @brief Start the background reader used by Files and Now Playing.
@@ -48,12 +62,13 @@ int file_worker_start(void);
  * browser's previous rows. A return of one means we saved the request. Wait
  * for a FileResult with that folder address before displaying the rows.
  *
+ * @param kind Choose Browse directories, album songs or a playlist file.
  * @param target List from folder_queue_scan_target(). Wait for the reply
  *        before reading it.
  * @param path Path to the folder. The function saves its own copy.
  * @return 1 if queued, 0 if unavailable or the path is too long.
  */
-int file_worker_scan(MusicFolder *target, const char *path);
+int file_worker_scan(MusicFolder *target, const char *path, FolderKind kind);
 
 /**
  * @brief Tell the background reader that we have left the requested folder.

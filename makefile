@@ -12,6 +12,8 @@ PSP_EBOOT_SFO := $(BUILD_DIR)/PARAM.SFO
 # The PSP menu reads this title from PARAM.SFO. Keep APP_NAME stable
 # because PSPLink and the debugger look for psplayer.prx and psplayer.elf.
 PSP_EBOOT_TITLE := Yet Another PSP Media Player
+# The PSP's Information view uses two decimal places for release v0.1.
+SFOFLAGS += -s DISC_VERSION=0.10
 EXTRA_TARGETS := $(PSP_EBOOT)
 
 C_SRCS := $(filter-out $(SRC_DIR)/codecs/%,$(shell find $(SRC_DIR) -path $(SRC_DIR)/third_party -prune -o -type f -name '*.c' -print | sort))

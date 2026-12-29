@@ -1,12 +1,18 @@
 /**
  * @file folder_queue.c
+ * Shuffle changes only the private order. If song B is playing, it
+ * becomes song 1 without reopening the audio channel. On a natural
+ * ending, Repeat song keeps this row and Repeat playlist wraps at the end.
+ *
  * @brief Remember which songs belong together when the listener browses
  *        elsewhere.
  *
  * Start song 2 in Piano and open the Jazz folder. Right should play song 3
  * in Piano. We keep the list that supplied song 2 and let Files reuse a
  * second list for Jazz. Only choosing a song in Jazz changes which list we
- * protect.
+ * protect. Adding to Now Playing takes a private copy of these rows
+ * on the first edit. The source folder or saved mix retains its order. After the last song
+ * ends, main releases the order unless a repeat mode keeps it alive.
  *
  * order is the address of the list we are playing. app_state.queue holds
  * just the two numbers you see on screen, such as 2/8. To see how these
@@ -15,19 +21,31 @@
  * details on screen until the file thread sends the new set. Choosing a
  * different folder releases the old cover before its pixels can change.
  */
+#ifndef _POSIX_C_SOURCE
+/* Keep the shuffle seed local to this call even in strict C builds. */
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "folder_queue.h"
 #include "mp3_player.h"
 #include "files/file_worker.h"
 #include "state/app_state.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Each MusicFolder already contains exactly the names we would put in a
- * playlist. Keep two of them so we can read the playing list and fill a
+ * playlist. Keep three of them so we can read the playing list and fill a
  * different one at the same time. order tells us which one to protect. */
-static MusicFolder folders[2];
+/* A single album works without any allocation. Borrow additional slots
+ * from the player heap only when another reader actually needs one.
+ * All slots stay valid until player shutdown, including while paused. */
+static MusicFolder initial;
+static MusicFolder *folders[3] = {&initial};
 static const MusicFolder *order;
+/* Allocate this fourth slot only when an album order changes. Normal
+ * scans never borrow it. Keep the allocation for reuse until shutdown. */
+static MusicFolder *personal;
 
 /* These three actions all start sound. They differ in what the listener
  * should see while the new song opens. */
@@ -45,19 +63,42 @@ _Static_assert(MP3_PATH_SIZE >= MUSIC_PATH_SIZE + TRACK_NAME_SIZE,
                "The player must accept the longest queue path");
 
 /**
- * @brief Choose the list that is safe to overwrite with new filenames.
+ * @brief Find the album or mix behind Now Playing, even after Stop.
  *
- * The two arrays have different addresses even when their contents look
- * identical. If order points at the first, return the second. In every other
- * case, including startup when no song is selected, we can use the first.
- *
- * @return Static storage that does not contain the selected tracks.
+ * On the main thread, use this list together with app_state.queue.position.
+ * If the first and third lines of a mix name Dawn, position 3 identifies
+ * the second copy. Looking up Dawn by filename would lose that distinction.
+ * The list stays protected while it supplies playback. A tab keeping it
+ * open after a song change must pass it to folder_queue_scan_target()
+ * when the other tab opens a folder.
+ * @return Borrowed rows, or NULL before a song is selected or restored, or after the final song.
  */
-MusicFolder *folder_queue_scan_target(void) {
-    /* The & gives the address of the first list. The question mark asks
-     * whether the player is using that address. Choose the other one if
-     * it is. */
-    return order == &folders[0] ? &folders[1] : &folders[0];
+const MusicFolder *folder_queue_current(void) {
+    /* Stop closes the decoder but leaves the song number intact. A
+     * zero position means there is no song for the shortcut to open. */
+    return app_state.queue.position ? order : NULL;
+}
+
+/**
+ * @brief Find writable rows while the other tab and playback keep theirs.
+ *
+ * With Jazz playing and Browse open on Piano, opening a mix requires a
+ * third slot. If Browse is already showing Jazz, only one slot is busy.
+ * Call before each scan and wait for the file worker to finish writing.
+ * @param other List retained by the other tab, or NULL at startup.
+ * @return A reusable slot, or NULL on allocation failure.
+ */
+MusicFolder *folder_queue_scan_target(const MusicFolder *other) {
+    /* At most two slots are reserved. Stop at the first free address. */
+    for (int i = 0; i < 3; ++i) {
+        /* Allocate only on the first visit. A failed allocation gives
+         * the caller NULL and leaves every existing reader untouched. */
+        if (!folders[i]) folders[i] = calloc(1, sizeof(*folders[i]));
+        /* Neither reader can see changes made to this list. */
+        if (!folders[i] || (order != folders[i] && other != folders[i])) return folders[i];
+    }
+    /* Defensive failure if a later change reduces the number of slots. */
+    return NULL;
 }
 
 /**
@@ -73,7 +114,7 @@ void folder_queue_prepare_demo(const TrackInfo *info) {
     /* This is the first list we create. C set the unused fields of these
      * long-lived arrays to zero before main() ran. In particular there
      * are no directory rows before this one song. */
-    MusicFolder *demo = &folders[0];
+    MusicFolder *demo = folders[0];
     strcpy(demo->path, "demo");
     strcpy(demo->entries[0].name, "track.mp3");
     demo->count = 1;
@@ -101,7 +142,8 @@ void folder_queue_path(char *path) {
      * names replaces the first zero with the slash. The size assertion
      * above guarantees room for the second zero at the end. */
     int index = order->directories + app_state.queue.position - 1;
-    snprintf(path, MP3_PATH_SIZE, "%s/%s", order->path, order->entries[index].name);
+    snprintf(path, MP3_PATH_SIZE, "%s/%s", order->parents[index] ? order->parents[index] : order->path,
+             order->entries[index].name);
 }
 
 /**
@@ -152,7 +194,10 @@ static void play_track(enum track_change change) {
      * A rejected request also needs the filename now because no reply can
      * replace the old title. Otherwise keep the whole record together. */
     if (change == NEW_FOLDER || !queued) {
-        track_info_defaults(&app_state.track, order->path, path);
+        /* The album is the directory containing the song. A playlist
+         * file may live in another folder entirely. */
+        int row = order->directories + app_state.queue.position - 1;
+        track_info_defaults(&app_state.track, order->parents[row] ? order->parents[row] : order->path, path);
     }
 }
 
@@ -190,6 +235,17 @@ int folder_queue_matches(const MusicFolder *folder, int selected) {
      * A zero from strcmp means all the bytes match. Neither listing
      * changes ownership and the audio worker keeps its current block. */
     int current = order->directories + app_state.queue.position - 1;
+    /* A repeated track in a mix still has a distinct Next song. Starting
+     * the same track from Browse must also switch to album order. */
+    if (folder->kind == CUSTOM_LIST || order->kind == CUSTOM_LIST ||
+        folder->kind == RAM_QUEUE || order->kind == RAM_QUEUE) {
+        /* Two saved orders can both put 01.mp3 first after a replacement.
+         * Compare the real parent too, so a different artist starts playing. */
+        const char *a = order->parents[current] ? order->parents[current] : order->path;
+        const char *b = folder->parents[selected] ? folder->parents[selected] : folder->path;
+        return current == selected && !strcmp(order->path, folder->path) &&
+               !strcmp(a, b) && !strcmp(order->entries[current].name, folder->entries[selected].name);
+    }
     return !strcmp(order->path, folder->path) &&
            !strcmp(order->entries[current].name, folder->entries[selected].name);
 }
@@ -202,15 +258,15 @@ int folder_queue_matches(const MusicFolder *folder, int selected) {
  * 5. We keep the address of the entire list. Copying just the chosen name
  * would leave us without the other four songs when it is time to skip.
  *
- * @param folder One of our two static, worker-sorted listings.
+ * @param folder A player-owned scan slot or private order.
  * @param selected Zero-based row in the full listing.
  * @return 1 on acceptance, 0 without disturbing the previous selection.
  */
 int folder_queue_select(const MusicFolder *folder, int selected) {
-    /* Only our two lists live as long as the player. A temporary list
+    /* Only our three scan slots and the private order live as long as the player. A temporary list
      * created inside another function could disappear on return. Refuse
      * to save any other address. */
-    if (folder != &folders[0] && folder != &folders[1]) return 0;
+    if (!folder || (folder != folders[0] && folder != folders[1] && folder != folders[2] && folder != personal)) return 0;
     /* Reject malformed counts, directory rows and positions beyond the
      * last file before changing which list supplies the music. */
     if (folder->directories < 0 || folder->count > FOLDER_CAPACITY ||
@@ -225,6 +281,9 @@ int folder_queue_select(const MusicFolder *folder, int selected) {
      * builds both display numbers together. Removing the folder rows
      * gives the number of songs. Add one to the position because the
      * listener starts counting at one. */
+    /* A selection inside the same order keeps its loop. Starting a
+     * different album or mix must not inherit the old queue's repeat. */
+    if (order != folder) app_state.repeat = REPEAT_OFF;
     order = folder;
     app_state.queue = (QueueSelection){
         .position = selected - folder->directories + 1,
@@ -248,12 +307,18 @@ int folder_queue_start(const MusicFolder *folder, int selected) {
     /* Keep the old address across selection so we can compare the two
      * album names after the new address passes the ownership checks. */
     const MusicFolder *previous = order;
-    /* A directory or an invalid list must never interrupt playback. */
+    /* Save the old row before selection changes the shared position. */
+    int old = previous && app_state.queue.position
+              ? previous->directories + app_state.queue.position - 1 : 0;
+    /* Nothing changes if the highlighted row cannot start a queue. */
     if (!folder_queue_select(folder, selected)) return 0;
     /* Reopening Piano can put the same folder in the other list. Compare
      * paths after choosing the new order. The first selection has no previous
      * list, so && skips the comparison and we start a new folder. */
-    enum track_change change = previous && strcmp(previous->path, folder->path) == 0
+    /* Compare the real album paths even when both rows came from one mix. */
+    enum track_change change = previous && !strcmp(
+        previous->parents[old] ? previous->parents[old] : previous->path,
+        folder->parents[selected] ? folder->parents[selected] : folder->path)
         ? SAME_FOLDER : NEW_FOLDER;
 
     play_track(change);
@@ -266,9 +331,10 @@ int folder_queue_start(const MusicFolder *folder, int selected) {
  * @brief Move to the previous or next song if it exists.
  *
  * Calculate the proposed song number before changing anything. At 8 of 8,
- * adding one gives 9. Rejecting 9 leaves the screen at 8 of 8 and lets
- * Finished stay visible. The browser can keep highlighting an unrelated row
- * throughout.
+ * adding one gives 9. A manual Right leaves the selection at 8 of 8.
+ * After a natural end, Repeat playlist wraps from 8 to 1. Repeat song
+ * starts 8 again, keeping its cover and metadata. Main clears the
+ * selection only when no track follows and repeat is off.
  *
  * @param direction Signed step of -1 for previous or 1 for next.
  * @return 1 for a requested change, 0 when idle, out of bounds or given a
@@ -280,18 +346,257 @@ int folder_queue_skip(int direction) {
     if (mp3_state() == PLAYBACK_IDLE || (direction != -1 && direction != 1)) return 0;
     /* Calculate next locally. Assigning it straight to app_state would
      * let an invalid move put 0 or count + 1 on screen. */
-    int next = app_state.queue.position + direction;
-    /* Track numbers run from one through count inclusive. No wrapping
-     * occurs at either boundary. */
+    int previous = app_state.queue.position;
+    int next = previous + direction;
+    /* Only a clean end can loop. Never turn a decoder failure or a
+     * manual skip into another attempt at the same broken song. */
+    if (direction == 1 && mp3_state() == PLAYBACK_FINISHED) {
+        /* Replaying row 2 of A, B, B keeps the first B selected. Reuse
+         * its tags and cover. A restored song must restart at 00:00,
+         * even if the listener originally joined it at 01:58. */
+        if (app_state.repeat == REPEAT_ONE && previous > 0) {
+            app_state.resume_seconds = 0;
+            folder_queue_play();
+            /* Main now has a successor and must keep the queue alive. */
+            return 1;
+        }
+        /* Let ordinary songs advance. Only the final row needs to wrap. */
+        if (app_state.repeat == REPEAT_PLAYLIST && previous == app_state.queue.count) next = 1;
+    }
+    /* Reject all remaining moves beyond either boundary. */
     if (next < 1 || next > app_state.queue.count) return 0;
 
-    /* A valid neighbor always shares this folder. Start the new song
-     * without moving the browser cursor or clearing the display labels. */
+    /* Move playback without moving either tab’s highlight. */
     app_state.queue.position = next;
     /* A skip during Loading or after an error abandons the old time. */
     app_state.resume_seconds = 0;
-    play_track(SAME_FOLDER);
+    /* A mix can cross into another album. Release the old texture
+     * before the worker replaces its colors. A normal folder never crosses. */
+    int row = order->directories + next - 1;
+    /* On a wrap the old row is the final song, not row minus one.
+     * Keep its real index so a mixed queue can reload the correct cover. */
+    int old = order->directories + previous - 1;
+    int changed = (order->kind == CUSTOM_LIST || order->kind == RAM_QUEUE) &&
+                  strcmp(order->parents[row], order->parents[old]);
+    play_track(changed ? NEW_FOLDER : SAME_FOLDER);
     /* Main can redraw the new position now, even if its tags are still
      * loading. */
+    return 1;
+}
+
+/**
+ * @brief Leave Now Playing empty when the last song runs out.
+ *
+ * Use this at the natural end or when removing the playing final row. Stop still
+ * needs these rows for replay. Release the queue's claim on the list
+ * without erasing its entries, since Browse can still be reading them.
+ * The tabs protect their own open lists when asking for more rows.
+ */
+void folder_queue_clear(void) {
+    /* With no order or song number, Play cannot reuse the old filename.
+     * A zeroed TrackInfo drops our borrowed cover and empties every
+     * label. The file worker continues to own the actual pixels. */
+    order = NULL;
+    app_state.repeat = REPEAT_OFF; /* An empty player has nothing to repeat. */
+    app_state.queue = (QueueSelection){0};
+    app_state.track = (TrackInfo){0};
+    app_state.resume_seconds = 0;
+}
+
+/**
+ * @brief Give an album its own editable order without changing its rows.
+ *
+ * Browse might show Live/ followed by A and B. If B is playing it is
+ * already song 2. Copy only A and B into slots 0 and 1 and leave that
+ * number alone. Each copy needs its real directory because a later C
+ * can come from a different album. Reuse this private space for edits.
+ * @return One for an editable queue, zero on low RAM, or no queue.
+ */
+static int private_order(void) {
+    /* The last song may have ended while the destination menu was open. */
+    if (!order) return 0;
+    /* A second edit already has the correct private order. */
+    if (order == personal) return 1;
+    /* A restored snapshot may still be receiving badge reads. Copy
+     * from its visible rows instead of changing a worker's list size. */
+    if (!personal) personal = calloc(1, sizeof(*personal));
+    /* A failed allocation leaves playback on the original order. */
+    if (!personal) return 0;
+    /* Retire each parent left by an earlier edited queue. A failed
+     * copy below also leaves an exact count for this cleanup. */
+    for (int i = 0; i < personal->count; ++i) free(personal->parents[i]);
+    personal->count = 0;
+    personal->kind = RAM_QUEUE;
+    strcpy(personal->path, order->path);
+    /* Each source song fills the next free slot. Skip directory rows
+     * and stop before the first unused entry in the original list. */
+    for (int i = order->directories; i < order->count; ++i) {
+        const char *parent = order->parents[i] ? order->parents[i] : order->path;
+        int row = personal->count;
+        personal->parents[row] = malloc(strlen(parent) + 1);
+        /* Publish nothing until every song can be replayed by full path. */
+        if (!personal->parents[row]) return 0;
+        strcpy(personal->parents[row], parent);
+        personal->entries[row] = order->entries[i];
+        ++personal->count;
+    }
+    /* The same position now points at the same file in private storage. */
+    order = personal;
+    return 1;
+}
+
+/**
+ * @brief Add one highlighted song to an album queue in RAM.
+ *
+ * A folder supplies the original order but never receives a playlist
+ * file. Reserve the new parent before switching lists. That way an
+ * unsuccessful addition leaves both the original album and cursor intact.
+ * @param path Full local name, including the slash before the filename.
+ * @param entry Captured song name and badges, copied before returning.
+ * @return 1 on success, -3 when full, -1 if the copy could not be made.
+ */
+int folder_queue_add_local(const char *path, const MusicEntry *entry) {
+    /* Count songs only. A folder row never uses an editable slot. */
+    if (app_state.queue.count >= FOLDER_CAPACITY) return -3;
+    size_t length = strrchr(path, '/') - path;
+    char *parent = malloc(length + 1);
+    /* Release the proposed path on any failure, including the first
+     * private copy. There is no worker or card write to wait for. */
+    if (!parent || !private_order()) {
+        free(parent);
+        return -1;
+    }
+    memcpy(parent, path, length);
+    parent[length] = 0;
+    int row = personal->count;
+    personal->parents[row] = parent;
+    personal->entries[row] = *entry;
+    app_state.queue.count = ++personal->count;
+    /* Only the upper limit changed. Neither Play nor Next has run. */
+    return 1;
+}
+
+/**
+ * @brief Put a complete folder or mix after the current last song.
+ *
+ * With two songs playing and three incoming, slots 2 through 4 will
+ * belong to the private order. Prepare every directory string before
+ * publishing even the first song. If memory runs short, the caller
+ * can free the entire incoming group and the listener still sees two.
+ * @param group Temporary rows from the worker. Success takes their parent strings.
+ * @return One after transfer, -3 for lack of slots, -1 for memory or no queue.
+ */
+int folder_queue_extend(MusicFolder *group) {
+    /* Reject an oversized group before reserving any directory names. */
+    if (group->count > FOLDER_CAPACITY - app_state.queue.count) return -3;
+    /* Albums share a directory. Give each song its own copy so it
+     * can move independently. Mix rows already own their parents. */
+    for (int i = 0; i < group->count; ++i) {
+        /* Keep the real directory for songs that came from a mix. */
+        if (group->parents[i]) continue;
+        size_t bytes = strlen(group->path) + 1; /* Include the final zero. */
+        group->parents[i] = malloc(bytes);
+        /* Caller releases earlier allocations too on failure. */
+        if (!group->parents[i]) return -1;
+        memcpy(group->parents[i], group->path, bytes);
+    }
+    /* Playback can finish while the worker reads the group. */
+    if (!private_order()) return -1;
+    /* All storage is ready. Each pass transfers one song in order and
+     * clears the old pointer so cleanup cannot free a live directory. */
+    for (int i = 0; i < group->count; ++i) {
+        int row = personal->count++;
+        personal->entries[row] = group->entries[i];
+        personal->parents[row] = group->parents[i];
+        group->parents[i] = NULL;
+    }
+    app_state.queue.count = personal->count;
+    /* Neither the current position nor the decoder changed. */
+    return 1;
+}
+
+/**
+ * @brief Remove one occurrence, keeping the correct song on the speakers.
+ *
+ * In A, B, A with B playing, removing the first A changes the display
+ * to 1 of 2 but leaves the audio clock alone. Removing B moves the last
+ * A into its slot and starts that song. Removing a playing final song
+ * tells the menu to run the player's ordinary end-of-queue cleanup.
+ * @param row Zero-based song index, excluding directories.
+ * @return One for an edit, two for end of queue, zero on failure.
+ */
+int folder_queue_remove(int row) {
+    int current = app_state.queue.position - 1; /* Display numbers start at one. */
+    /* The player may have reached the end while the menu was open. */
+    if (!order || row < 0 || row >= app_state.queue.count) return 0;
+    /* Without a successor the caller stops sound and releases the order. */
+    if (row == current && row + 1 == app_state.queue.count) return 2;
+    /* A failed private copy must leave the full original order intact. */
+    if (!private_order()) return 0;
+    int tail = personal->count - row - 1; /* Rows following the chosen song. */
+    int changed = row == current && strcmp(personal->parents[row], personal->parents[row + 1]);
+    free(personal->parents[row]); /* Only this occurrence loses its path. */
+    /* Shift each later song one slot left along with its real album.
+     * Clear the unused pointer so only the new slot owns the string. */
+    for (int i = row; i < row + tail; ++i) {
+        personal->parents[i] = personal->parents[i + 1];
+        personal->entries[i] = personal->entries[i + 1];
+    }
+    app_state.queue.count = --personal->count;
+    personal->parents[personal->count] = NULL;
+    /* Earlier removals move the same playing occurrence one row up. */
+    if (row < current) --app_state.queue.position;
+    /* Later removals leave the decoder alone. Only the current row
+     * needs a new request, always from the start of the successor. */
+    if (row == current) {
+        app_state.resume_seconds = 0;
+        play_track(changed ? NEW_FOLDER : SAME_FOLDER);
+    }
+    /* Main can now redraw using the new count and position. */
+    return 1;
+}
+
+/**
+ * @brief Exchange two songs together with their directory names.
+ *
+ * Two albums can each have a song called 01.mp3. Moving only the name
+ * would play the wrong recording. The parent pointers trade owners
+ * along with the entries, so each directory will still be freed once.
+ * @param a First zero-based row of the private queue.
+ * @param b Second valid row. Exchanging a row with itself is harmless.
+ */
+static void swap_songs(int a, int b) {
+    MusicEntry entry = personal->entries[a]; /* Name and badges travel together. */
+    char *parent = personal->parents[a]; /* Hold on to A before B takes its place. */
+    personal->entries[a] = personal->entries[b];
+    personal->parents[a] = personal->parents[b];
+    personal->entries[b] = entry;
+    personal->parents[b] = parent;
+}
+
+/**
+ * @brief Put the current occurrence first and randomize the rest in RAM.
+ *
+ * For A, B, C, D with C paused, first make C, B, A, D. Fill the last
+ * slot from positions 1 through 3 in C, then slot 2 from 1 through 2.
+ * This is the Fisher-Yates shuffle. Row zero stays out of every draw.
+ * The decoder already has its own filename, so its clock keeps running.
+ * @param seed Low bits of the button press time, local to this shuffle.
+ * @return One when the order is ready, zero if the queue ended or could not be copied.
+ */
+int folder_queue_shuffle(unsigned int seed) {
+    /* Do not touch an album or its highlight if a private copy fails. */
+    if (!order || !private_order()) return 0;
+    int current = app_state.queue.position - 1; /* Position 3 means row 2. */
+    swap_songs(0, current);
+    app_state.queue.position = 1;
+    /* Each pass fixes one more tail row. A single remaining song has
+     * only one possible slot. With one or two songs no draw is needed. */
+    for (int i = personal->count - 1; i > 1; --i) {
+        /* Remainders 0 through i-1 become rows 1 through i. */
+        int other = 1 + rand_r(&seed) % i;
+        swap_songs(i, other);
+    }
+    /* Keep the cover, paused state and any pending resume time intact. */
     return 1;
 }

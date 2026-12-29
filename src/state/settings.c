@@ -1,6 +1,11 @@
 /**
  * @file settings.c
- * @brief Remember how long Browse should stay open between visits.
+ * @brief Remember how Browse returns and what Now Playing opens on launch.
+ *
+ * Suppose you quit one minute into song 3. On launch you can select
+ * song 1, song 3 at zero, song 3 at 01:00, or no song. Main loads this
+ * choice before searching for a bookmark. It saves only a changed choice
+ * on exit, independently of the song order and time.
  *
  * Choose 15 seconds in Display. The screen changes the live value in
  * app_state. At exit main compares it with the number read at launch.
@@ -30,6 +35,64 @@ const unsigned int settings_delays[SETTINGS_DELAY_COUNT] = {
 };
 /* Main remembers the launch value separately to avoid redundant writes. */
 static unsigned int saved_seconds = DEFAULT_RETURN_SECONDS;
+
+/* These stable words survive translation. Only the on-screen text
+ * changes when the listener chooses another language. */
+#define PLAYBACK_PATH "store/playback.ini"
+static const char *const startup_names[START_MODE_COUNT] = {
+    [START_FIRST] = "first",
+    [START_BEGINNING] = "beginning",
+    [START_SAVED] = "saved_time",
+    [START_EMPTY] = "empty"
+};
+static PlaybackStart original_start; /* Last value known to be on the card. */
+
+/**
+ * @brief Choose which parts of the previous session to open.
+ *
+ * A missing file or a spelling mistake should still bring back the
+ * selected track. Accept only a complete known word, so "empty2"
+ * cannot hide a queue by accident. No audio starts in this function.
+ * @return The stored mode, or the beginning of the selected song.
+ */
+static PlaybackStart read_startup(void) {
+    FILE *file = fopen(PLAYBACK_PATH, "r");
+    /* No file is needed for the default setting. */
+    if (!file) return START_BEGINNING;
+    char name[16]; /* The longest valid value uses ten bytes plus a zero. */
+    int found = storeReadString(file, "playback", "startup", name, sizeof(name));
+    fclose(file);
+    /* Examine one disk word per row. A missing key skips the loop. */
+    for (int i = 0; found && i < START_MODE_COUNT; ++i) {
+        /* An exact match is enough. Later choices are distinct. */
+        if (!strcmp(name, startup_names[i])) return (PlaybackStart)i;
+    }
+    /* Unknown modes from another version get the same safe default. */
+    return START_BEGINNING;
+}
+
+/**
+ * @brief Save the startup preference once, after the listener exits.
+ *
+ * Changing from Beginning to Empty and back to Beginning costs no
+ * writes. The menu never opens a file as the highlight moves. Keep
+ * this file separate so a startup choice cannot erase the bookmark.
+ * @return One if unchanged or written successfully, zero on failure.
+ */
+int settings_save_playback(void) {
+    PlaybackStart mode = app_state.startup;
+    /* A cancelled preview and an unchanged choice require no card access. */
+    if (mode == original_start) return 1;
+    sceIoMkdir("store", 0777); /* Already present is harmless. */
+    FILE *file = fopen(PLAYBACK_PATH, "w");
+    /* A locked card must not prevent shutdown. */
+    if (!file) return 0;
+    int written = fprintf(file, "[playback]\nstartup=%s\n", startup_names[mode]);
+    /* Check close even on failure. Buffered bytes may still be pending. */
+    if (fclose(file) || written < 0) return 0;
+    original_start = mode;
+    return 1;
+}
 
 /**
  * @brief Read one of the six delays from the display category.
@@ -150,7 +213,7 @@ static int isSafeThemeName(const char *themeName) {
 }
 
 /**
- * @brief Restore the display delay before searching for a usable theme name.
+ * @brief Restore playback and display preferences before searching for a usable theme name.
  *
  * Suppose the installed file says active=../blue. We could read the file,
  * so we must leave it alone. The name contains a slash, so we keep looking
@@ -160,6 +223,7 @@ static int isSafeThemeName(const char *themeName) {
 void initSettingsState(void) {
 	/* Load before the theme search. Finding a theme can return early
 	 * and must never prevent a saved Off or longer delay from applying. */
+	original_start = app_state.startup = read_startup();
 	saved_seconds = read_delay();
 	app_state.return_seconds = saved_seconds;
 	/* Try the installed file first. Dividing the size of the whole array

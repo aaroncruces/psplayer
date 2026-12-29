@@ -6,12 +6,15 @@
  * Start at main() near the bottom of this file. Imagine pressing Cross on a
  * song. The main loop reads that press, asks the audio code to start the
  * song and updates the bottom of Files. You can keep browsing or press R
- * twice to reach Now Playing through Settings. Leave Browse or Playlist
- * alone for the selected delay and the main loop fades back there for you.
+ * twice to reach Now Playing through Settings. During playback, leaving
+ * an open folder, album or mix idle also returns you there. Both roots stay open.
  *
  * How can both happen at once? The PSP shares its time between
  * several sequences of instructions called threads. Main reads buttons and
- * draws the screens. The audio thread feeds sound to the speakers. A third
+ * draws the screens. A Playlist menu temporarily owns every key and
+ * keeps the list visible while a confirmed edit runs on the file worker.
+ * The PSP keyboard adds its letters just before we show the finished frame.
+ * The audio thread feeds sound to the speakers. A third
  * thread reads folders, titles and pictures. Main checks for their answers
  * on each trip through the loop.
  *
@@ -44,6 +47,8 @@
 #include "lib/psp_status.h"
 #include "lib/init_subsystems/psp_callbacks.h"
 #include "screens/file_browser_screen.h"
+#include "screens/playlist_menu.h"
+#include "files/collections.h"
 #include "screens/now_playing.h"
 #include "screens/tab_bar.h"
 #include "screens/settings_screen.h"
@@ -53,8 +58,8 @@
 
 /* The PSP development kit turns this line into a label inside the
  * executable. PSPLink uses "psplayer" to find our running program. The
- * final two numbers are the major and minor parts of version 1.0. */
-PSP_MODULE_INFO("psplayer", 0, 1, 0);
+ * final two numbers are the major and minor parts of version 0.1. */
+PSP_MODULE_INFO("psplayer", 0, 0, 1);
 
 /* Reserve at most 4 MiB for the player's own malloc calls, including
  * the 469 KiB of backgrounds that must survive between frames. Leaving
@@ -138,10 +143,17 @@ static int service_sleep(int *redraw) {
  * @return 0 to exit, 1 to continue even when no reading was available.
  */
 static int update_current_screen(int *redraw, int preparing) {
+	/* Sony reads the controller while typing. Give its dialog a new
+	 * frame even if the player would have to wait for a button sample.
+	 * The menu consumes the first reading after the keyboard closes. */
+	if (playlist_menu_typing()) {
+		*redraw = 1;
+		return 1;
+	}
 	/* Actions, activity and HOLD all come from this one reading. */
 	InputSample input;
 	/* A failed read cannot establish idleness. Wait for a good sample. */
-	if (!controls_read(&input)) return 1;
+	if (!controls_read(&input, playlist_menu_active())) return 1;
 
 	/* The switch belongs to all tabs. Skip the clock read during normal
 	 * use. The first unlocked reading also comes here to cancel the timer. */
@@ -157,6 +169,16 @@ static int update_current_screen(int *redraw, int preparing) {
 
 	/* A single number can contain several actions, one per bit. */
 	unsigned int actions = input.actions;
+	/* A menu consumes the entire reading. In particular SELECT belongs
+	 * to the keyboard while typing and L cannot switch the tab behind
+	 * a deletion prompt. Restart the idle delay on every modal turn. */
+	if (playlist_menu_active()) {
+		app_state_idle(1, sceKernelGetSystemTimeLow());
+		/* The menu captured its row at START. A quiet turn may now
+		 * release the opening key or deliver the finished text. */
+		if (playlist_menu_update(actions, 0, input.active)) *redraw = 1;
+		return 1;
+	}
 	/* Allow exit even before the first screen is ready. */
 	if (actions & ACTION_EXIT) return 0;
 	/* We still read the controller above so holding Cross through startup
@@ -165,12 +187,14 @@ static int update_current_screen(int *redraw, int preparing) {
 
 	/* Only a timed tab or the last part of a fade needs a clock read.
 	 * A held key, its release or an incomplete listing gives the user
-	 * the full delay once the screen is available. No modal exists
-	 * yet. When one owns input, include it in busy too. */
+	 * the full delay once the screen is available. */
 	if (app_state.fade_alpha || (app_state.return_seconds &&
 	    (app_state.active_screen == FILE_BROWSER || app_state.active_screen == PLAYLIST))) {
-		int busy = input.active ||
-		           (app_state.active_screen == FILE_BROWSER && !file_browser_ready());
+		/* At a root, keep resetting the clock even if a song plays.
+		 * Once the fade has switched tabs, allow Now Playing to finish
+		 * appearing without asking about the list we just left. */
+		int busy = input.active || (app_state.active_screen != AUDIO_PLAYER &&
+		                            !file_browser_idle_allowed());
 		/* Run before dispatch. A press cancels the shade on the tab
 		 * that received it, including one that has no action bound. */
 		if (app_state_idle(busy, sceKernelGetSystemTimeLow())) *redraw = 1;
@@ -197,7 +221,15 @@ static int update_current_screen(int *redraw, int preparing) {
 		if (now_playing_poll(input.hold)) *redraw = 1;
 		/* A change in volume must never swallow a simultaneous command.
 		 * Skip the handler only when there is nothing to do. */
-		if (actions && now_playing_update(actions)) *redraw = 1;
+		/* The player and the top Playlist shortcut both address the RAM
+		 * queue. Pass -1 so START never targets a saved file by accident. */
+		if (actions & ACTION_CONTEXT) {
+			/* An empty player has no order to shuffle or repeat. */
+			if (folder_queue_current() && playlist_menu_update(actions, -1, 1)) *redraw = 1;
+		} else if (actions && now_playing_update(actions)) {
+			/* Transport commands reach the player only outside a menu. */
+			*redraw = 1;
+		}
 		/* Finish here so a Play action cannot also pause in the browser. */
 		return 1;
 	}
@@ -211,8 +243,8 @@ static int update_current_screen(int *redraw, int preparing) {
 		return 1;
 	}
 
-	/* Playlist has no local actions. Leave the hidden browser alone. */
-	if (app_state.active_screen != FILE_BROWSER || !actions) return 1;
+	/* Both list tabs share their playback controls. Idle polls need no action. */
+	if (!actions) return 1;
 
 	/* In Browse, Pause affects an existing song only. It can
 	 * arrive together with another command, such as moving down a row. */
@@ -246,7 +278,7 @@ static void render_art_status(void) {
 	/* Zero means idle. Leave the freshly painted footer untouched. */
 	if (!phase) return;
 
-	/* Browse and Settings have a row of keys. Art shares the line above
+	/* Browse, Playlist and Settings have a row of keys. Art shares the line above
 	 * them with the clock. On the other screens the gap before
 	 * SELECT leaves room in the bottom row itself.
 	 *
@@ -256,7 +288,7 @@ static void render_art_status(void) {
 	 *
 	 * Each dot starts at an offset inside a 13 by 13 pixel square.
 	 * Starting at its top, follow the rim clockwise in eight steps. */
-	int list = app_state.active_screen == FILE_BROWSER || app_state.active_screen == SETTINGS;
+	int list = app_state.active_screen != AUDIO_PLAYER;
 	int top = list ? 224 : 255;
 	static const unsigned char dots[8][2] = {
 		{5,0}, {9,1}, {10,5}, {9,9}, {5,10}, {1,9}, {0,5}, {1,1}
@@ -278,29 +310,38 @@ static void render_art_status(void) {
  * @brief Draw the screen that main chose for this frame.
  *
  * Try opening Playlist while a song plays. The shared header moves its
- * underline and the empty panel covers the old picture. The audio worker
- * still owns the very same song. No placeholder needs a list or a file.
+ * underline and the collection list replaces the large cover. The audio
+ * worker still owns the same song until a song row is confirmed.
  */
 static void render_current_screen(void) {
+	/* The system uses white letters and translucent keys. Replace
+	 * the entire list with dark blue-gray (#172839 in RGB, written
+	 * as alpha, blue, green, red here). The visible area alone is
+	 * cleared, so both hidden icon sheets survive the keyboard.
+	 *
+	 *    x = 0                 480         512
+	 *        [ keyboard area   ][ padding   ]   y = 0 through 271
+	 *
+	 * Skip the tab and footer entirely. The native keyboard draws
+	 * last, just before the swap, even while opening or closing. */
+	if (playlist_menu_typing()) {
+		framebuffer_clear(0xff392817);
+		return;
+	}
 	/* Use the same screen choice that handled the buttons this turn. */
 	if (app_state.active_screen == AUDIO_PLAYER) {
 		now_playing_render();
-	} else if (app_state.active_screen == FILE_BROWSER) {
-		/* Main waits for a listing or a notice before drawing Browse. */
-		file_browser_screen_render();
 	} else if (app_state.active_screen == SETTINGS) {
 		/* A category list draws independently of any pending folder scan. */
 		settings_screen_render();
 	} else {
-		/* Playlist shares the player header. Fill the
-		 * remaining rows before centering the translated caption. In English
-		 * (480 - 11 × 7) / 2 leaves 201 pixels on the left. */
-		tab_bar_render();
-		framebuffer_fill_rect(0, 31, 480, 241, theme_colors[COLOR_PLAYER_EMPTY]);
-		framebuffer_text((480 - 7 * (int)strlen(ui.coming_soon)) / 2, 147, ui.coming_soon, theme_colors[COLOR_PLAYER_MUTED]);
+		/* Playlist and Browse share the song rows and use separate cursors. */
+		file_browser_screen_render();
 	}
 	/* Even an empty player needs to show progress at the bottom. */
 	render_art_status();
+	/* Dim the entire tab, including its footer, behind a visible menu. */
+	playlist_menu_render();
 }
 
 /**
@@ -346,6 +387,7 @@ int main(void) {
 	 *    16 KiB buttons ──── upload ────→ margin A, then free RAM copy
 	 *    16 KiB symbols ──── upload ────→ margin B, then free RAM copy
 	 *    16 KiB formats ──── upload ────→ after page B, then free RAM copy
+	 *    Menu 128 KiB ────── upload ────→ after badges, then free RAM copy
 	 *    Browse 152 KiB ──── when shown → shared page A, 256 KiB
 	 *    Player 317 KiB ──── when shown → same A and page B, 64 KiB
 	 *    Keep both sources and 40 bytes of colors until shutdown.
@@ -438,7 +480,7 @@ int main(void) {
 		if (app_state.hold == HOLD_DARK && previous != HOLD_DARK) {
 			framebuffer_begin_frame();
 			framebuffer_clear(0xff000000);
-			framebuffer_swap_buffers();
+			framebuffer_swap_buffers(NULL);
 		}
 		/* While the first file is still being checked, wait for the next
 		 * display refresh. continue goes straight back to the while condition.
@@ -466,10 +508,20 @@ int main(void) {
 			app_state.resume_seconds = 0;
 			session_remember();
 		}
-		/* First check whether the song finished by itself. Only then does &&
-		 * call folder_queue_skip(1). If another song exists, read its new state
-		 * immediately so its title never appears beside Finished. */
-		if (status == PLAYBACK_FINISHED && folder_queue_skip(1)) {
+		/* A natural end normally advances to the next song. A manual
+		 * Stop, a failed decoder and Right on the last row never enter
+		 * this branch. Each keeps the selection available to retry. */
+		if (status == PLAYBACK_FINISHED) {
+			/* At 8 of 8 repeat can request 8 or 1. Otherwise the worker has
+			 * released the channel with no successor. Return to Ready,
+			 * clear the shortcut and retire the bookmark in RAM only. */
+			if (!folder_queue_skip(1)) {
+				mp3_stop();
+				folder_queue_clear();
+				file_browser_queue_ended();
+				session_remember();
+			}
+			/* Draw either the successor or the empty player this frame. */
 			status = mp3_state();
 			redraw = 1;
 		}
@@ -477,13 +529,24 @@ int main(void) {
 		/* Apply file results after selection changes. A newer request
 		 * invalidates old work before it can reach the visible state. */
 		const FileResult *files = file_worker_poll();
-		/* files is NULL when there is no reply. C checks the left side of &&
-		 * first, so it only looks inside a real reply. A folder address means
-		 * the worker has finished listing a directory. */
-		if (files && files->art_only) {
-			/* Startup finished the selected album while its song was
-			 * already visible. Leave every label and the clock alone. */
-			app_state.track.cover = files->track.cover;
+		static int published; /* Remember the one change from scanning to ready. */
+		/* Discovery can finish with zero albums, so count alone cannot signal it. */
+		if (!published && collections_ready()) {
+			published = 1;
+			/* A hidden tab draws the final list on its next visit. */
+			if (app_state.active_screen == PLAYLIST) redraw = 1;
+		}
+		/* Only a finished edit can add or release a playlist name. */
+		if (files && files->edit) {
+			file_browser_edit_done(files->edit);
+			redraw = 1;
+		} else if (files && files->tile_only) {
+			/* Only Playlist displays these small squares. */
+			if (app_state.active_screen == PLAYLIST) redraw = 1;
+		} else if (files && files->art_only) {
+			/* A late conversion can replace a visible cover only while
+			 * a song is selected. Keep the empty player free of old art. */
+			if (app_state.queue.count) app_state.track.cover = files->track.cover;
 			/* Browse has no cover to refresh. */
 			if (app_state.active_screen == AUDIO_PLAYER) redraw = 1;
 		} else if (files && files->folder) {
@@ -492,8 +555,12 @@ int main(void) {
 			if (!files->badges_only) file_browser_accept(files->folder, 0);
 			/* Remember the listing while away from Files, but redraw it
 			 * only when its rows are visible. */
-			if (app_state.active_screen == FILE_BROWSER) redraw = 1;
-		} else if (files) {
+			ActiveScreen tab = files->folder->kind == BROWSE_FOLDER ? FILE_BROWSER : PLAYLIST;
+			/* A late answer cannot move the listener back to another tab. */
+			if (app_state.active_screen == tab) redraw = 1;
+		} else if (files && app_state.queue.count) {
+			/* A short last song can end before its labels arrive.
+			 * Accept the answer only while there is still a selection. */
 			/* A song reply replaces all the labels in one assignment. On a
 			 * skip within an album, this is the first time the new labels
 			 * become visible. The next poll can reuse the reply.
@@ -523,7 +590,7 @@ int main(void) {
 		/* Zero keeps invisible timer ticks from triggering a redraw. */
 		unsigned int elapsed = 0;
 		/* Browse hides the clock while idle or in error. Now Playing
-		 * also shows progress when paused or finished. */
+		 * also shows progress when paused. */
 		if (app_state.active_screen == AUDIO_PLAYER ||
 		    (status != PLAYBACK_IDLE && status != PLAYBACK_ERROR)) {
 			/* Before the first Play the saved clock belongs to the
@@ -543,10 +610,8 @@ int main(void) {
 			}
 			app_state.playback = status;
 			app_state.elapsed = elapsed;
-			/* Keep time even behind a placeholder, but spend no GPU
-			 * work there on a clock the listener cannot see. */
-			if (app_state.active_screen == AUDIO_PLAYER ||
-			    app_state.active_screen == FILE_BROWSER) redraw = 1;
+			/* Both lists show the same clock. Settings has no timer. */
+			if (app_state.active_screen != SETTINGS) redraw = 1;
 		}
 		/* Draw changes only while visible and once the current screen has
 		 * complete rows or an error. Keep redraw set while waiting. */
@@ -577,7 +642,7 @@ int main(void) {
 			if (alpha) {
 				framebuffer_fill_rect(0, 0, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT, alpha << 24);
 			}
-			framebuffer_swap_buffers();
+			framebuffer_swap_buffers(playlist_menu_overlay);
 			redraw = 0;
 		} else {
 			/* Let the PSP sleep until the LCD starts its next refresh. Otherwise
@@ -601,6 +666,9 @@ int main(void) {
 	/* The timer file is independent of the song. A write failure
 	 * cannot keep the user from closing the player. */
 	settings_save_display();
+	/* Opening Playback never writes to the card. Commit its choice
+	 * even if the listener left Now Playing empty for this session. */
+	settings_save_playback();
 	/* Even without a selected song, keep an explicit language change. */
 	language_save();
 	/* Finish the last drawing commands before returning to the system. */

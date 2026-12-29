@@ -7,6 +7,13 @@ earlier work.
 
 ## Active work on the existing player
 
+Follow the [current listening priorities](specs/roadmap.md#current-listening-priorities)
+before returning to suspend, wake and HOLD.
+
+- [ ] Show all available track metadata via START on a song in Playlist or Browse.
+- [ ] Refresh the album and playlist index at startup in a separate thread with footer progress. Keep playback available during refresh.
+- [ ] Load plain text `store/controls.ini` and make the prompts follow the mappings.
+
 Follow the [roadmap](specs/roadmap.md) for playable features. Keep the
 [MVP alignment tracker](specs/004-mvp-alignment.md) for earlier evidence
 and deferred hardware checks.
@@ -78,11 +85,16 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
   and Settings. [Four-tab navigation](specs/003-now-playing.md#four-tab-navigation)
   keeps Circle as the shortcut to Browse.
 - [x] [Return to Now Playing](specs/003-now-playing.md#idle-return) after
-  five idle seconds on Browse and Playlist. The PSP-3000 check passed.
-- [ ] When adding context menus, keep the idle timer paused until dismissal.
-- [ ] Replace the Playlist placeholder with a working screen.
+  five idle seconds inside an open folder, album, mix or queue during playback only.
+  The listener confirmed the pause fix on the PSP-3000.
+- [x] Keep the two top-level lists and [START menu](specs/playlist-menu.md) open during playback.
+- [x] [Playlist with album thumbnails and song rows](specs/playlist.md) confirmed on the PSP-3000.
+- [x] Confirm the [Now Playing shortcut](specs/playlist.md#now-playing-shortcut) on the PSP-3000.
+- [x] Choose [one of four startup modes](specs/functions/settings.md#playback-on-startup) in Playback.
+- [x] Give [START menus their own theme images](specs/theme-design.md#context-menu-backgrounds).
+- [x] Confirm [natural queue completion](specs/playlist.md#after-the-last-song) on the PSP-3000.
 - [x] Add Settings categories and the [Display delay](specs/functions/settings.md#return-to-now-playing).
-- [ ] Fill Playback, Controls and Library with their first settings.
+- [x] For v0.1 show only Display, Playback and Language. Add other categories when they have usable options.
 - [ ] Decide where the planned music library lists belong.
 - [x] Preserve the first global Display preference across restarts.
   Verified Off and 15 seconds in PPSSPP and 15 seconds on the PSP-3000.
@@ -91,13 +103,13 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 - [x] [Browse](specs/002-folder-playback.md#browse-tab) supports folder icons, song numbers, cursor restoration, a Now Playing shortcut and `PSP/MUSIC/`. The user accepted the revised navigation on their PSP.
 - [x] Specify the [v1 binary layout](specs/library-format.md) and test the desktop JSON inspector with sample indexes.
-- [ ] Implement the PSP scanner and paged reader for `cache/library.dat`. Verify that later launches reuse it without rescanning.
+- [ ] Implement the PSP scanner and paged reader for `cache/library.dat`. Use the saved index during the startup refresh.
 - [ ] Export an index written on the PSP with `scripts/inspect-library.py`. Check all three playback orders and artwork references.
 - [ ] Measure peak RAM during scanning and browsing. Test recovery from a damaged index or interrupted replacement.
 - [ ] Add Refresh Library and test added, moved, and deleted tracks as well as interrupted scans.
 - [x] Browse folders and MP3s starting at `ms0:/MUSIC/`.
 - [ ] Test empty, inaccessible and oversized folders.
-- [ ] Build All Songs, Albums, and Artists lists. Treat each folder containing MP3s as one album.
+- [ ] Defer All Songs, Artists and Genres until after this iteration. Treat each folder containing MP3s as one album.
 - [ ] Start playback from either tab without moving the selection or scroll position.
 - [x] Show the playing song and playback state in a compact bar while browsing.
 
@@ -106,13 +118,16 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Verify [single-track playback](specs/playback-review.md), pause, resume, stop, natural completion and invalid input in PPSSPP.
 - [x] Listen on the [PSP-3000](specs/003-playback-tests.md#psp-3000-listening-check) and confirm Cross, natural completion and START shutdown with the USB demo.
 - [x] Guard [early MP3 completion](specs/003-playback-tests.md#early-mp3-ends) and bound startup recovery to one clean retry.
-- [ ] Investigate [Media Engine waits at startup](specs/003-playback-tests.md#decoder-retest-on-psp-3000) and [at 00:05 and 00:01](specs/003-playback-tests.md#psp-3000-listening-check). The [Kaizin run](specs/003-playback-tests.md#kaizin-startup-wait) also stalled on Memory Stick playback during MP3 setup. Keep screenshots separate from listening runs.
+- [ ] Investigate [Media Engine waits at startup](specs/003-playback-tests.md#decoder-retest-on-psp-3000) and [at 00:05 and 00:01](specs/003-playback-tests.md#psp-3000-listening-check). The [Kaizin run](specs/003-playback-tests.md#kaizin-startup-wait) also stalled on Memory Stick playback during MP3 setup. The [playlist test](specs/playlist-menu.md#loading-after-deleting-the-lists) hit the same wait on track 3 before a successful retry. Keep screenshots separate from listening runs.
 - [x] Use full channel gain on every MP3 block and verify the argument in PPSSPP. Leave volume changes to the physical +/− buttons.
 - [x] Repeat the [full-gain listening check](specs/003-playback-tests.md#full-gain-listening-check). Both physical volume buttons worked. The demo still sounded quiet.
 - [ ] Compare the same MP3 in YAPMP and the native PSP player at the same system volume and on the same output.
 - [x] Separate [native MP3 decoding, playback and PSP audio output](specs/004-mvp-alignment.md#step-3-evidence). Verify that output uses the decoder's PCM address.
 - [x] Verify [silent 44.1 and 48 kHz stereo MP3 completion](specs/003-playback-tests.md#decoder-retest-on-psp-3000) on the PSP-3000. PPSSPP rejected 48 kHz during `sceMp3Init`.
 - [ ] Verify paused resume with constant and variable bit rate files.
+- [x] [Measure and reduce MP3 resume delay](specs/003-playback-tests.md#mp3-resume-delay).
+  Avant at 03:14 went from 16.44 seconds to 87 ms through first output on the PSP-3000.
+- [x] Confirm the first sound and final ten seconds of Avant with the listener.
 - [x] Skip to the previous or next track in the starting folder.
 - [x] Implement [Normal folder playback](specs/002-folder-playback.md). Follow the displayed order and stop after the last song.
 - [ ] Apply the same playback order to Library lists.
@@ -155,6 +170,8 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 ### Themes and rendering
 
+- [ ] Move the START menu's remaining dim and shadow colors and opacity into `theme.ini`. Preserve Classic's current appearance. Check both language versions on a dark theme as well.
+
 - [x] Retire the prototype screenshot and Home theme sources. Verify a clean build and PPSSPP playback with only [Classic](specs/theme-design.md#current-visual-baseline).
 - [ ] When defining theme selection, decide how to handle older `active=default` settings. The [reader](specs/functions/settings.md#initsettingsstate) saves a name that the current [icon loader](specs/functions/framebuffer.md#load_theme) never uses.
 - [x] Draw the existing UI with libGU and verify [shared regions and coordinates](specs/theme-design.md#texture-pages-and-coordinates) in PPSSPP.
@@ -193,8 +210,12 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 ### Files and Library
 
 - [ ] Load the saved index immediately and update changed entries in the background.
-- [ ] Open local M3U and M3U8 files as custom playlists. Keep albums folder-based, play tracks in playlist order and resolve relative paths from the playlist’s folder.
-- [ ] Create and save custom playlists in M3U and M3U8. Let listeners mix songs from different albums and verify that reopening a playlist preserves their chosen order.
+- [x] [Check M3U and M3U8 on the PSP](specs/playlist.md#verification) with both badge states, cross-album skips and paused lists. PPSSPP also checks repeated songs.
+- [x] [Create empty M3U8 playlists and confirm removal of M3U or M3U8 files](specs/playlist-menu.md).
+- [ ] Verify [adding songs with START](specs/playlist-menu.md#add-a-song) on the PSP, including repeats and creation from a song.
+- [x] Verify [group additions and removal](specs/playlist-menu.md#editing-a-whole-group) on the PSP with the listener.
+- [ ] Define recursive folder additions with subfolder priority, format priority and track ordering. Today only direct songs are included.
+- [ ] Reorder songs in saved playlists. Verify the order after reopening.
 
 ### International text support
 
@@ -209,11 +230,11 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 ### Playback controls and modes
 
 - [ ] Explore analog stick seeking within a song. Preserve immediate Left and Right track changes. Test constant and variable bit rate files.
-- [ ] Open a themeable contextual menu with START. Return to the same selection on close and keep the confirmation press from reaching the screen below.
+- [x] Extend the [START menu](specs/playlist-menu.md) to Now Playing. Keep the confirmation press from reaching the screen below.
 
 - [ ] Repeat One — replay the current track when it ends.
-- [ ] Repeat All — return to the first track after the last track ends.
-- [ ] Shuffle — play the current list in randomized order.
+- [x] Repeat All — return to the first track after the last track ends.
+- [x] [Shuffle](specs/playlist-menu.md#shuffle-and-loop) from START on Now Playing or its shortcut in RAM. Separately allow shuffling a selected M3U or M3U8 on disk. Never reorder an album or synchronize the two copies.
 
 ### Controls and settings
 
@@ -235,6 +256,7 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Confirm the first automatic WMA transition by ear.
 - [x] Compare [double-buffered WMA output](specs/wma-probe.md#why-alternate-two-buffers) with the 24-slot test on the PSP-3000 and listen for crackling.
 - [x] Play [WMA from Browse](specs/wma-playback.md) on the PSP-3000 in PSPLink. The listener confirmed sound and folder covers on WMA and MP3.
+- [ ] Reproduce the [Lazy Cat opening error and missing thumbnails](specs/playlist-menu.md#repeat-picker-checks) after switching albums. Check the role of PSPLink and power notifications separately.
 - [ ] Diagnose [Loading after long display idle](specs/wma-playback.md#long-idle-with-the-display-off). Choosing a different song recovered playback. The PSP did not suspend.
 - [ ] Verify repeated WMA → MP3 → WMA transitions, automatic advance and bookmark recovery in the regular player.
 - [x] Verify [standalone WMA startup](specs/wma-startup.md) on ARK 6.61. The listener confirmed clean WMA → MP3 → WMA playback from the PSP menu.
@@ -249,6 +271,22 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Verify [ATRAC3 and ATRAC3plus](specs/atrac-playback.md) in OMA and RIFF on the PSP-3000.
 - [ ] Check real library `.aa3` credits, automatic advance and bookmarks.
 - [x] Play [original MiniDisc ATRAC1](specs/minidisc.md) on the PSP-3000 with a separate on-demand CPU decoder and warning icon.
+
+#### Fast playback from a saved position
+
+Resume near the end of a long song without silently decoding everything
+before it. Measure each reader first and keep fast paths that already
+work. Use the [MP3 timing test](specs/003-playback-tests.md#mp3-resume-delay)
+to compare early, middle and final-ten-second bookmarks on the same file.
+Check the first sound against the saved position, listen for clicks and
+verify the ending. Test in PPSSPP, then PSPLink, then with the listener.
+
+- [ ] WAV and FLAC, including FLAC files without a seek table.
+- [ ] ATRAC1, ATRAC3 and ATRAC3plus.
+- [ ] WMA Standard through the native decoder.
+- [ ] AAC-LC and HE-AAC v1/v2 in supported containers. Check raw ADTS separately.
+- [ ] Vorbis and Opus in Ogg, Matroska and WebM.
+- [ ] Each playable format using the [shared FFmpeg fallback](#shared-software-fallback).
 
 #### Extend the existing readers
 

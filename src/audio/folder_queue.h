@@ -9,6 +9,8 @@
  * Ask folder_queue_scan_target() where the file thread may put the next
  * list. After it has finished, pass the chosen row to folder_queue_start().
  * You can then browse other folders without changing what comes next.
+ * An edit to Now Playing copies the original rows into private RAM.
+ * Saving a separate playlist never changes the running order.
  */
 #pragma once
 
@@ -16,16 +18,28 @@
 #include "track_info.h"
 
 /**
- * @brief Choose the list that is safe to overwrite with new filenames.
+ * @brief Find the album or mix behind Now Playing, even after Stop.
  *
- * Ask again before each scan. Starting playback can change which of the two
- * lists the player is using. Wait for the file worker to finish before
- * reading the rows it places here.
- *
- * @return Address of the list that playback is not using. It stays in
- *         memory for the whole run, but later scans can replace its rows.
+ * On the main thread, use this list together with app_state.queue.position.
+ * If the first and third lines of a mix name Dawn, position 3 identifies
+ * the second copy. Looking up Dawn by filename would lose that distinction.
+ * The list stays protected while it supplies playback. A tab keeping it
+ * open after a song change must pass it to folder_queue_scan_target()
+ * when the other tab opens a folder.
+ * @return Borrowed rows, or NULL before a song is selected or restored, or after the final song.
  */
-MusicFolder *folder_queue_scan_target(void);
+const MusicFolder *folder_queue_current(void);
+
+/**
+ * @brief Find writable rows while the other tab and playback keep theirs.
+ *
+ * With Jazz playing and Browse open on Piano, opening a mix requires a
+ * third slot. If Browse is already showing Jazz, only one slot is busy.
+ * Call before each scan and wait for the file worker to finish writing.
+ * @param other List retained by the other tab, or NULL at startup.
+ * @return A slot for this launch, or NULL if a new slot could not fit.
+ */
+MusicFolder *folder_queue_scan_target(const MusicFolder *other);
 
 /**
  * @brief Make the startup demo look like an ordinary one-song folder.
@@ -102,7 +116,10 @@ int folder_queue_start(const MusicFolder *folder, int selected);
  *
  * Use -1 for Left and 1 for Right or automatic advance. A successful move
  * starts the new song even if the previous song was paused. Going past an
- * end leaves the selection unchanged. The number changes immediately.
+ * end leaves the selection unchanged on a manual press. On a natural end,
+ * Repeat song replays the current row at zero without loading tags again.
+ * Repeat playlist wraps from the last row to the first. A different song
+ * number appears immediately.
  * The displayed title, artist, album and duration change together when
  * the reader answers, so the filename never flashes between tagged songs.
  *
@@ -111,3 +128,61 @@ int folder_queue_start(const MusicFolder *folder, int selected);
  *         an invalid direction or a position outside the list.
  */
 int folder_queue_skip(int direction);
+
+/**
+ * @brief Leave Now Playing empty when the last song runs out.
+ *
+ * Use this at the natural end or when removing the playing final row. Stop still
+ * needs these rows for replay. Release the queue's claim on the list
+ * without erasing its entries, since Browse can still be reading them.
+ * The tabs protect their own open lists when asking for more rows.
+ */
+void folder_queue_clear(void);
+
+/**
+ * @brief Append to an album’s Now Playing order without touching the folder.
+ *
+ * Call on main for an album, mix or restored private queue. On
+ * success point any open shortcut at folder_queue_current() again and
+ * remember the changed order for normal exit. Use the same call for a queue
+ * started from a saved playlist. Its file is never changed here.
+ * @param path Borrowed song path with a slash before the filename.
+ * @param entry Borrowed song row. The queue takes its own copy.
+ * @return 1 added, -3 at the song limit, -1 for no album or insufficient RAM.
+ */
+int folder_queue_add_local(const char *path, const MusicEntry *entry);
+
+/**
+ * @brief Append a complete group to Now Playing on the main thread.
+ *
+ * Pass a completed, song-only scan after the worker replies. For a mix
+ * with A, B, A expect all three songs in that order. Free any remaining
+ * parent pointers and the temporary group after either result.
+ * @param group Owned temporary rows. Transferred strings become NULL.
+ * @return One on success, -3 for capacity or -1 with no change to playback.
+ */
+int folder_queue_extend(MusicFolder *group);
+
+/**
+ * @brief Drop only the highlighted occurrence from the private order.
+ *
+ * Pass the song index from the open shortcut on the main thread.
+ * In A, B, A the second A is row 2. Removing B while it plays starts
+ * that second A. Update the open cursor before the next frame.
+ * @param row Song number counting from zero, excluding directory rows.
+ * @return One on success, two when the caller must stop and clear a
+ *         playing final row, zero on failure with no playback change.
+ */
+int folder_queue_remove(int row);
+
+/**
+ * @brief Shuffle the current queue on the main thread.
+ *
+ * Pass a fresh clock reading on each press. The selected song becomes
+ * number 1 even if it occurs twice. The borrowed album remains intact.
+ * On success refresh any open shortcut and remember the changed queue
+ * for normal exit. Never send a new Play command for this edit.
+ * @param seed Clock sample for choosing the remaining rows.
+ * @return One on success, zero if no order or insufficient memory.
+ */
+int folder_queue_shuffle(unsigned int seed);

@@ -2026,7 +2026,9 @@ int pcm_read(int16_t **samples) {
 
 </details>
 
-### [`decoder_open`](../src/audio/decoder.c#L302)
+### [`decoder_open`](../src/audio/decoder.c#L477)
+
+A bookmark at zero skips the jump and all silent packets. At 03:14 the first refill prepares the MP3 history before the firmware sees it.
 
 The next WAV or MP3 releases cached Opus, FLAC or Vorbis code before setting up its own
 reader. Each new MP3 starts with no verified final byte. Only failures
@@ -2165,7 +2167,7 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
     /* The PSP reads the first part of the MP3 to learn how it was
      * recorded. If we could not supply even one byte, close immediately
      * without handing empty memory to sceMp3Init(). */
-    if (refill(stream_fd, stream_handle) <= 0) goto failed;
+    if (refill(stream_fd, stream_handle, *second != 0) <= 0) goto failed;
     /* Here the PSP had real input but could not start. Discard this
      * handle and its pool before the worker considers reopening. */
     if (sceMp3Init(stream_handle) < 0) {
@@ -2205,7 +2207,7 @@ failed:
 
 </details>
 
-### [`stream_start`](../src/audio/decoder.c#L83)
+### [`stream_start`](../src/audio/decoder.c#L88)
 
 Many MP3s begin with an ID3 tag, a section containing information such as
 the title. The first ten bytes tell us how much to skip. For example, a tag
@@ -2252,20 +2254,180 @@ static int stream_start(int fd) {
 
 </details>
 
-### [`resume_start`](../src/audio/decoder.c#L143)
+### [`packet_size`](../src/audio/decoder.c#L138)
 
-At 44,100 Hz the 300-second mark falls in packet 11,484. Walk packet lengths, keeping the byte position of packet 11,474. The decoder reads those ten earlier packets silently. This extra read happens only when resuming a saved time. An unknown header or shorter file resets the start to zero.
+At 320 kbps and 44,100 sample pairs per second, try a header with byte two equal to 0xE0. The packet occupies 1,044 bytes. Replace it with 0xE2 and the padding bit adds one byte. Getting that one byte wrong misses the next header. An unsupported speed returns zero before any division.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static int packet_size(const unsigned char *header, int *rate, int *bitrate) {
+    /* Header indices select kilobits per second and samples per second.
+     * Zero marks a reserved value or a packet of unspecified size. */
+    static const int rates[] = {44100, 48000, 32000, 0};
+    static const int kbps[] = {0, 32, 40, 48, 56, 64, 80, 96,
+                               112, 128, 160, 192, 224, 256, 320, 0};
+    /* FF FA and FF FB identify this format with and without a checksum.
+     * Mask out the lowest bit to accept either one during a scan. */
+    if (header[0] != 0xff || (header[1] & 0xfe) != 0xfa) return 0;
+    /* Byte two holds four bitrate bits, two rate bits, padding and a
+     * private flag. Index only the named bits in each lookup table. */
+    *bitrate = kbps[header[2] >> 4];
+    *rate = rates[(header[2] >> 2) & 3];
+    /* Unknown speeds cannot give a safe distance to the next header. */
+    if (!*bitrate || !*rate) return 0;
+    /* 144,000 is 1,152 samples times 1,000 bits per kilobit divided by
+     * eight bits per byte. The last term is just the padding bit. */
+    return 144000 * (*bitrate) / (*rate) + ((header[2] >> 1) & 1);
+}
+```
+
+</details>
+
+### [`info_start`](../src/audio/decoder.c#L176)
+
+At 03:14 in Avant, packet 7,426 is due. The first silent packet is ten earlier, at byte 7,903,365. The Info record gives a useful prediction only if its counts and rate agree. Verify the headers through packet 7,426. A missed prediction invalidates the borrowed input batch so the caller reads packet one again.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static int info_start(int start, int end, int *batch, unsigned int target,
+                      int rate, int bitrate) {
+    /* After the four-byte header come 17 bytes of instructions for mono
+     * or 32 for stereo. Checksum-protected packets have a different layout.
+     * Only the first packet of a new file is examined here. */
+    int tag = (input[3] >> 6) == 3 ? 21 : 36;
+    /* Check the entire record through both counts before looking inside.
+     * The low two flag bits announce a packet count and a byte count. */
+    if (input[1] != 0xfb || *batch < tag + 16 || memcmp(input + tag, "Info", 4) ||
+        (input[tag + 7] & 3) != 3) return 0;
+
+    unsigned int frames = 0, bytes = 0;
+    /* Each count starts with its most significant byte. Append one byte
+     * to both values each turn until all four positions are filled. */
+    for (int i = 0; i < 4; ++i) {
+        frames = (frames << 8) | input[tag + 8 + i];
+        bytes = (bytes << 8) | input[tag + 12 + i];
+    }
+    /* The frame count excludes packet zero. The byte count includes it.
+     * Reject an old tag on a shortened file or a claim past the last song
+     * packet. A trailing ID3 tag can make the file longer than the music. */
+    if (target > frames || bytes > (unsigned int)(end - start)) return 0;
+    /* Use 64 bits before multiplying. Even a few minutes at 320 kbps
+     * overflow a 32-bit intermediate. The extra Info packet can round
+     * separately, so allow two bytes of difference across the song. */
+    uint64_t scale = 144000ULL * bitrate;
+    uint64_t expected = (frames + 1ULL) * scale / rate;
+    /* A mismatched average cannot predict a reliable starting packet. */
+    if (expected > bytes + 2ULL || expected + 2 < bytes) return 0;
+    /* The earliest possible prediction is two bytes before the average.
+     * For nearby bookmarks the first batch already contains the headers. */
+    uint64_t predicted = (target - WARMUP_PACKETS) * scale / rate;
+    /* This also bounds the conversion to a signed file offset below. */
+    if (predicted < sizeof(input) || predicted >= bytes) return 0;
+    int base = (int)predicted - 2;
+    /* Read once around the prediction. Never include a trailing tag.
+     * A failed seek leaves the ordinary scan free to reposition the file. */
+    if (sceIoLseek32(stream_fd, start + base, SEEK_SET) != start + base) return 0;
+    unsigned int left = bytes - base;
+    /* If none of the candidates works, packet one must be read again
+     * because this new batch replaces the beginning of the song. */
+    *batch = 0;
+    int count = sceIoRead(stream_fd, input, left < sizeof(input) ? left : sizeof(input));
+    /* A failed or very short read cannot even identify one packet. */
+    if (count < 4) return 0;
+    /* Try each of the five possible starts from two bytes early to two
+     * bytes late. A random FF in compressed data is not enough evidence. */
+    for (int candidate = 0; candidate <= 4; ++candidate) {
+        int pos = candidate;
+        /* Walk ten warm-up packets and one audible packet. Each accepted
+         * length places pos exactly where the next header must begin. */
+        for (int i = 0; i <= WARMUP_PACKETS; ++i) {
+            int hz, kbps;
+            /* A short read, including an I/O error, leaves no safe header. */
+            if (count - pos < 4) break;
+            int length = packet_size(input + pos, &hz, &kbps);
+            /* A partial packet or a change of speed disqualifies this start. */
+            if (!length || length > count - pos || hz != rate || kbps != bitrate) break;
+            /* All eleven matched. Return the beginning of the silent part. */
+            if (i == WARMUP_PACKETS) return start + base + candidate;
+            pos += length;
+        }
+    }
+    /* No candidate matched. The caller can still count real packet sizes. */
+    return 0;
+}
+```
+
+</details>
+
+### [`prime_history`](../src/audio/decoder.c#L260)
+
+The first silent packet in Avant points 470 bytes behind the jump. Keep the compressed bytes in RAM and tell the PSP to use none of them for this packet. The second packet can then use the original bytes. A protected packet keeps its original instructions and checksum.
+
+Try the small packets in the variable-rate tone test. Each contributes
+68 bytes. On packet two we already have 68 bytes, so set its backward
+distance to 68 while silencing it. After eight packets we have 544 bytes.
+The ninth needs 495, so its instructions can stay intact. Setting the
+distance to zero every time made the PSP lose track of that earlier data.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static void prime_history(unsigned char *data, int count) {
+    /* available counts earlier payload bytes, excluding headers and
+     * instructions. Nine bits can refer back at most 511 bytes. */
+    int available = 0;
+    /* Move one packet at a time. Once 511 bytes exist, every legal
+     * reference fits. Never touch the first audible packet. */
+    for (int i = 0; i < WARMUP_PACKETS && available < 511; ++i) {
+        int hz, kbps;
+        /* A checksum covers the instructions. Leave protected packets
+         * and incomplete headers to the existing decoder recovery path. */
+        if (count < 4 || data[1] != 0xfb) return;
+        int length = packet_size(data, &hz, &kbps);
+        /* The top two bits of byte three are both set for mono. These
+         * instruction sizes exclude the four bytes of the header. */
+        int side = (data[3] >> 6) == 3 ? 17 : 32;
+        /* Avoid reading or changing instructions outside a complete packet. */
+        if (length > count || length <= 4 + side) return;
+        /* The first nine instruction bits give the distance back. Byte
+         * four supplies eight bits and the high bit of byte five adds one. */
+        int needed = (data[4] << 1) | (data[5] >> 7);
+        /* Silence an impossible reference. The PSP still needs to know
+         * how far back the next packet may reach. Keep the entire history
+         * so far. For example, eight small packets can supply 8 × 68 bytes.
+         * Resetting the distance each time loses the earliest ones. */
+        if (needed > available) {
+            /* Clear the audio instructions, leaving the payload intact.
+             * Encode the available distance in the same nine bits we read.
+             * For 137 bytes, write 68 and put the last 1 in the high bit
+             * of the next byte. The decoder reads 68 × 2 + 1 again. */
+            memset(data + 4, 0, side);
+            data[4] = available >> 1;
+            data[5] = (available & 1) << 7;
+        }
+        available += length - 4 - side;
+        data += length;
+        count -= length;
+    }
+}
+```
+
+</details>
+
+### [`resume_start`](../src/audio/decoder.c#L322)
+
+At 44,100 Hz the 300-second mark falls in packet 11,484. Try the verified Info jump or walk packet lengths, keeping the byte position of packet 11,474. The decoder reads those ten earlier packets silently. This extra read happens only when resuming a saved time. An unknown header or shorter file resets the start to zero.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 static int resume_start(int start, int end, unsigned int seconds, DecoderRunning running) {
-    /* Header indices select kilobits per second and samples per second.
-     * Zero marks a reserved value or a packet of unspecified size. */
-    static const int rates[] = {44100, 48000, 32000, 0};
-    static const int kbps[] = {0, 32, 40, 48, 56, 64, 80, 96,
-                               112, 128, 160, 192, 224, 256, 320, 0};
     /* offset is an absolute file position. base is the first byte of
      * input and count says how many bytes in it are safe to inspect. */
     int offset = start, base = start, count = 0, rate = 0;
@@ -2288,27 +2450,24 @@ static int resume_start(int start, int end, unsigned int seconds, DecoderRunning
             /* Fewer than four bytes cannot supply a complete header. */
             if (count < 4) return start;
         }
-        /* FF FA or FF FB identifies MPEG-1 Layer III. The lowest bit
-         * indicates a checksum and does not change the packet length. */
-        const unsigned char *header = input + (offset - base);
-        /* Other packet formats still get their normal decoder path. */
-        if (header[0] != 0xff || (header[1] & 0xfe) != 0xfa) return start;
-        /* Byte two is bbbb rr p x. Read four bitrate bits, two rate
-         * bits and one extra padding byte flag. A rate change would
-         * invalidate our conversion between packets and seconds. */
-        int bitrate = kbps[header[2] >> 4];
-        int hz = rates[(header[2] >> 2) & 3];
-        /* Stop counting at an unknown bitrate or inconsistent speed. */
-        if (!bitrate || !hz || (rate && rate != hz)) return start;
+        /* Variable-rate packets can change length every turn. Only the
+         * number of samples per second must stay fixed for the clock. */
+        int hz, bitrate;
+        int bytes = packet_size(input + (offset - base), &hz, &bitrate);
+        /* A bad header, truncated packet or changed clock invalidates
+         * the saved time. Let the worker play normally from zero. */
+        if (!bytes || bytes > end - offset || (rate && rate != hz)) return start;
         rate = hz;
-        /* 1,152 pairs × 1,000 bits per kilobit / 8 bits per byte.
-         * For 192 kbps at 44.1 kHz that is 626 bytes plus padding. */
-        int bytes = 144000 * bitrate / rate + ((header[2] >> 1) & 1);
-        /* Never give the PSP a partial packet or step beyond EOF. */
-        if (bytes > end - offset) return start;
-        /* Keep ten packets of history. Only accept that earlier position
-         * once we have checked the first audible packet as well. */
         unsigned int target = seconds * rate / 1152;
+        /* Only packet zero can carry the Info record. One whole second
+         * at any supported rate already exceeds the ten warm-up packets. */
+        if (!packets && target > WARMUP_PACKETS) {
+            /* Stop may have arrived during the first Memory Stick read. */
+            if (!running()) return -1;
+            int quick = info_start(start, end, &count, target, rate, bitrate);
+            /* A verified jump includes the complete first audible packet. */
+            if (quick) return quick;
+        }
         /* Save this position once, ten packets before the target. */
         if (packets + WARMUP_PACKETS == target) lead_in = offset;
         /* The caller can now start safely at the saved lead-in. */
@@ -2323,9 +2482,9 @@ static int resume_start(int start, int end, unsigned int seconds, DecoderRunning
 
 </details>
 
-### [`refill`](../src/audio/decoder.c#L216)
+### [`refill`](../src/audio/decoder.c#L388)
 
-On the PSP, the final Kaizin read began at byte 2,353,064 and supplied 6,687 bytes. Their sum equals the file size, 2,359,751. Set the flag only after the firmware accepts those bytes.
+Only the first read after a jump can repair missing history. Every ordinary refill must preserve music the listener will hear. On the PSP, the final Kaizin read began at byte 2,353,064 and supplied 6,687 bytes. Their sum equals the file size, 2,359,751. Set the flag only after the firmware accepts those bytes.
 
 The decoder reuses a small area of memory as it plays. It tells us where the
 free part begins, how much will fit and where to start reading the file.
@@ -2337,7 +2496,7 @@ an earlier read.
 <summary>Read the full function</summary>
 
 ```c
-static int refill(int fd, int handle) {
+static int refill(int fd, int handle, int resume) {
     /* These three variables are answers from the PSP. The & signs below
      * give it the addresses where it can write the start of free space,
      * the number of bytes available and the position to read in the file. */
@@ -2359,6 +2518,9 @@ static int refill(int fd, int handle) {
     /* Zero means no more bytes and a negative value reports failure.
      * Neither case gives the decoder new input. */
     if (count <= 0) return count;
+    /* Only the first silent packets may refer to history we skipped.
+     * Normal playback and subsequent refills pass through unchanged. */
+    if (resume) prime_history(buffer, count);
     /* Reading the file changes the bytes in memory. A separate call tells
      * the PSP how many of those bytes are ready. If that call fails, we
      * cannot safely ask it to use the new data. */
@@ -2375,9 +2537,11 @@ static int refill(int fd, int handle) {
 
 </details>
 
-### [`decoder_read`](../src/audio/decoder.c#L475)
+### [`decoder_read`](../src/audio/decoder.c#L650)
 
 Both MP3 end values need that final-byte flag. Without it the caller receives DECODER_RETRY. WAV and FLAC count their own samples separately.
+Every refill here passes zero for resume. Even during warm-up, only
+the initial fill inside decoder_open may change a packet in memory.
 
 This function has two answers. Its return value tells us how many stereo
 frames we got. The argument samples lets us put the address of the sound in
@@ -2405,7 +2569,7 @@ int decoder_read(int16_t **samples) {
     int needed = sceMp3CheckStreamDataNeeded(stream_handle);
     /* Ask for file data only when the codec requests it. A failed query or
      * failed refill stops the worker from decoding stale input. */
-    if (needed < 0 || (needed && refill(stream_fd, stream_handle) < 0)) return -1;
+    if (needed < 0 || (needed && refill(stream_fd, stream_handle, 0) < 0)) return -1;
 
     /* Let the PSP write the sound address into a temporary pointer. Only
      * copy it to the caller after we know the returned byte count makes
@@ -2436,7 +2600,7 @@ int decoder_read(int16_t **samples) {
 
 </details>
 
-### [`decoder_close`](../src/audio/decoder.c#L259)
+### [`decoder_close`](../src/audio/decoder.c#L434)
 
 For example, we might open a file and discover it contains only a title and
 no sound. Then the file is the only thing to close. A fully playing song

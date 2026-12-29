@@ -14,8 +14,7 @@ The [first release design](first-release.md#themes) calls for a light
 iPod Classic-inspired theme across screens. The current Now Playing screen
 uses the same navigation bar as Browse, blue controls and a side-by-side cover layout.
 Every launch opens Now Playing. With no saved song, the empty panel says
-**No song selected**. Playlist borrows that panel for **Coming soon**.
-Settings reuses Browse rows and its highlighted background. [Classic](../src/themes/classic/)
+**No song selected**. Playlist and Settings reuse Browse rows and its highlighted background. [Classic](../src/themes/classic/)
 is the only theme in the source tree. Its editable icons, backgrounds, maps and
 edge setting supply both Browse and Now Playing. The build needs no
 Home backgrounds. Review all four tabs together when changing the theme.
@@ -194,7 +193,7 @@ selection moves. There is no icon tint setting.
 2. Run `./scripts/prepare-theme-assets.sh`. A normal build also runs
    [the packer](functions/asset-tools.md#prepare). It checks the sizes
    and packs the same three sheets for the emulator and PSPLink.
-3. Copy all seven files from `release/themes/classic/` to the same
+3. Copy all eight files from `release/themes/classic/` to the same
    folder under the application directory and restart. Update the
    executable and files together. Only Classic loads in this build.
 
@@ -258,6 +257,7 @@ see PNGs and the settings and maps. The installable files are under
 | `browse_a.rgb565` | `background_pages[0]` | `0x088000` | 152 KiB |
 | `now_playing_a.rgb565` | `background_pages[0]` | `0x088000` | 256 KiB |
 | `now_playing_b.rgb565` | `background_pages[1]` | `0x0c8000` | 61 KiB |
+| `menu_a.rgb565` | `menu_page` | `0x0dc000` | 128 KiB |
 | `colors.rgba8888` | `theme_colors` | Main RAM | 40 bytes |
 
 [Startup](functions/framebuffer.md#load_theme) transfers two sheets into the screen
@@ -273,6 +273,50 @@ disables both player pages. Built-in fills and default label colors
 keep Now Playing readable. Browse still works independently. A missing
 palette uses the default colors. Size checks cannot detect corrupt
 pixels in an otherwise complete file.
+
+## Loop beside Now Playing
+
+Classic packs [the loop arrows](../src/themes/classic/icons/loop.png) into
+`formats.rgba4444` at (52, 60). The 12 × 10 image ends at column 63 and
+row 69, inclusive. This uses the right edge of the existing 64-pixel sheet.
+The heading centers the words and arrows as a group when loop is on.
+With loop off, the words alone are centered.
+
+The separate [Repeat song drawing](../src/themes/classic/icons/loop_one.png)
+uses the gap beside the AAC badges at (52, 110). Its last pixel is at
+(63, 119), just above the M3U row. Both icons also fit beside the song
+count in Now Playing. No new texture or VRAM allocation is needed.
+
+## Context menu backgrounds
+
+Press START over a song. The menu uses five independent images in
+[Classic backgrounds](../src/themes/classic/backgrounds/). Edit them and
+rebuild the theme. The same strips cover action menus, destination lists,
+confirmations and error messages. The PSP draws its own keyboard.
+
+| Source | First row in `menu_a.rgb565` | Width × height | Drawn where |
+| --- | ---: | ---: | --- |
+| menu_header.png | 0 | 328 × 28 | Title |
+| menu_detail.png | 28 | 328 × 24 | One copy per filename or message line |
+| menu_normal.png | 52 | 328 × 24 | Each unselected action |
+| menu_selected.png | 76 | 328 × 24 | Highlighted action |
+| menu_footer.png | 100 | 328 × 28 | Button hints |
+
+For example, Delete has two detail rows and two choices. The panel is
+28 + 4 × 24 + 28 = 152 pixels high and starts at y = (272 − 152) / 2 = 60.
+The GPU dims the previous screen and draws a small shadow. Their black
+overlays currently use fixed alpha values of 128 and 80 out of 255.
+The menu strips, text and icons are editable. The GPU places the
+strips at x = 76 through 403 and draws the labels and buttons on top.
+
+Startup uploads one 512 × 128 RGB565 sheet. Each row stores 328 drawn
+pixels and 184 padding pixels. At two bytes per pixel the sheet takes
+128 KiB, from offset `0x0dc000` up to but excluding `0x0fc000`.
+The upload buffer is then released. Opening START needs no file reads or
+tab swaps. If the sheet fails to load, the menu uses solid fills.
+
+PPSSPP and PSPLink both displayed a test skin with distinct colors for
+all five strips. The player for listening uses the original Classic colors.
 
 ## Requirements
 
@@ -381,7 +425,7 @@ With 512 stored pixels per row and two bytes per pixel, each stored row
 costs 1 KiB. Keeping only the used rows of both layouts in main RAM costs
 469 KiB plus descriptors. Tightly packed image data alone is 411.25 KiB.
 The two framebuffers still take 544 KiB including icons. This layout
-reserves 880 KiB including the 16 KiB badge sheet and leaves 1,168 KiB
+reserves 1,008 KiB including the 16 KiB badge sheet and 128 KiB menu and leaves 1,040 KiB
 outside those allocations. The two background pages alone save 192 KiB
 compared with the original 512 KiB background page.
 Each tab needs to fit the same two pages. Check each future tab

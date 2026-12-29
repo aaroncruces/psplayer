@@ -9,7 +9,8 @@
  * For example, when the queue changes position from 2 to 3, Now Playing can
  * read 3 straight from app_state.queue.position. Main updates the display
  * values after checking what the background threads have finished.
- * Main also advances the configurable idle timer here. A return to the
+ * Main advances the idle timer here while a song plays. Pause leaves
+ * the current list open for as long as you like. A return to the
  * player changes only the visible tab and the shade over it. The album,
  * playback clock and Browse cursor continue to belong to their owners.
  */
@@ -21,6 +22,7 @@
  * empty and the first picture says "No song selected". */
 AppState app_state = {
     .active_screen = AUDIO_PLAYER,
+    .startup = START_BEGINNING, /* Row one in C is the second visible choice. */
     .return_seconds = DEFAULT_RETURN_SECONDS
 };
 
@@ -55,9 +57,12 @@ int app_state_idle(int busy, unsigned int now) {
      * finish revealing the player. Settings never starts a countdown. */
     int timed = before == FILE_BROWSER || before == PLAYLIST;
     int revealing = before == AUDIO_PLAYER && previous != 0;
-    /* Off cancels the timer. A key wins even on the last frame before the switch. Erase any
-     * partial shade immediately, leaving that tab to handle the key. */
-    if (!wait_us || busy || (!timed && !revealing)) {
+    /* Only a playing song can bring the listener back. While paused,
+     * opening, stopped, finished or in error, move the start time forward
+     * on every poll. A minute spent paused therefore contributes nothing
+     * to a five-second delay after Resume. A key or Off also clears any
+     * partial shade before the current tab handles the button. */
+    if (app_state.playback != PLAYBACK_PLAYING || !wait_us || busy || (!timed && !revealing)) {
         app_state.idle_since = now;
         app_state.fade_alpha = 0;
         return previous != 0;

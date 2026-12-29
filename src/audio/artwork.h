@@ -21,7 +21,7 @@
 /* The player checks the space needed by the module's C allocator
  * before asking the PSP to load it. Both sides count in KiB. */
 #define ARTWORK_HEAP_KIB (12 * 1024)
-enum { ARTWORK_VERSION = 1, ARTWORK_SOURCES = 3 };
+enum { ARTWORK_VERSION = 2, ARTWORK_SOURCES = 3 };
 
 /**
  * @brief Fill the player's page from the first complete picture.

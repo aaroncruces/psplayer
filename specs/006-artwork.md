@@ -12,7 +12,8 @@ Kaizin's finished picture goes into the cache without replacing Under Blue.
 
 ```mermaid
 flowchart TD
-    A[Launch] --> B[File worker has a free turn]
+    A[Launch] --> S[Scan music folders and publish Playlist]
+    S --> B[File worker has a free turn]
     B --> C{Another album with a song?}
     C -->|No| D[Close directories and free scratch page]
     C -->|Yes| E{Picture needs conversion?}
@@ -35,8 +36,9 @@ flowchart TD
 
 [file_worker_poll](005-file-worker.md#file_worker_poll) gives folder lists,
 song details and badges priority. One idle turn walks at most 64 directory
-entries or checks one folder. The worker checks the optional demo first,
-then follows Browse's first accessible music root, including nested folders.
+entries or checks one folder. The worker follows Browse's first accessible music root, including nested folders.
+Once the sorted [collection index](playlist.md) is visible, it prepares
+the optional demo and then the albums. A memory wait leaves names usable.
 A supported filename is enough to identify an album. Photos alone do not
 trigger conversion. One directory handle stays open per level until the
 walk returns to the parent or the worker exits.
@@ -82,18 +84,22 @@ with eight hexadecimal digits derived from the folder path. Compare the
 full path in the header too. If two paths share a filename, one entry may
 replace the other, but the wrong cover cannot pass that path check.
 
-| Part of a version 1 file | Bytes | Why keep it? |
+| Part of a version 2 file | Bytes | Why keep it? |
 | --- | ---: | --- |
 | Header | 1,120 | Folder, three source sizes and dates, layout, version and checksum |
 | RGB565 rows | 86,016 | 168 rows × 256 stored colors × 2 bytes |
 | Total | 87,136 | One read goes straight into the existing page after checking the header |
+
+Version 2 puts a [16 × 16 thumbnail](playlist.md#where-the-thumbnails-go)
+in four strips beside the visible square. The checksum covers both sizes.
+Older entries regenerate on the first launch with this reader.
 
 At a compile-time budget of 64 MiB, 770 files fit by byte count.
 Reserve one place for `pending.tmp`, leaving 769 albums. This counts
 file contents. Filesystem allocation units and directory entries can
 occupy additional card space. A list of 769 numbers costs 3,076 bytes in
 RAM. To avoid repeatedly evicting the first albums on every startup, the
-walk stops after 769 usable pictures including cache hits. Albums beyond
+conversion pass stops after 769 usable pictures including cache hits. Albums beyond
 that point can still use existing entries. Each verified visit moves its number to the newest end. When full, evict
 the least recently visited entry. Across restarts the untouched entries
 start in directory order to avoid writing access history to the card.
@@ -187,7 +193,7 @@ when choosing a song. Both call [fetch_cover](#fetch_cover). Only the startup
 path can continue through [make_cover](#make_cover), [read_artwork](#read_artwork)
 and [save_cover](#save_cover).
 
-### [`cover_step`](../src/audio/cover.c#L499)
+### [`cover_step`](../src/audio/cover.c#L606)
 
 Follow Artist/01 and Artist/02. When the first song in 01 appears, save the folder
 and return to main. The next free turn checks the picture. A skip can interrupt
@@ -208,12 +214,18 @@ CoverProgress cover_step(const atomic_uint *cancelled, const TextureRegion **rea
         SceIoStat info = {0};
         /* The bundled demo lives outside the normal music tree. */
         if (sceIoGetstat("demo/track.mp3", &info) >= 0) {
-            strcpy(scan->folder, "demo");
-            scan->pending = 1;
+            scan->demo = 1;
         }
     }
-    /* Finish the previous discovery before moving its directory cursor. */
-    if (scan->pending) {
+    /* Names come first. Even a long wait for JPEG memory must leave
+     * every discovered album selectable. Prepare just one cover per turn. */
+    if (collections_ready()) {
+        /* Stop writing when the cache is full to avoid evicting earlier albums. */
+        if (scan->pictures == ART_CAPACITY || (!scan->demo && scan->next == collections.albums)) {
+            cover_scan_close();
+            return COVER_DONE;
+        }
+        strcpy(scan->folder, scan->demo ? "demo" : collections.paths[scan->next]);
         /* While waiting, check only RAM. A healthy entry on the first
          * visit works with any amount of free module space. */
         if (scan->waiting && !cover_has_room()) return COVER_WAIT;
@@ -225,7 +237,14 @@ CoverProgress cover_step(const atomic_uint *cancelled, const TextureRegion **rea
         /* A skip may have stopped a JPEG halfway through. Retry this
          * folder after the user's request has received its reply. */
         if (atomic_load_explicit(cancelled, memory_order_relaxed)) return COVER_MORE;
-        scan->pending = 0;
+        /* A completed album advances even if it has no picture. Only a
+         * verified square permits a later tile read. Demo has no index. */
+        if (scan->demo) scan->demo = 0;
+        else {
+            /* Remember successful verification before moving to the next album. */
+            atomic_store(&prepared[scan->next], found == 1);
+            ++scan->next;
+        }
         /* Update a placeholder only for the album still selected. Never
          * overwrite a page that the graphics chip could be reading. */
         if (found && !page_valid && !strcmp(scan->folder, cover_folder)) {
@@ -237,10 +256,7 @@ CoverProgress cover_step(const atomic_uint *cancelled, const TextureRegion **rea
         /* A walk longer than the cache could evict its own first album
          * and redo the same writes on every launch. Count successful
          * pictures, including hits. Empty folders consume no places. */
-        if (found && ++scan->pictures == ART_CAPACITY) {
-            cover_scan_close();
-            return COVER_DONE;
-        }
+        if (found) ++scan->pictures;
         /* Leave any further directory reads for the next turn. */
         return COVER_MORE;
     }
@@ -252,6 +268,9 @@ CoverProgress cover_step(const atomic_uint *cancelled, const TextureRegion **rea
             SceUID dir = sceIoDopen(roots[i]);
             /* This root owns the rest of the walk. Ignore later aliases. */
             if (dir >= 0) {
+                /* Keep the same root for a new playlist even if this
+                 * directory has no albums. The string survives the walk. */
+                collections.root = roots[i];
                 strcpy(scan->folder, roots[i]);
                 scan->level[0].dir = dir;
                 scan->depth = 1;
@@ -294,20 +313,26 @@ CoverProgress cover_step(const atomic_uint *cancelled, const TextureRegion **rea
         } else if (!scan->level[top].checked && audio_format(item.d_name) != AUDIO_UNKNOWN) {
             /* A playable suffix identifies an album. Later songs share the
              * same picture, but keep walking for possible subfolders. */
-            scan->level[top].checked = scan->pending = 1;
-            return COVER_MORE;
+            scan->level[top].checked = 1;
+            collections_add(scan->folder, NULL);
+        } else {
+            /* A playlist can occur before or after this folder's first song. */
+            collections_add(scan->folder, item.d_name);
         }
     }
     /* A full budget leaves work for later. No root means we are finished. */
     if (scan->depth) return COVER_MORE;
-    cover_scan_close();
-    return COVER_DONE;
+    /* Album slots begin at zero and never move. The worker must
+     * leave the editable playlist count to main after publication. */
+    scan->next = 0;
+    collections_publish();
+    return COVER_MORE;
 }
 ```
 
 </details>
 
-### [`cover_has_room`](../src/audio/cover.c#L283)
+### [`cover_has_room`](../src/audio/cover.c#L389)
 
 Try two 10 MiB gaps. The sum exceeds 19 MiB, but neither gap can hold
 13 MiB together. The worker keeps its place and retries the RAM check
@@ -327,7 +352,7 @@ static int cover_has_room(void) {
 
 </details>
 
-### [`fetch_cover`](../src/audio/cover.c#L366)
+### [`fetch_cover`](../src/audio/cover.c#L472)
 
 Imagine a cover.png with a newer date than the saved header. With prepare
 zero the song gets a placeholder. With prepare one the startup job can
@@ -402,7 +427,7 @@ static int fetch_cover(const char *folder, const atomic_uint *cancelled,
 
 </details>
 
-### [`cover_scan_close`](../src/audio/cover.c#L478)
+### [`cover_scan_close`](../src/audio/cover.c#L585)
 
 Exit while RAM is scarce inside Artist/01. The three handles for 01,
 Artist and the music root are still open. Decrementing depth before
@@ -425,7 +450,7 @@ void cover_scan_close(void) {
 
 </details>
 
-### [`cover_spinner`](../src/audio/cover.c#L613)
+### [`cover_spinner`](../src/audio/cover.c#L739)
 
 At 375,000 microseconds the fourth position leads the arc. At 500,000
 the fifth leads. When conversion ends the main loop receives zero and
@@ -445,7 +470,7 @@ unsigned int cover_spinner(void) {
 
 </details>
 
-### [`read_cover`](../src/audio/cover.c#L212)
+### [`read_cover`](../src/audio/cover.c#L318)
 
 Imagine the size matches but a single color changed on disk. Reading exactly 86,016 bytes would still succeed. Comparing the checksum makes that damage a miss, so the worker can rebuild the square.
 
@@ -472,7 +497,7 @@ static int read_cover(const char *path, const CoverKey *key, unsigned short *pag
 
 </details>
 
-### [`make_cover`](../src/audio/cover.c#L304)
+### [`make_cover`](../src/audio/cover.c#L410)
 
 Keep the scratch page in the player. The file worker lends it to the reader for one call and can give the module back before saving a single byte. A missing reader only costs a picture on a cache miss.
 
@@ -531,7 +556,7 @@ static int make_cover(const char *const *paths, const atomic_uint *cancelled, un
 
 </details>
 
-### [`save_cover`](../src/audio/cover.c#L240)
+### [`save_cover`](../src/audio/cover.c#L346)
 
 A full card may accept the header and only half the rows. Write them under a temporary name. Only a successful close after both full writes permits replacement. The currently selected album can use the finished rows either way.
 
@@ -571,7 +596,7 @@ static void save_cover(const char *path, unsigned int id, CoverHeader *header, c
 
 </details>
 
-### [`index_covers`](../src/audio/cover.c#L139)
+### [`index_covers`](../src/audio/cover.c#L245)
 
 Every entry costs one number in the player, four bytes. On the first visit count the existing names so we can enforce the budget without listing the whole directory for every album.
 
@@ -610,7 +635,7 @@ static int index_covers(void) {
 
 </details>
 
-### [`remember_cover`](../src/audio/cover.c#L177)
+### [`remember_cover`](../src/audio/cover.c#L283)
 
 Start with A, B, C and visit A again. Sliding B and C to the left gives B, C, A. If we need space next, B goes first. These moves happen in RAM, with no access-time file to update.
 
@@ -644,7 +669,7 @@ static int remember_cover(unsigned int id) {
 
 </details>
 
-### [`cover_hash`](../src/audio/cover.c#L117)
+### [`cover_hash`](../src/audio/cover.c#L132)
 
 Try two paths with the same final folder name under different artists. All the earlier letters also contribute to the filename. The full path in the header protects against an accidental match.
 
@@ -667,7 +692,7 @@ static unsigned int cover_hash(const void *data, size_t size) {
 
 </details>
 
-### [`cover_load`](../src/audio/cover.c#L438)
+### [`cover_load`](../src/audio/cover.c#L544)
 
 Try switching from A to B when B has only half a cache file. The worker
 records B as the requested folder but leaves page_valid clear. Now neither
@@ -695,7 +720,7 @@ const TextureRegion *cover_load(const char *folder, const atomic_uint *cancelled
 
 </details>
 
-### [`module_start`](../src/codecs/artwork.c#L568)
+### [`module_start`](../src/codecs/artwork.c#L603)
 
 The PSP copies the startup message. Its pointer still reaches the worker’s local variable. That is how the reader sends back a function address without making the player link the image libraries.
 
@@ -718,7 +743,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`read_artwork`](../src/codecs/artwork.c#L520)
+### [`read_artwork`](../src/codecs/artwork.c#L553)
 
 The worker calls this function once for a missing cover. Try a broken JPEG next to a good PNG. The JPEG reader closes its file before the next iteration, so one conversion job can still supply the PNG.
 
@@ -756,6 +781,8 @@ static int read_artwork(const char *const *paths, const atomic_uint *cancelled,
         }
         fclose(file);
     }
+    /* A failed or cancelled decode must never contribute a partial tile. */
+    if (complete == 1) make_album_tile();
     /* Forget the borrowed page and switch back to the player's variables
      * before it sees our answer. The caller checks cancellation again. */
     pixels = NULL;
@@ -766,7 +793,7 @@ static int read_artwork(const char *const *paths, const atomic_uint *cancelled,
 
 </details>
 
-### [`module_stop`](../src/codecs/artwork.c#L590)
+### [`module_stop`](../src/codecs/artwork.c#L625)
 
 After a good or bad decode the worker asks the module to release its private heap and locks. The square remains valid because it belongs to the player.
 
@@ -863,8 +890,8 @@ static void sample_row(Crop *crop, const unsigned char *row, unsigned int y,
          * interlaced file, skip an entire row when this pass has no
          * colors for it. */
         if (pass >= 0 && !PNG_ROW_IN_INTERLACE_PASS(y, pass)) continue;
-        /* Stop at the crop edge. The unused 88 texels at the right of each
-         * stored row never appear on screen. */
+        /* Stop at the crop edge. Leave the 88 spare columns alone here.
+         * The miniature uses part of that space after decoding finishes. */
         for (int i = 0; i < COVER_SIZE; ++i) {
             unsigned int x = crop->x[i];
             /* Adam7 also splits columns. Ignore any byte left over from an

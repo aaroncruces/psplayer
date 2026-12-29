@@ -18,6 +18,10 @@
  * go to a single walk for missing album pictures. A folder or song
  * request interrupts that work. Low RAM postpones only the picture.
  *
+ * The Playlist menu also hands over a playlist path and sometimes a song. Once
+ * scheduled, the worker reports that edit even if a new track arrives.
+ * Only main changes the on-screen catalog when it receives the result.
+ *
  * Try imagining a quick change from album A to album B. The worker may still
  * be reading A. Main can ask it to stop, but must wait for DONE before
  * reusing the place where it was writing. This is why the code keeps a
@@ -25,6 +29,7 @@
  * with the length of its folder name, checked before the job can start.
  */
 #include "file_worker.h"
+#include "collections.h"
 #include "audio/mp3_player.h"
 #include "audio/cover.h"
 #include "audio/audio_format.h"
@@ -46,6 +51,7 @@ enum file_event { FILE_WORK = 1, FILE_DONE = 2, FILE_QUIT = 4 };
  * place to store the rows and a directory name. A track request needs
  * just the song path. An empty string starts with a zero byte. */
 static MusicFolder *pending_folder;
+static FolderKind pending_kind; /* Apply only after the previous scan releases its slot. */
 static char scan_path[MUSIC_PATH_SIZE];
 static char track_path[MP3_PATH_SIZE];
 /* Bytes before the last slash in track_path. Main may change this
@@ -61,7 +67,10 @@ static char active_path[MP3_PATH_SIZE];
  * must never give the old song the new song's folder length. */
 static size_t active_folder_bytes;
 static FileResult result;
-static enum file_job { FILE_IDLE, FILE_SCAN, FILE_TRACK, FILE_BADGES, FILE_ART } active;
+static enum file_job { FILE_IDLE, FILE_SCAN, FILE_TRACK, FILE_BADGES, FILE_ART, FILE_TILE, FILE_EDIT } active;
+/* The open menu pins this name until DONE. Main cannot submit another
+ * edit or free the name while the worker holds it. */
+static PlaylistRequest edit; /* A NULL destination means the slot is free. */
 /* The worker updates progress before DONE. Main reads it only after DONE.
  * Once the walk finishes it stays finished even when we choose a song. */
 static CoverProgress progress = COVER_MORE;
@@ -76,6 +85,10 @@ static atomic_uint cancelled;
 enum { BADGE_GROUP = 8 };
 static MusicFolder *badge_folder;
 static int next_badge;
+/* Switching from a half-labelled album to a mix should not lose the
+ * remaining badges. Main retains at most one other tab's reading position. */
+static MusicFolder *deferred;
+static int deferred_row;
 static struct { unsigned short rate; unsigned char format, mono; } badges[BADGE_GROUP];
 
 /* thread and events are numbers the PSP assigns to the background thread
@@ -124,15 +137,29 @@ static int compare_entries(const void *a, const void *b) {
  * empty a count of zero is enough, even if the array still contains names
  * from an earlier scan.
  *
+ * @param path New folder name or NULL for a group with its own source path.
  * @param folder List the worker fills. Main must wait for DONE before reading it.
  */
-static void scan_folder(MusicFolder *folder) {
+static void scan_folder(MusicFolder *folder, const char *path) {
     /* The chained assignment sets all three numbers to zero. That hides
      * the previous names at once. We overwrite just the rows needed for
      * this folder. */
+    /* The queue handed us an unused slot. Release the old mix's parents
+     * one by one before losing its count. free(NULL) is safe on album rows. */
+    for (int i = 0; i < folder->count; ++i) {
+        free(folder->parents[i]);
+        folder->parents[i] = NULL;
+    }
     folder->count = folder->directories = folder->truncated = 0;
     folder->notice = FOLDER_OK;
-    strcpy(folder->path, active_path);
+    /* Ordinary scans receive a copied path. A group already owns its
+     * source path, which must stay separate from the destination. */
+    if (path) strcpy(folder->path, path);
+    /* Saved mixes and private session rows both preserve line order. */
+    if (folder->kind == CUSTOM_LIST || folder->kind == RAM_QUEUE) {
+        collections_read_mix(folder, &cancelled);
+        return;
+    }
 
     /* Ask the PSP to open the directory. The returned number goes into
      * later read and close calls. A negative number means we could not
@@ -191,9 +218,9 @@ static void scan_folder(MusicFolder *folder) {
         /* Look for the last dot. For live.take.mp3 we want .mp3, even
          * though there is also a dot after live. */
         AudioFormat format = audio_format(item.d_name);
-        /* Directories are always navigable. For ordinary files, skip a
-         * missing or different suffix before it can consume a row. */
-        if (!directory && format == AUDIO_UNKNOWN) continue;
+        /* Browse keeps subfolders. Playlist shows only this album's
+         * own songs. Both views skip unsupported filenames. */
+        if (directory ? folder->kind == ALBUM_FOLDER : format == AUDIO_UNKNOWN) continue;
 
         /* The first additional match sets the plus sign without a write
          * past row 127. Count directories now to avoid a second pass. */
@@ -239,23 +266,26 @@ static void scan_folder(MusicFolder *folder) {
  * The next reads 8 and 9. Browse can already play row 9 during the first
  * call. A new song or directory can interrupt us between files.
  *
+ * @param start First song to inspect in this group of up to eight.
  * @param folder Sorted list borrowed from main until DONE. Read only.
  */
-static void read_badges(const MusicFolder *folder) {
+static void read_badges(const MusicFolder *folder, int start) {
     /* Each slot belongs to the next song. Stop at the group boundary
      * or the last real row, whichever comes first. */
-    for (int i = 0; i < BADGE_GROUP && next_badge + i < folder->count; ++i) {
+    for (int i = 0; i < BADGE_GROUP && start + i < folder->count; ++i) {
         /* The caller discards an interrupted group. Return before
          * opening another file so a new request can use this thread. */
         if (atomic_load_explicit(&cancelled, memory_order_relaxed)) return;
-        const MusicEntry *entry = &folder->entries[next_badge + i];
+        const MusicEntry *entry = &folder->entries[start + i];
         /* A missing or damaged song keeps its suffix and no speed.
          * Clear the last group's answer even if this open fails. */
         badges[i].format = entry->format;
         badges[i].rate = 0;
         badges[i].mono = 0; /* Failure must clear the last group's MONO label. */
         char song[MP3_PATH_SIZE];
-        int length = snprintf(song, sizeof(song), "%s/%s", folder->path, entry->name);
+        /* A custom row can point at a different album than its neighbor. */
+        const char *parent = folder->parents[start + i];
+        int length = snprintf(song, sizeof(song), "%s/%s", parent ? parent : folder->path, entry->name);
         /* Skip an incomplete path rather than probe a different song. */
         if (length <= 0 || length >= (int)sizeof(song)) continue;
         FILE *file = fopen(song, "rb");
@@ -283,6 +313,84 @@ static void read_badges(const MusicFolder *folder) {
         /* Classic has speed symbols for these two rates. */
         if (hz == 44100 || hz == 48000) badges[i].rate = hz;
     }
+}
+
+/**
+ * @brief Collect an album, edit saved entries or delete a confirmed mix.
+ *
+ * Add a folder to Now Playing and this job returns its songs and badges
+ * to main. Add that folder to Walk instead and the worker finishes writing
+ * the file before main releases the temporary rows.
+ *
+ * Only this worker edits playlists. Recheck the destination just before
+ * creating it in case another program supplied that name after discovery.
+ * Create from the root writes just a header. Create from a song also
+ * writes the first entry. Only that brand new file can be removed if
+ * the first entry fails. An existing mix always takes the earlier path.
+ * @return 1 saved or collected, -5 too few songs to shuffle, -4 empty group, -3 full, -2 name already used, -1 card or path error.
+ */
+static int write_playlist(void) {
+    /* The menu accepts only discovered mix paths for deletion. A folder
+     * or the Now Playing shortcut can never provide this request. */
+    if (edit.kind == PLAYLIST_DELETE) return sceIoRemove(edit.path) == 0 ? 1 : -1;
+    /* A whole folder or mix gets its own short-lived scan. Read it
+     * completely before opening the destination, even for A into A. */
+    if (edit.group) {
+        scan_folder(edit.group, NULL);
+        /* Reject read errors and partial albums instead of saving a prefix. */
+        if (edit.group->notice != FOLDER_OK) return -1;
+        /* The 129th song would disappear after saving. Reject the group. */
+        if (edit.group->truncated) return -3;
+        /* No playable files means no insertion and no empty creation. */
+        if (!edit.group->count) return -4;
+        /* Existing files keep their bytes before the new entries. A
+         * fresh name gets a header. Neither case touches playback. */
+        if (edit.kind != PLAYLIST_EXTEND) {
+            return collections_export(edit);
+        }
+        /* A private queue has no later browser scan. Read its labels
+         * in groups of eight without advancing either tab's cursor. */
+        for (int start = 0; start < edit.group->count; start += BADGE_GROUP) {
+            read_badges(edit.group, start);
+            /* Copy only slots filled by this pass, including a short tail. */
+            for (int i = 0; i < BADGE_GROUP && start + i < edit.group->count; ++i) {
+                MusicEntry *entry = &edit.group->entries[start + i];
+                entry->format = badges[i].format;
+                entry->mono = badges[i].mono;
+                entry->rate = badges[i].rate;
+            }
+        }
+        /* Main owns the actual queue and can now accept or reject the group. */
+        return 1;
+    }
+    /* Finish an append here, away from the cleanup for new files below. */
+    if (edit.kind == PLAYLIST_APPEND) return collections_append(edit.path, edit.song);
+    /* Export builds a separate replacement before touching an old file. */
+    if (edit.kind == PLAYLIST_COPY || edit.kind == PLAYLIST_REPLACE ||
+        edit.kind == PLAYLIST_REMOVE || edit.kind == PLAYLIST_SHUFFLE)
+        return collections_export(edit);
+    SceIoStat info = {0};
+    /* Some emulators do not enforce exclusive creation. Never truncate
+     * an existing file, including a name missing from a full index. */
+    if (sceIoGetstat(edit.path, &info) >= 0) return -2;
+    /* EXCL asks the driver to reject a competing creation. No TRUNC
+     * flag is used. The new file accepts only this one header write. */
+    int fd = sceIoOpen(edit.path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_EXCL, 0666);
+    /* No file belongs to this request on an open failure. */
+    if (fd < 0) return -1;
+    static const char header[] = "#EXTM3U\n";
+    int bytes = sizeof(header) - 1; /* Leave the C terminator out of the file. */
+    int written = sceIoWrite(fd, header, bytes);
+    /* Close even after a short write. Only our newly created file may
+     * need removing when the Memory Stick runs out of space. The final
+     * check runs only if the header is safely closed and a first song
+     * was requested. A failed first entry must not leave an empty mix. */
+    if (sceIoClose(fd) < 0 || written != bytes ||
+        (edit.song && collections_append(edit.path, edit.song) != 1)) {
+        sceIoRemove(edit.path);
+        return -1;
+    }
+    return 1;
 }
 
 /**
@@ -327,15 +435,22 @@ static int file_thread(SceSize args, void *argp) {
 
         /* Each job owns different fields of the reply until DONE.
          * Artwork preparation never needs a writable Browse list. */
-        if (active == FILE_ART) {
+        if (active == FILE_EDIT) {
+            /* This job touches a single playlist file. It never opens a
+             * referenced song. Main keeps the path alive until DONE. */
+            result.edit = write_playlist();
+        } else if (active == FILE_TILE) {
+            /* Copy only a requested miniature into private reply storage. */
+            cover_read_tile();
+        } else if (active == FILE_ART) {
             /* Only the picture field can change on this turn. */
             progress = cover_step(&cancelled, &result.track.cover);
         } else if (active == FILE_BADGES) {
             /* The list itself stays available for navigation. */
-            read_badges(result.folder);
+            read_badges(result.folder, next_badge);
         } else if (result.folder) {
             /* Only a fresh directory request owns a writable list. */
-            scan_folder(result.folder);
+            scan_folder(result.folder, active_path);
         } else {
             /* For demo/track.mp3, main already checked that the slash
              * is at byte 4. Copy "demo" and add a zero for the cover
@@ -350,6 +465,35 @@ static int file_thread(SceSize args, void *argp) {
         /* Even a cancelled job returns ownership before another starts. */
         sceKernelSetEventFlag(events, FILE_DONE);
     }
+}
+
+/**
+ * @brief Hand the file thread one confirmed playlist name.
+ *
+ * A cover can yield between image rows. Let an earlier song request
+ * finish normally. The open menu owns the pending name until the
+ * worker has closed the file and the main loop receives the reply.
+ * @param request Command copied by value. Main retains the borrowed paths and rows.
+ * @return One if queued, zero for a busy worker or incomplete request.
+ */
+int file_worker_edit(PlaylistRequest request) {
+    /* Never replace a command already promised to the listener. */
+    if (thread < 0 || edit.path || !request.path) return 0;
+    PlaylistEdit kind = request.kind;
+    /* A single removal must identify a song, even with a valid filename. */
+    if (kind == PLAYLIST_REMOVE && (!request.song || request.row < 0)) return 0;
+    /* Appending an empty request could otherwise create a blank line. */
+    if (kind == PLAYLIST_APPEND && !request.song && !request.group) return 0;
+    /* A RAM addition needs scratch space. Other commands must not
+     * accidentally treat that scratch space as a list to export. */
+    if ((!request.group && kind == PLAYLIST_EXTEND) ||
+        (request.group && kind != PLAYLIST_EXTEND && kind != PLAYLIST_CREATE && kind != PLAYLIST_APPEND)) return 0;
+    /* The last song could have ended while the keyboard was open. */
+    if ((kind == PLAYLIST_COPY || kind == PLAYLIST_REPLACE) && !request.queue) return 0;
+    edit = request;
+    /* Let an expensive JPEG yield to the requested file change. */
+    if (active == FILE_ART) atomic_store(&cancelled, 1);
+    return 1;
 }
 
 /**
@@ -417,20 +561,36 @@ void file_worker_cancel_scan(void) {
  * Replace the waiting name, but leave the name the worker is currently
  * reading alone.
  *
+ * @param kind Choose Browse directories, album songs or a playlist file.
  * @param target List from folder_queue_scan_target() that playback is not using.
  * @param path Folder name to copy, including the device name if present.
  * @return 1 for a queued scan, 0 when the worker or path is unavailable.
  */
-int file_worker_scan(MusicFolder *target, const char *path) {
+int file_worker_scan(MusicFolder *target, const char *path, FolderKind kind) {
+    /* Forget work from the tab being replaced. The other tab still
+     * owns its rows and may need more labels when we come back. */
+    if (deferred && (deferred->kind == BROWSE_FOLDER) == (kind == BROWSE_FOLDER))
+        deferred = NULL;
+    /* Save the first unread group only when changing tabs. The worker
+     * reads next_badge until DONE, so do not change that number here. */
+    if (badge_folder && next_badge < badge_folder->count &&
+        (badge_folder->kind == BROWSE_FOLDER) != (kind == BROWSE_FOLDER)) {
+        deferred = badge_folder;
+        deferred_row = next_badge;
+    }
+    /* Back may already have released the other tab's rows. When the
+     * queue lends us that exact slot, its old badge position is obsolete. */
+    if (deferred == target) deferred = NULL;
     file_worker_cancel_scan();
     /* A missing worker or a path without room for its terminator cannot
      * produce a complete listing. */
-    if (thread < 0 || strlen(path) >= sizeof(scan_path)) return 0;
+    if (!target || thread < 0 || strlen(path) >= sizeof(scan_path)) return 0;
     /* On rapid Back presses the next destination may equal the current
      * one. Only the main thread's waiting path is safe to change at this point. */
     /* Let a slow image yield at the next row. Its folder stays pending. */
     if (active == FILE_ART) atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
     pending_folder = target;
+    pending_kind = kind;
     strcpy(scan_path, path);
     /* This confirms that a request is waiting. Only a later poll can
      * confirm whether the directory opened. */
@@ -516,8 +676,18 @@ const FileResult *file_worker_poll(void) {
          * and schedule the newer request below in that case. */
         enum file_job finished = active;
         active = FILE_IDLE;
+        /* Even if a song changed during the write, the listener must
+         * see its result exactly once. Return before the cancellation test. */
+        if (finished == FILE_EDIT) {
+            edit = (PlaylistRequest){0};
+            return &result;
+        }
         /* A walk step may finish without producing any screen update. */
-        if (finished == FILE_ART) {
+        if (finished == FILE_TILE) {
+            /* The last frame is finished. It is safe to replace one square. */
+            cover_accept_tile();
+            return &result;
+        } else if (finished == FILE_ART) {
             /* Time only a memory shortage. Ordinary steps can continue now. */
             if (progress == COVER_WAIT) waited_at = sceKernelGetSystemTimeLow();
             /* Browsing elsewhere keeps the playing song. A queued track,
@@ -538,7 +708,7 @@ const FileResult *file_worker_poll(void) {
                     entry->mono = badges[i].mono; /* Publish with the matching codec. */
                 }
             } else if (finished == FILE_SCAN) {
-                /* Publish the sorted names immediately. Subfolders
+                /* Publish the names in album or playlist order. Subfolders
                  * come first and never need an audio header. */
                 badge_folder = result.folder;
                 next_badge = badge_folder->directories;
@@ -550,12 +720,20 @@ const FileResult *file_worker_poll(void) {
         }
     }
 
+    /* Only resume the other tab once a fresh scan and all its badge
+     * groups have finished. The old cursor remains in its own screen. */
+    if (deferred && !pending_folder && (!badge_folder || next_badge >= badge_folder->count)) {
+        badge_folder = deferred;
+        next_badge = deferred_row;
+        deferred = NULL;
+    }
     /* When both requests are waiting, show the folder first so the
      * listener can browse. Leave track_path alone. We will still find
      * that song request here after the folder is ready. */
     if (pending_folder) {
         active = FILE_SCAN;
         result.folder = pending_folder;
+        result.folder->kind = pending_kind;
         pending_folder = NULL;
         strcpy(active_path, scan_path);
     } else if (track_path[0]) {
@@ -574,11 +752,19 @@ const FileResult *file_worker_poll(void) {
         active_folder_bytes = pending_folder_bytes;
         strcpy(active_path, track_path);
         track_path[0] = 0;
+    } else if (edit.path) {
+        /* Finish confirmed edits before optional badges and artwork. */
+        active = FILE_EDIT;
+        result.folder = NULL;
     } else if (badge_folder && next_badge < badge_folder->count) {
         /* A selected track and a new directory both take priority.
          * Borrow this list for reading until the next DONE. */
         active = FILE_BADGES;
         result.folder = badge_folder;
+    } else if (cover_request_tile()) {
+        /* Give visible art priority over converting the next album. */
+        active = FILE_TILE;
+        result.folder = NULL;
     } else if (progress != COVER_DONE && mp3_state() != PLAYBACK_LOADING) {
         /* Give sound first use of memory. A shortage costs one check per
          * second. Unsigned subtraction works across a clock wrap too. */
@@ -591,6 +777,8 @@ const FileResult *file_worker_poll(void) {
         return NULL;
     }
     /* A picture arriving later must never replace the playing title. */
+    result.edit = 0; /* Never repeat the previous write on a song reply. */
+    result.tile_only = active == FILE_TILE;
     result.art_only = active == FILE_ART;
     /* The worker is free. Reset the cancellation flag
      * before waking the worker, otherwise it would immediately abandon

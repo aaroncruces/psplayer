@@ -16,11 +16,13 @@
  * displayed picture never moves any of these images. Normal draws stop
  * at column 479, leaving both strips available through shutdown.
  *
- * Press R in Browse for Settings. The LCD keeps showing the finished list while
+ * Press R in Settings for Now Playing. The LCD keeps showing the list while
  * the GE replaces the shared textures with the player header and body from
  * main RAM. The first background draw requests that copy. Later
  * draws on the same tab reuse the result, even across screen swaps.
- * Both sets keep their original pixels in RAM until shutdown, so
+ * START draws the menu from a separate page that stays in video memory.
+ * Closing the menu simply draws the same tab again without the overlay.
+ * Both tab layouts keep their original pixels in RAM until shutdown, so
  * returning to Browse needs no file access. If any part of a tab
  * failed to load, its screen uses the built-in fills and text colors.
  *
@@ -87,7 +89,9 @@
  *     0x0d8000 ├──────────────────────────────────┤
  *              │ Badges    64 × 128 × 2 =  16 KiB │
  *     0x0dc000 ├──────────────────────────────────┤
- *              │ 1,168 KiB outside these areas    │
+ *              │ Menu     512 × 128 × 2 = 128 KiB │
+ *     0x0fc000 ├──────────────────────────────────┤
+ *              │ 1,040 KiB outside these areas    │
  *     0x200000 └──────────────────────────────────┘
  *
  * This is a 2 MiB planning budget. The last address is the first byte
@@ -109,7 +113,13 @@ enum { LARGE_ROWS = 256, SMALL_ROWS = 64, PAGE_COUNT = 2 };
 /* After the last shared background, one permanent badge sheet lives
  * at [0x0d8000, 0x0dc000). Each of its 128 rows takes 64 × 2 bytes. */
 enum { BADGE_WIDTH = 64, BADGE_ROWS = 128 };
-_Static_assert(2 * FRAME_BYTES + (LARGE_ROWS + SMALL_ROWS) * ROW_BYTES +
+/* A menu can appear over any tab, including one still updating its
+ * clock. Give its 328 visible columns a permanent 512-pixel stride.
+ * [0x0dc000, 0x0fc000) holds 128 rows. No tab upload can overwrite it. */
+enum { MENU_ROWS = 128 };
+static TexturePage menu_page = {NULL, PSP_FRAMEBUFFER_WIDTH, MENU_ROWS,
+                                PSP_FRAMEBUFFER_WIDTH, TEXTURE_RGB565};
+_Static_assert(2 * FRAME_BYTES + (LARGE_ROWS + SMALL_ROWS + MENU_ROWS) * ROW_BYTES +
                BADGE_WIDTH * BADGE_ROWS * PIXEL_BYTES <= 2 * 1024 * 1024,
                "Classic must fit in 2 MiB of video memory");
 static TexturePage background_pages[PAGE_COUNT] = {
@@ -133,6 +143,7 @@ const unsigned int *theme_colors = defaults;
  *
  *   Tab in RAM        A rows       B rows      First frame after a switch
  *   Browse            0..151       none        copy 152 KiB to A
+ *   Menu              0..127       none        separate upload at startup
  *   Now Playing       0..255       0..60       copy 256 KiB to A, 61 to B
  *
  * Each inclusion of the map reads different fields. First, TAB turns
@@ -384,12 +395,12 @@ static unsigned char *read_atlas(const char *path, size_t bytes) {
 }
 
 /**
- * @brief Transfer one icon file to its permanent place in VRAM.
+ * @brief Transfer one icon or menu file to its permanent place in VRAM.
  *
  * The file stores adjacent rows. A key sheet uses only 32 pixels at
  * the end of each screen row, so we tell the GE to advance 512 pixels
  * between writes. The separate badge sheet advances 64 pixels in
- * both the file and VRAM. Only the icons stay in the same place for the
+ * both the file and VRAM. Icons and the menu stay in the same place for the
  * entire run, so only their RAM copies can be freed immediately.
  *
  * @verbatim
@@ -442,6 +453,7 @@ static void upload_page(const char *path, TexturePage *page, unsigned char *dest
  *   now_playing_a.rgb565       256 KiB until exit     0x088000
  *   now_playing_b.rgb565        61 KiB until exit     0x0c8000
  *   formats.rgba4444           16 KiB during upload   0x0d8000
+ *   menu_a.rgb565             128 KiB during upload   0x0dc000
  *   colors.rgba8888            40 bytes until exit    CPU reads directly
  * @endverbatim
  */
@@ -467,6 +479,14 @@ static void load_theme(void) {
 	/* Visit every tab, even if an earlier one had a damaged file. */
 	for (size_t i = 0; i < TAB_COUNT; ++i) {
 		BackgroundTab *tab = tabs[i];
+		/* The menu starts just past the 64 × 128 badge sheet. Upload
+		 * once, then skip the retained copies used for tab switches. */
+		if (tab == &tab_MENU) {
+			unsigned char *after_badges = base + (LARGE_ROWS + SMALL_ROWS) * ROW_BYTES
+			                              + BADGE_WIDTH * BADGE_ROWS * PIXEL_BYTES;
+			upload_page(tab->path[0], &menu_page, after_badges);
+			continue;
+		}
 		/* Read A then B, stopping after the last required page. A zero
 		 * row count means this tab has no artwork on that page. */
 		for (int page = 0; page < PAGE_COUNT && tab->rows[page]; ++page) {
@@ -628,8 +648,11 @@ void framebuffer_init(void) {
  * can leave the top of one and the bottom of another visible together. Let
  * the chip finish its drawing, ask the PSP to exchange the pictures and wait
  * for the gap between refreshes. That gap is called vertical blank.
+ * The PSP keyboard can draw only after our command list has finished
+ * and before we hand this frame to the LCD.
+ * @param overlay Borrowed drawing function for this frame, or NULL.
  */
-void framebuffer_swap_buffers(void) {
+void framebuffer_swap_buffers(FrameOverlay overlay) {
 	/* Take the first swap as an example. The drawing must finish
 	 * before A is safe to show. The display must also stop reading B
 	 * before B is safe to draw into.
@@ -644,6 +667,9 @@ void framebuffer_swap_buffers(void) {
 	 * Swap chooses the new display image. Waiting for vertical blank lets
 	 * the LCD switch before we draw over the old one. */
 	finish_list();
+	/* Let a system dialog add its own graphics to the completed frame.
+	 * A plain swap during HOLD must leave the screen completely black. */
+	if (overlay) overlay();
 	sceGuSwapBuffers();
 	sceDisplayWaitVblankStart();
 }
@@ -971,6 +997,7 @@ static int select_backgrounds(const BackgroundTab *tab) {
 /**
  * @brief Draw a tab region at the requested LCD position.
  *
+ * Menu strips have a permanent page so they can overlay any active tab.
  * The first background on each screen selects its artwork. Moving the
  * Browse cursor afterwards changes only the destination. The GE draws
  * fifteen adjacent 32-pixel strips for a 480-pixel highlight.
@@ -990,6 +1017,16 @@ int framebuffer_background(ThemeBackground background, int x, int y) {
 	/* Unsigned comparison also rejects a negative index before we
 	 * borrow an owner or source rectangle from the map. */
 	if ((unsigned)background >= BACKGROUND_COUNT) return 0;
+	/* A menu uses its own sheet without switching the tab underneath.
+	 * Copy only the small rectangle descriptor, never the pixels. */
+	if (backgrounds[background].owner == &tab_MENU) {
+		/* A missing sheet leaves all menu strips on the color fallback. */
+		if (!menu_page.pixels) return 0;
+		TextureRegion strip = backgrounds[background].region;
+		strip.page = &menu_page;
+		framebuffer_draw_region(x, y, &strip);
+		return 1;
+	}
 	/* Never sample stale pixels when the incoming tab lacks a file.
 	 * The screen can safely use its built-in colors instead. */
 	if (!select_backgrounds(backgrounds[background].owner)) return 0;

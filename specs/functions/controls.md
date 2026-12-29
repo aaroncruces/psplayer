@@ -33,7 +33,7 @@ tmp/check-controls
 
 ## `src/input/controls.c`
 
-### [`controls_hold_phase`](../../src/input/controls.c#L38)
+### [`controls_hold_phase`](../../src/input/controls.c#L40)
 
 Slide HOLD down at second 20. At second 29 the picture is still dim. At 30 the display goes dark. The subtraction uses the system clock, so pausing a song has no effect on this deadline.
 
@@ -57,7 +57,7 @@ HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now) 
 
 </details>
 
-### [`controls_read`](../../src/input/controls.c#L63)
+### [`controls_read`](../../src/input/controls.c#L66)
 
 Try Right on the same song in both tabs. Browse gets
 `ACTION_OPEN_FOLDER` so the [row handler](../002-folder-playback.md#file_browser_screen_update)
@@ -69,7 +69,10 @@ picture and tells us which keys are already down. For example, Cross
 held through unlock cannot start a song until you release and press it
 again. Press Cross on the next reading instead and it works immediately.
 
-With the switch open, press START alone and you get no action. Press SELECT with Cross and
+With HOLD released, START on a song opens its actions. Choose Add to
+playlist to see destinations. Saved mixes also offer Shuffle and Delete.
+Now Playing and its shortcut offer Shuffle and Repeat for the active queue.
+Settings and an empty Now Playing ignore START. Press SELECT with Cross and
 the reader returns Exit immediately. This prevents starting a song while
 closing the player. PSPLink receives control only after the app exits.
 
@@ -92,7 +95,7 @@ cannot restart the song in that turn.
 <summary>Read the full function</summary>
 
 ```c
-int controls_read(InputSample *sample) {
+int controls_read(InputSample *sample, int menu) {
     /* Static storage starts at zero and survives a screen change. The
      * temporary pad belongs to this call and receives one PSP reading. */
     static unsigned int previous;
@@ -127,10 +130,17 @@ int controls_read(InputSample *sample) {
     if (!pressed) return 1;
 
     /* SELECT takes priority even if Cross arrived in the same reading.
-     * Return immediately so an exit never starts a song. START stays
-     * free for a future menu and pressing it alone takes no action. */
+     * Main lets the native keyboard use SELECT while entering text. */
     if (pressed & PSP_CTRL_SELECT) {
         sample->actions = ACTION_EXIT;
+        return 1;
+    }
+
+    /* The queue and both lists have context actions. Consume the reading
+     * before the shoulders or Cross can change the highlighted item. */
+    if (app_state.active_screen != SETTINGS &&
+        (pressed & PSP_CTRL_START)) {
+        sample->actions = ACTION_CONTEXT;
         return 1;
     }
 
@@ -145,9 +155,6 @@ int controls_read(InputSample *sample) {
         else if (shoulders == PSP_CTRL_RTRIGGER) sample->actions = ACTION_TAB_RIGHT;
         return 1;
     }
-    /* Playlist has no local commands yet. Global keys still work. */
-    if (app_state.active_screen == PLAYLIST) return 1;
-
     /* Settings uses arrows and face buttons without changing the song.
      * Back wins over Confirm so opposite directions cannot apply a
      * pending choice. Limit each reading to a single menu action. */
@@ -166,7 +173,10 @@ int controls_read(InputSample *sample) {
 
     /* On Now Playing, one command wins. Leaving takes priority over
      * Stop, then Play/Pause, then Previous and finally Next. */
-    if (app_state.active_screen == AUDIO_PLAYER) {
+    /* A modal over the player needs the same Up, Down, Cross and Back
+     * actions as Playlist. Let it use the list bindings below. Otherwise
+     * pressing Cross on Shuffle would pause the song instead. */
+    if (app_state.active_screen == AUDIO_PLAYER && !menu) {
         /* Circle is a shortcut to the existing browser. */
         if (pressed & PSP_CTRL_CIRCLE) sample->actions = ACTION_BACK;
         /* Stopping must win over replay when both face buttons go down. */
@@ -182,7 +192,7 @@ int controls_read(InputSample *sample) {
         return 1;
     }
 
-    /* In Browse a playback command can accompany navigation.
+    /* In Browse and Playlist a playback command can accompany navigation.
      * |= adds a request without erasing earlier ones from this reading. */
     if (pressed & PSP_CTRL_SQUARE) sample->actions |= ACTION_PLAY_PAUSE;
     /* Triangle stops playback. Do not also enter a folder if the thumb
@@ -251,7 +261,7 @@ static void expect_input(unsigned int down, unsigned int actions, int hold) {
      * good reading, even when main has changed the active screen. */
     InputSample sample;
     buttons = down;
-    assert(controls_read(&sample) == 1);
+    assert(controls_read(&sample, 0) == 1);
     assert(sample.actions == actions);
     assert(sample.hold == hold);
     /* Even the second reading of a held key must keep the list open. */
@@ -266,7 +276,7 @@ static void expect_input(unsigned int down, unsigned int actions, int hold) {
 Holding Right while opening a folder should yield Open Folder once, then no action.
 Read two neighboring calls together. Unlock with Right held and then
 press Cross. Only the new press should pause the song. The test changes to Playlist with R still down and tries buttons
-in both placeholders. Later it checks that keeping a shoulder down across
+in Playlist and Settings. Later it checks that keeping a shoulder down across
 a change to Now Playing cannot trigger a second move. Either transition would undo itself or start a song if the
 reader forgot the earlier press. This test checks the requests. The
 [emulator test](../003-playback-tests.md#checkfolders) checks what the
@@ -283,7 +293,8 @@ int main(void) {
     expect_input(PSP_CTRL_RTRIGGER | PSP_CTRL_CROSS, ACTION_TAB_RIGHT, 0);
     app_state.active_screen = PLAYLIST;
     expect_input(PSP_CTRL_RTRIGGER, 0, 0);
-    expect_input(PSP_CTRL_CROSS | PSP_CTRL_DOWN, 0, 0);
+    /* Playlist moves to the next album before opening it, just like Browse. */
+    expect_input(PSP_CTRL_CROSS | PSP_CTRL_DOWN, ACTION_DOWN | ACTION_CONFIRM, 0);
     expect_input(PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER, 0, 0);
     /* Settings uses the same directions to move a separate menu.
      * Right wins over unused keys, and Back wins over Confirm. */
@@ -297,9 +308,16 @@ int main(void) {
     expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
     expect_input(PSP_CTRL_LTRIGGER, ACTION_TAB_LEFT, 0);
     app_state.active_screen = FILE_BROWSER;
-    /* An old habit of pressing START for a menu must never close Browse.
+    /* START asks Browse for song options. It must never close the player.
      * Release SELECT here so the next test can press it independently. */
-    expect_input(PSP_CTRL_START, 0, 0);
+    expect_input(PSP_CTRL_START, ACTION_CONTEXT, 0);
+    /* A modal over Now Playing owns these keys. Cross must not
+     * toggle pause while choosing Shuffle or Loop. */
+    InputSample menu;
+    buttons = PSP_CTRL_DOWN;
+    assert(controls_read(&menu, 1) && menu.actions == ACTION_DOWN);
+    buttons = PSP_CTRL_CROSS;
+    assert(controls_read(&menu, 1) && menu.actions == ACTION_CONFIRM);
     expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
     expect_input(0, 0, 0);
 
@@ -313,9 +331,9 @@ int main(void) {
     InputSample untouched = {ACTION_BACK, 1, 1};
     buttons = 0;
     result = 0;
-    assert(!controls_read(&untouched));
+    assert(!controls_read(&untouched, 0));
     result = -1;
-    assert(!controls_read(&untouched));
+    assert(!controls_read(&untouched, 0));
     assert(untouched.actions == ACTION_BACK && untouched.hold == 1 && untouched.active);
     result = 1;
     expect_input(PSP_CTRL_CROSS | PSP_CTRL_DOWN, ACTION_DOWN, 0);
@@ -335,6 +353,15 @@ int main(void) {
     expect_input(PSP_CTRL_LEFT, ACTION_BACK, 0);
     expect_input(0, 0, 0);
 
+    /* START plus Cross must open options without opening a song.
+     * A held START cannot close the menu until it has been released. */
+    app_state.active_screen = PLAYLIST;
+    expect_input(0, 0, 0);
+    expect_input(PSP_CTRL_START | PSP_CTRL_CROSS, ACTION_CONTEXT, 0);
+    expect_input(PSP_CTRL_START, 0, 0);
+    expect_input(0, 0, 0);
+    app_state.active_screen = FILE_BROWSER;
+
     /* Repeat with a song selected. The shoulder still wins.
      * Keeping it down through the transition must not bounce back. */
     app_state.queue.count = 1;
@@ -345,7 +372,7 @@ int main(void) {
      * failed read cannot make SELECT look like a fresh request to exit. */
     expect_input(PSP_CTRL_HOLD | PSP_CTRL_CROSS | PSP_CTRL_SELECT, 0, 1);
     result = -1;
-    assert(!controls_read(&untouched));
+    assert(!controls_read(&untouched, 0));
     result = 1;
     expect_input(PSP_CTRL_HOLD | PSP_CTRL_RIGHT, 0, 1);
     /* Unlock immediately. Right was already down, so there is no skip.
@@ -357,7 +384,7 @@ int main(void) {
      * Releasing and pressing it again must work without a timer. */
     expect_input(PSP_CTRL_HOLD, 0, 1);
     result = 0;
-    assert(!controls_read(&untouched));
+    assert(!controls_read(&untouched, 0));
     result = 1;
     expect_input(PSP_CTRL_SELECT, 0, 0);
     expect_input(PSP_CTRL_SELECT, 0, 0);
@@ -385,16 +412,38 @@ int main(void) {
     expect_input(PSP_CTRL_CIRCLE | PSP_CTRL_SQUARE, ACTION_BACK, 0);
     expect_input(PSP_CTRL_RIGHT, ACTION_NEXT, 0);
     expect_input(PSP_CTRL_LTRIGGER, ACTION_TAB_LEFT, 0);
-    /* START must be harmless here too. SELECT still wins over Play. */
-    expect_input(PSP_CTRL_START, 0, 0);
+    /* START requests queue options here. SELECT still wins over Play. */
+    expect_input(PSP_CTRL_START, ACTION_CONTEXT, 0);
     expect_input(PSP_CTRL_SELECT | PSP_CTRL_CROSS, ACTION_EXIT, 0);
     /* Releasing SELECT resets the timer once. The Memory Stick
      * presence bit stays on, so it must not count as another press. */
     InputSample quiet;
     buttons = PSP_CTRL_MS;
-    assert(controls_read(&quiet) && quiet.active);
-    assert(controls_read(&quiet) && !quiet.active);
+    assert(controls_read(&quiet, 0) && quiet.active);
+    assert(controls_read(&quiet, 0) && !quiet.active);
 
+    /* A saved song, a pending open and a pause all have a title but no
+     * active playback. Leave each state alone for a minute on each list. */
+    const PlaybackState silent[] = {PLAYBACK_IDLE, PLAYBACK_LOADING, PLAYBACK_PAUSED,
+                                    PLAYBACK_FINISHED, PLAYBACK_ERROR};
+    /* Each pass tests another reason for silence, ending after Error. */
+    for (size_t i = 0; i < sizeof(silent) / sizeof(silent[0]); ++i) {
+        app_state.playback = silent[i];
+        app_state.active_screen = FILE_BROWSER;
+        assert(!app_state_idle(1, 0));
+        assert(!app_state_idle(0, 60000000u) && app_state.active_screen == FILE_BROWSER);
+        app_state.active_screen = PLAYLIST;
+        assert(!app_state_idle(0, 120000000u) && app_state.active_screen == PLAYLIST);
+    }
+    /* Resume gets a full five seconds. Pause during the darkening half
+     * must erase the shade and leave the same list visible. */
+    app_state.playback = PLAYBACK_PLAYING;
+    assert(!app_state_idle(0, 124999999u));
+    assert(app_state_idle(0, 125075000u) && app_state.fade_alpha == 127);
+    app_state.playback = PLAYBACK_PAUSED;
+    assert(app_state_idle(0, 125150000u) && !app_state.fade_alpha);
+    assert(app_state.active_screen == PLAYLIST);
+    app_state.playback = PLAYBACK_PLAYING;
     /* Begin a second before clock wrap. Just before five seconds,
      * no frame is due. Halfway into darkening, Down cancels it. */
     app_state.active_screen = FILE_BROWSER;

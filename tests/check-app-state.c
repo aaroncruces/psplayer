@@ -5,7 +5,8 @@
  * This is a small C program with its own main(). It uses the player's real
  * folder queue and shared state. The four short functions above main stand
  * in for the parts that need a PSP or an open file. Instead of making sound
- * they record which file the player asked for.
+ * they record which file the player asked for. Adding to a playing
+ * mix must change its count without making a second audio request.
  *
  * Read each assert as a prediction. For example, after choosing the first
  * song and browsing a different folder we expect Replay to request the
@@ -135,6 +136,8 @@ int main(void) {
     /* Without a song Now Playing opens empty. A successful
      * demo probe supplies labels without launching audio or another read. */
     assert(app_state.active_screen == AUDIO_PLAYER && !app_state.queue.count);
+    /* A first launch has no order to show above the ordinary albums. */
+    assert(!folder_queue_current());
     folder_queue_play();
     assert(starts == 0);
     TrackInfo demo = {.title = "Piano"};
@@ -147,7 +150,7 @@ int main(void) {
     /* Pretend the worker has just finished reading four rows. Row 1 is a
      * directory. Row 4 would be past the end. Both requests must be
      * refused before we try the real song at row 2. */
-    MusicFolder *album = folder_queue_scan_target();
+    MusicFolder *album = folder_queue_scan_target(NULL);
     strcpy(album->path, "ms0:/MUSIC/album");
     album->directories = 2;
     album->count = 4;
@@ -155,6 +158,8 @@ int main(void) {
     strcpy(album->entries[3].name, "last.mp3");
     assert(!folder_queue_start(album, 1) && !folder_queue_start(album, 4));
     assert(folder_queue_start(album, 2));
+    /* The shortcut borrows these same rows, including two leading folders. */
+    assert(folder_queue_current() == album);
     assert(app_state.queue.position == 1 && app_state.queue.count == 2);
     assert(!strcmp(app_state.track.title, "first.mp3") && loads == 1);
     /* The tags deliberately differ from the file and folder names.
@@ -170,12 +175,14 @@ int main(void) {
      * Only a queue that remembers the original list can still find
      * first.mp3 after this. The visible screen should stay in Files. */
     app_state.active_screen = FILE_BROWSER;
-    MusicFolder *other = folder_queue_scan_target();
+    MusicFolder *other = folder_queue_scan_target(NULL);
     assert(other != album);
     memset(other, 0, sizeof(*other));
     assert(!folder_queue_start(other, 0) && !folder_queue_skip(-1));
     playback = PLAYBACK_IDLE;
     assert(!folder_queue_skip(1));
+    /* Stopping in another directory keeps the original shortcut. */
+    assert(folder_queue_current() == album);
     /* A request alone cannot prove the decoder started. Simulate the
      * 00:25 bookmark and leave it available until the next actual skip. */
     app_state.resume_seconds = 25;
@@ -225,7 +232,7 @@ int main(void) {
     /* The first list is free for a different album now. Clear it so
      * neither its directory count nor any old filename survives. */
     album = other;
-    other = folder_queue_scan_target();
+    other = folder_queue_scan_target(NULL);
     assert(other != album);
     memset(other, 0, sizeof(*other));
 
@@ -250,7 +257,11 @@ int main(void) {
      * can hold. Compare only the part that fits before its final zero. */
     assert(!strncmp(app_state.track.title, other->entries[0].name,
                     sizeof(app_state.track.title) - 1));
-    assert(folder_queue_scan_target() == album);
+    assert(folder_queue_scan_target(NULL) == album);
+    /* Keep the album open on the other tab while playback pins this
+     * list. Reading a mix must leave both earlier slots intact. */
+    MusicFolder *mix = folder_queue_scan_target(album);
+    assert(mix && mix != album && mix != other);
     assert(strlen(requested) == MP3_PATH_SIZE - 1);
     /* Row zero is already playing. Move right once for each remaining
      * song. The directory plus the slash occupy MUSIC_PATH_SIZE bytes, so
@@ -262,6 +273,90 @@ int main(void) {
     }
     assert(!folder_queue_skip(1) && folder_queue_skip(-1));
     assert(app_state.queue.position == FOLDER_CAPACITY - 1);
+    /* Main only clears after the final song ends. Open rows remain
+     * intact even though neither Play nor the shortcut has a song. */
+    assert(folder_queue_skip(1) && !folder_queue_skip(1));
+    assert(folder_queue_current() == other);
+    folder_queue_clear();
+    assert(!folder_queue_current() && !app_state.queue.count && !app_state.queue.position);
+    assert(!app_state.track.title[0] && !app_state.track.cover && !app_state.resume_seconds);
+    assert(other->count == FOLDER_CAPACITY);
+    /* Start a saved list, then extend only its playing copy. Keep
+     * the original rows unchanged even for an intentional repeat. */
+    *album = (MusicFolder){.kind = CUSTOM_LIST, .path = "MUSIC/tst.m3u8", .count = 1,
+                           .parents = {"MUSIC/Eve"}, .entries = {{.name = "A.mp3"}}};
+    assert(folder_queue_select(album, 0));
+    MusicEntry song = {.name = "B.mp3", .rate = 48000};
+    int before = starts; /* Neither addition should call Play. */
+    assert(folder_queue_add_local("MUSIC/Live/B.mp3", &song) == 1);
+    assert(folder_queue_add_local("MUSIC/Live/B.mp3", &song) == 1);
+    assert(album->count == 1 && folder_queue_current() != album);
+    assert(app_state.queue.count == 3 && app_state.queue.position == 1 && starts == before);
+    assert(folder_queue_skip(1) && !strcmp(requested, "MUSIC/Live/B.mp3"));
+    /* The selected B becomes first. Its directory and 48 kHz badge
+     * follow it. Both copies survive and there is no new decoder call. */
+    before = starts;
+    app_state.repeat = REPEAT_PLAYLIST;
+    assert(folder_queue_shuffle(143) && app_state.queue.position == 1 && starts == before);
+    const MusicFolder *mixed = folder_queue_current();
+    assert(mixed->entries[0].rate == 48000 && !strcmp(mixed->parents[0], "MUSIC/Live"));
+    assert(!strcmp(mixed->entries[1].name, "A.mp3") != !strcmp(mixed->entries[2].name, "A.mp3"));
+    /* Manual Right at the end leaves the cursor alone. A natural end
+     * goes to the first B. A failure cannot repeatedly request that B. */
+    assert(folder_queue_skip(1) && folder_queue_skip(1) && !folder_queue_skip(1));
+    playback = PLAYBACK_FINISHED;
+    assert(folder_queue_skip(1) && app_state.queue.position == 1 && !strcmp(requested, "MUSIC/Live/B.mp3"));
+    assert(app_state.repeat == REPEAT_PLAYLIST && album->count == 1);
+    /* Choosing an album replaces the mix. The private copy drops
+     * directories but keeps the playing song and the original row. */
+    *other = (MusicFolder){.path = "MUSIC/Eve", .directories = 1, .count = 2,
+                           .entries = {{.folder = 1}, {.name = "A.mp3"}}};
+    assert(folder_queue_select(other, 1) && app_state.repeat == REPEAT_OFF);
+    /* A single-song loop reopens itself exactly once per natural end. */
+    app_state.repeat = REPEAT_PLAYLIST;
+    playback = PLAYBACK_FINISHED;
+    assert(folder_queue_skip(1) && app_state.queue.position == 1);
+    app_state.repeat = REPEAT_OFF;
+    assert(folder_queue_add_local("MUSIC/Live/B.mp3", &song) == 1);
+    assert(other->count == 2 && folder_queue_current()->directories == 0);
+    assert(folder_queue_current()->entries[1].rate == 48000);
+    assert(folder_queue_skip(1) && !strcmp(requested, "MUSIC/Live/B.mp3"));
+    /* Repeat the final B without a tag read or a jump to A. A bookmark
+     * of 17 seconds belongs only to the first pass through the song. */
+    app_state.repeat = REPEAT_ONE;
+    app_state.resume_seconds = 17;
+    int reads = loads;
+    before = starts;
+    playback = PLAYBACK_FINISHED;
+    assert(folder_queue_skip(1) && starts == before + 1 && loads == reads);
+    assert(app_state.queue.position == 2 && !app_state.resume_seconds);
+    assert(!strcmp(requested, "MUSIC/Live/B.mp3"));
+    /* Left must still reach A. Its own natural end repeats A, but
+     * pressing Right during playback must reach B immediately. */
+    assert(folder_queue_skip(-1) && app_state.queue.position == 1);
+    playback = PLAYBACK_FINISHED;
+    assert(folder_queue_skip(1) && app_state.queue.position == 1);
+    assert(folder_queue_skip(1) && app_state.queue.position == 2);
+    app_state.repeat = REPEAT_OFF;
+    /* The album has A and B is playing from Live. A full incoming
+     * album would overflow. No early row may sneak into the order. */
+    static MusicFolder group = {.path = "MUSIC/Jazz", .count = FOLDER_CAPACITY,
+                                .entries = {{.name = "C.mp3"}, {.name = "D.mp3"}}};
+    assert(folder_queue_extend(&group) == -3 && app_state.queue.count == 2);
+    group.count = 2;
+    assert(folder_queue_extend(&group) == 1 && !group.parents[0]);
+    before = starts;
+    /* Remove A before B, then D after B. Neither edit restarts B.
+     * Removing B itself starts C exactly once in its real directory. */
+    assert(folder_queue_remove(0) == 1 && app_state.queue.position == 1);
+    assert(folder_queue_remove(2) == 1 && starts == before);
+    assert(folder_queue_remove(0) == 1 && starts == before + 1);
+    assert(!strcmp(requested, "MUSIC/Jazz/C.mp3") && other->count == 2);
+    /* An invalid choice is harmless. The final valid removal asks
+     * main to stop and clear the order without replaying an earlier song. */
+    assert(folder_queue_remove(1) == 0 && folder_queue_remove(0) == 2);
+    folder_queue_clear();
+    assert(!folder_queue_current());
     puts("PASS shared application state and pinned folder queue");
     /* Reaching this point means every assertion held, including the
      * refusal to move past the final row. */

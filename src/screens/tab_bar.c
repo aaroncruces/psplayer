@@ -2,7 +2,7 @@
  * @file tab_bar.c
  * @brief Keep four destinations visible while the listener moves between them.
  *
- * Press R on Now Playing. Main selects Playlist and draws its empty panel.
+ * Press R on Now Playing. Main selects Playlist and draws the collection list.
  * This file gives Playlist the blue underline while keeping the other three
  * captions in place. The same screen number chooses the caption, its color
  * and the position. Nothing here changes the song or owns a texture.
@@ -45,9 +45,9 @@ int tab_bar_render(void) {
     enum { LEFT = 40, WIDTH = (480 - 2 * LEFT) / SCREEN_COUNT };
     int active = app_state.active_screen;
     int left = LEFT + active * WIDTH;
-    /* Both lists draw from the same page of row images. Playlist
-     * and Now Playing use the taller player header instead. */
-    int list = active == FILE_BROWSER || active == SETTINGS;
+    /* All three lists share row pictures. Only the player needs its
+     * own page for the large cover and playback controls. */
+    int list = active != AUDIO_PLAYER;
     ThemeBackground bar = list ? BACKGROUND_BROWSE_TABS : BACKGROUND_NOW_PLAYING_HEADER;
     int themed = framebuffer_tab_header(bar, left, WIDTH);
     /* Select the colors after the upload so a damaged file also

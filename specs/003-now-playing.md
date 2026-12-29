@@ -2,7 +2,7 @@
 
 ## Four-tab navigation
 
-Press R once on Now Playing. Playlist says **Coming soon**. Press R
+Press R once on Now Playing. [Playlist](playlist.md) opens the collection. Press R
 again to see Browse and once more for [Settings](functions/settings.md#return-to-now-playing).
 The next press takes you back to Now Playing. L follows the same path
 backwards. Circle on Now Playing jumps directly to Browse.
@@ -10,7 +10,7 @@ backwards. Circle on Now Playing jumps directly to Browse.
 L and R sit above their respective sides of the console. Each has 40
 pixels at its end of the header. The remaining 400 pixels give every
 tab 100 pixels. Notifications belong at the bottom. Look for Art beside
-the clock in Browse, above the Settings controls and beside SELECT in Now Playing.
+the clock in Browse and Playlist, above the Settings controls and beside SELECT in Now Playing.
 
 ```mermaid
 flowchart LR
@@ -28,10 +28,9 @@ Now Playing. L adds three instead so the result stays nonnegative even
 when starting at zero. The [drawing function](#render_current_screen)
 uses that same number for the screen and the [underline](#tab_bar_render).
 
-Playlist accepts navigation, HOLD and SELECT. Settings has a separate
-menu cursor. A press on either tab leaves the song and Browse cursor alone. While the song
-plays, the clock continues to advance in memory. A new second does not
-redraw a placeholder. Try [the emulator check](003-playback-tests.md#checktabs)
+Playlist keeps its own highlight. Opening an album leaves Browse and
+the playing queue alone. Confirming a song starts or toggles playback.
+Both lists display the same clock. Settings keeps its own menu cursor. Try [the emulator check](003-playback-tests.md#checktabs)
 to follow the same song through all four screens.
 
 ## Idle return
@@ -40,11 +39,19 @@ Leave the cursor on song 3 while song 1 plays. With the default delay,
 after five seconds without
 input, Browse fades through black to Now Playing. Song 1 keeps playing.
 Press Circle and song 3 is still highlighted. The same timer applies to
-Playlist. With no selected song, the destination is **No song selected**.
+an open album, custom playlist or queue. Highlighting an album on
+the Playlist root leaves the root visible. The [same check](playlist-menu.md#file_browser_idle_allowed)
+keeps Browse open at the music root. Pause at four seconds and the list stays open indefinitely.
+After Resume you get the full delay again. Ready, Loading, Stopped,
+a natural ending and a decoder error also keep the current tab visible.
 
 ```mermaid
 flowchart TD
-    A[Browse or Playlist] --> B{Button, HOLD or pending folder?}
+    A[Browse or Playlist] --> P{Music playing?}
+    P -->|No| C
+    P -->|Yes| G{Inside a loaded list?}
+    G -->|No| C
+    G -->|Yes| B{Button, HOLD, menu or warning?}
     B -->|Yes| C[Start a new wait]
     C --> A
     B -->|Five seconds quiet| D[Fade out for 150 ms]
@@ -58,11 +65,11 @@ key and its release as activity. It still issues just one action per
 press. [Main](#update_current_screen) passes activity to
 [app_state_idle](#app_state_idle) before acting on the key. During the
 transition the GPU draws one black rectangle with changing opacity.
-Audio, the artwork spinner and the playback clock never restart the wait.
+The artwork spinner and playback clock never restart the wait.
+Leaving the playing state resets it, even if an album is still selected.
 
-Settings and an open player stay put. There are no context menus or
-modals in this build. When one takes input over a timed tab, keep the
-timer busy until it closes. Sleep and HOLD restart the selected wait.
+Settings, Now Playing and the [START menu](playlist-menu.md) stay put.
+Time spent on the keyboard never counts toward the next wait. Sleep and HOLD restart the selected wait.
 The [Display category](functions/settings.md#return-to-now-playing) changes
 the waiting time. Off skips the clock check entirely. The animation itself
 still takes 300 ms for every enabled choice.
@@ -74,22 +81,38 @@ Moving the highlight leaves the playing album alone. Stop resets the timer
 and keeps the song. Every launch opens Now Playing. With no selection
 the first screen says **No song selected**. Press Circle to browse.
 Playback buttons have no effect on the empty view.
+With loop off, [finishing the last song](playlist.md#after-the-last-song) clears the
+selection and the shortcut. A later normal exit retires the saved path.
+[Repeat playlist](playlist-menu.md#shuffle-and-loop) wraps to song 1
+and saves `loop=1`. Repeat song restarts the current row and saves `loop=one`.
 
-Exit with SELECT at 05:00. On the next launch the album is scanned again.
-A new file above your song can move it to position 3. The filename still
-matches, so the cursor and song count follow it. Now Playing opens silently, even after quitting from Browse. Press Cross on that song or in Now Playing to resume near 05:00.
+Exit with SELECT at 05:00. [Settings → Playback](functions/settings.md#playback-on-startup)
+controls what happens next. Opening without a playlist skips the bookmark.
+Restarting the playlist selects its first playable song. The two last-song
+choices look up the saved filename and, for repeated entries, the saved
+position. If adding a file changes an album's order, the cursor follows the
+song. Now Playing opens silently. Press Cross to hear the selected song
+from 00:00 or near 05:00 if you chose to resume.
 
 ```mermaid
 flowchart TD
-    A[Start without a demo] --> B{Complete bookmark?}
+    A[Start without a demo] --> P{Open without a playlist?}
+    P -->|Yes| E
+    P -->|No| B{Complete bookmark?}
     B -->|No| E[Empty Now Playing with Browse ready at music root]
-    B -->|Yes| C{Same album and filename?}
+    B -->|Yes| Q{Restart playlist?}
+    Q -->|Yes| R{First playable song in saved list?}
+    R -->|Yes| D
+    R -->|No| E
+    Q -->|No| C{Same album and filename?}
     C -->|No| E
     C -->|Yes| D[Pin album and load tags and cover]
     D --> F[Show Now Playing in silence]
-    F -->|Cross| G[Start native decoder near saved time]
+    F -->|Cross| G[Start at zero or the saved position]
     G --> H[Keep song and clock in RAM]
     H -->|Normal exit| I[Write store/session.ini once]
+    H -->|Last song ends| L[Clear the selection in memory]
+    L -->|Exit with old bookmark| M[Keep only the session heading]
     F -->|Exit without playing| J{Imported or time changed?}
     J -->|Yes| I
     J -->|No| K[Leave the file alone]
@@ -109,12 +132,19 @@ A missing song or an invalid time such as `118s` leaves the player empty.
 The reader accepts one to five decimal digits. A time of a day or more
 resets to zero, as does a time beyond a known song length.
 
+For a saved mix or an edited album order, the same file also holds a
+[private queue](playlist-menu.md#now-playing-is-independent). Under
+`[queue]`, `origin` names the source, `position` counts from 1 and keys
+`item001`, `item002` and so on hold the full paths in playback order.
+An explicit playlist save never changes which file the player reads
+for the next session.
+
 The installed game keeps the file under its own folder. PSPLink uses the
 PC's `tmp/store/`. The filename keeps the exact bytes returned by the
 filesystem. For a Japanese path from a Shift JIS card, use that encoding
 in the editor. A font that shows question marks can still reopen the file.
 
-At startup [session_scan](#session_scan) tries the INI first. Only a missing
+When opening a saved queue, [session_scan](#session_scan) tries the INI first. Only a missing
 INI permits a [one-time import](#read_old_session) from `session.bin`.
 Both old tab letters work. A successful normal exit closes the written
 INI before removing the old file. A failed import write leaves the binary
@@ -126,16 +156,27 @@ even if you played a different song for exactly the same number of seconds.
 A forced shutdown skips the save. A card failure during an ordinary
 overwrite can leave a partial file.
 
-[Resuming](playback-review.md#resume_start) reads packet headers up to
-the target only on Play, using the decoder's existing input space. The wait
-can grow with the amount of music skipped. A known shorter duration clears
+[Resuming an MP3](playback-review.md#resume_start) uses the decoder's existing
+16 KiB input area only after Play. On a constant-rate song with a usable
+[Info record](playback-review.md#info_start), jump near the saved second and
+verify ten silent packets and the first audible one. Otherwise walk the
+headers in order. That scan can still take longer for a later bookmark.
+
+Some packets need bytes from earlier ones. After jumping to 03:14 in Avant,
+the first silent packet asks for 470 bytes from before the jump. The player
+[prepares the missing history](playback-review.md#prime_history) only in RAM.
+It keeps the compressed data for later packets. The music file and the
+bookmark format stay unchanged. Protected packets keep their checksum and
+original data. See the [timings on a PSP-3000](003-playback-tests.md#mp3-resume-delay).
+
+A known shorter duration clears
 the bookmark time before drawing. For an unknown length the decoder checks
 the stream. If starting inside the song fails, the worker makes one
 [recovery attempt](playback-review.md#recover_position) from the beginning,
 discarding samples silently until the saved second. This can take longer.
 A failed start preserves the requested time for a retry.
-Unsupported packet headers start at zero. Stop or a natural end
-at the last song also gives a fresh start.
+Unsupported packet headers start at zero. Manual Stop keeps the selection
+at zero. Finishing the last song with loop off clears it.
 
 ## Demo
 
@@ -184,7 +225,7 @@ and [how one frame reaches the LCD](functions/framebuffer.md#one-frame-from-paus
 | Cross | Save the full filename and ask the PSP to start the audio thread. The screen can show Loading while that thread opens the song. | Main thread |
 | First output | Tell main the PSP has accepted the first piece of sound. Main can now show Playing. | Audio thread |
 | One second passes | Draw the new time if the current screen shows a clock. | Main thread |
-| End | Try to advance once per update while Finished. The demo has no next item, so Cross replays the selection. | Main loop and queue |
+| End | Advance on natural completion. Repeat song replays the current row. Repeat playlist wraps at the end. Off clears the completed queue. | Main loop and queue |
 
 A file that opens can still fail to decode. The UI distinguishes **Ready**
 from **Playing** because these are separate steps. See the
@@ -196,9 +237,9 @@ from **Playing** because these are separate steps. See the
 Expand each function to read the implementation. The name above each
 excerpt links to the same function in the source file.
 
-### [`session_scan`](../src/state/session.c#L117)
+### [`session_scan`](../src/state/session.c#L161)
 
-[Read the text](#read_session_ini) or import the old bookmark if the text file is missing.
+Opening without a playlist skips this read. Otherwise [read the text](#read_session_ini) or import the old bookmark if the text file is missing.
 For `ms0:/MUSIC/Album/B.mp3`, temporarily replacing the last slash with
 a zero lets the worker copy just `ms0:/MUSIC/Album`. Put the slash back
 so the next step can look up B.mp3. A path like `ms0:/MUSIC/../PSP`
@@ -210,7 +251,14 @@ fails before the worker sees it.
 ```c
 int session_scan(void) {
     /* No song is eligible for an exit save until the scan confirms it. */
-    remembered = imported = played = 0;
+    remembered = imported = played = had_bookmark = 0;
+    /* Opening without a playlist skips even the playlist scan. Keep any previous
+     * file on a quiet visit. If a new queue finishes, clear the old
+     * entry so it cannot return when the preference changes again. */
+    if (app_state.startup == START_EMPTY) {
+        had_bookmark = 1;
+        return 0;
+    }
     int legacy = 0; /* Only mark an import after the old path passes validation. */
     FILE *file = fopen(BOOKMARK, "rb");
     /* Only a missing INI calls for migration. Leave an inaccessible
@@ -222,30 +270,57 @@ int session_scan(void) {
     /* A new installation has no listening history to restore. */
     if (!file) return 0;
     int valid = legacy ? read_old_session(file) : read_session_ini(file);
+    char origin[MUSIC_PATH_SIZE]; /* Label retained for the Now Playing shortcut. */
+    /* Keep one spare letter beyond "one" and its terminator, so a longer
+     * value such as "ones" cannot be shortened into a valid setting. */
+    char loop[5];
+    saved_loop = REPEAT_OFF;
+    /* Binary saves predate repeat. Missing or unknown words leave it off. */
+    if (valid && !legacy && !fseek(file, 0, SEEK_SET) &&
+        storeReadString(file, "session", "loop", loop, sizeof(loop))) {
+        /* Keep reading the original playlist switch on older cards. */
+        if (!strcmp(loop, "1")) saved_loop = REPEAT_PLAYLIST;
+        /* Only this exact word can keep a single song playing indefinitely. */
+        else if (!strcmp(loop, "one")) saved_loop = REPEAT_ONE;
+    }
+    saved_row = 0;
+    /* Older saves have only a path and seconds. An optional queue
+     * identifies which occurrence to choose if that path repeats. */
+    if (valid && !legacy && !fseek(file, 0, SEEK_SET) &&
+        storeReadString(file, "queue", "origin", origin, sizeof(origin))) {
+        char number[4]; /* 128 plus the string terminator. */
+        /* Three decimal digits cannot overflow the position counter. */
+        if (!fseek(file, 0, SEEK_SET) &&
+            storeReadString(file, "queue", "position", number, sizeof(number))) {
+            /* Accumulate one digit per pass until the value ends. */
+            for (int i = 0; number[i]; ++i) {
+                /* Malformed positions fall back to the ordinary album. */
+                if (number[i] < '0' || number[i] > '9') {
+                    saved_row = 0;
+                    break;
+                }
+                saved_row = saved_row * 10 + number[i] - '0';
+            }
+        }
+    }
     fclose(file);
     /* A partial path or an extra line inside a name is never a song. */
     if (!valid || strpbrk(song, "\r\n")) return 0;
 
-    /* sizeof counts the root's final zero. That extra byte compares
-     * the slash in the longer string too, keeping MUSIC2 out. */
-    if (strncmp(song, MUSIC_ROOT "/", sizeof(MUSIC_ROOT)) &&
-        strncmp(song, PSP_MUSIC_ROOT "/", sizeof(PSP_MUSIC_ROOT)) &&
-        strncmp(song, "MUSIC/", sizeof("MUSIC"))) return 0;
-    /* All three roots contain a slash. The scanner skips hidden names,
-     * so rejecting a dot immediately after any slash also blocks '..'.
-     * Only the already checked device prefix may contain a colon. */
-    if (strstr(song, "/.") || strstr(song, "//") || strchr(song, '\\') ||
-        strchr(strchr(song, '/'), ':')) return 0;
+    /* All paths must be safe before starting any directory or queue scan. */
+    if (!session_music_path(song)) return 0;
     char *slash = strrchr(song, '/');
-    /* Both parts must fit their own browser fields, including the final
-     * zero. A trailing slash would leave an empty track name. */
-    if (slash - song >= MUSIC_PATH_SIZE || !slash[1] ||
-        strlen(slash + 1) >= TRACK_NAME_SIZE) return 0;
+    /* A stored path could reappear on restart after the final song. */
+    had_bookmark = 1;
     imported = legacy;
+    /* RAM_QUEUE reads only the fixed session file. The origin is a
+     * label for this order and can never redirect the worker to a file. */
+    if (saved_row > 0 && saved_row <= FOLDER_CAPACITY && origin[0])
+        return file_worker_scan(folder_queue_scan_target(NULL), origin, RAM_QUEUE);
     /* Temporarily end the path at the last slash. The file worker copies
      * the directory, so we can immediately put the full path back. */
     *slash = 0;
-    int queued = file_worker_scan(folder_queue_scan_target(), song);
+    int queued = file_worker_scan(folder_queue_scan_target(NULL), song, BROWSE_FOLDER);
     *slash = '/';
     /* A rejected path leaves no work to wait for. */
     return queued;
@@ -254,9 +329,12 @@ int session_scan(void) {
 
 </details>
 
-### [`session_restore`](../src/state/session.c#L170)
+### [`session_restore`](../src/state/session.c#L251)
 
-Suppose the album gained a track called Added.mp3. Find the exact old name in its new row and share that listing between the cursor and the queue. With no match, both remain empty and main asks for the music root.
+Suppose Added.mp3 now sorts before B.mp3. Restarting the playlist selects
+Added.mp3 at zero. Restarting the last song finds B.mp3 in its new row.
+If the old album is missing and the worker returns a listing from the
+music root, neither mode should silently switch you to that folder.
 
 <details>
 <summary>Read the full function</summary>
@@ -267,21 +345,60 @@ int session_restore(const MusicFolder *album) {
      * it so a directory named Piano cannot match PianoLive. */
     const char *slash = strrchr(song, '/');
     size_t length = slash - song;
-    /* Reject a failed scan or a fallback to another root. */
-    if (album->notice || strlen(album->path) != length ||
-        memcmp(album->path, song, length)) return 0;
-    /* Start after all directories. Advance one row per mismatch until
-     * we reach the first exact name or run out of songs. */
+    /* Match the complete path even for two albums containing 01.mp3.
+     * On a private queue prefer the saved occurrence. If a missing song
+     * shifted later entries, fall back to the first matching full path. */
+    if (album->notice) return 0;
+    int match = -1; /* No row found yet. Row zero is a legitimate match. */
+    /* Inspect each playable row once, stopping at the desired occurrence. */
     for (int row = album->directories; row < album->count; ++row) {
-        /* Skip other songs even when they occupy the old row. */
-        if (strcmp(album->entries[row].name, slash + 1)) continue;
+        const char *parent = album->parents[row] ? album->parents[row] : album->path;
+        /* The loop starts after all subfolders. Its first pass is song 1.
+         * A folder scan can fall back to the music root when an album
+         * disappears. Never pick an unrelated song there. A saved queue
+         * already has its own order and may span several folders. */
+        if (app_state.startup == START_FIRST) {
+            /* Only a plain folder must match the old song's directory. */
+            if (album->kind != RAM_QUEUE &&
+                (strlen(parent) != length || memcmp(parent, song, length))) return 0;
+            /* The old path has served its purpose. Reuse that storage
+             * for the selected track, including its own parent directory.
+             * A truncated path could name a different file, so reject it. */
+            int size = snprintf(song, sizeof(song), "%s/%s", parent, album->entries[row].name);
+            /* Leave the queue empty if the complete name did not fit. */
+            if (size < 0 || (size_t)size >= sizeof(song)) return 0;
+            match = row;
+            /* No later occurrence can be the first playable song. */
+            break;
+        }
+        /* A filename alone cannot identify a track from another album. */
+        if (strlen(parent) != length || memcmp(parent, song, length) ||
+            strcmp(album->entries[row].name, slash + 1)) continue;
+        /* Keep the earliest fallback unless we found the exact saved row. */
+        if (match < 0) match = row;
+        /* A normal folder has unique filenames and needs no tie breaker. */
+        if (album->kind != RAM_QUEUE || row + 1 == saved_row) {
+            match = row;
+            break;
+        }
+    }
+    /* A missing track leaves both the speakers and the player empty. */
+    if (match >= 0) {
         /* Ask for metadata first. A failed request must leave the queue
          * empty. A completed scan always supplies a queue-owned list. */
-        if (!file_worker_track(song) || !folder_queue_select(album, row)) return 0;
-        /* Position Browse behind the silent player. As before, an
-         * implausible time at or beyond one day starts at zero. */
-        file_browser_accept(album, row);
+        if (!file_worker_track(song) || !folder_queue_select(album, match)) return 0;
+        /* A mixed queue is never a directory. Browse will ask for
+         * its own listing when the listener opens that tab. */
+        if (album->kind == BROWSE_FOLDER) file_browser_accept(album, match);
+        /* Both restart options start at 00:00. Song 1 must never inherit
+         * song 3's 01:58. Compare against this zero on exit so visiting
+         * Settings alone does not overwrite the old 118 seconds. */
+        if (app_state.startup != START_SAVED) saved_seconds = 0;
+        /* A clock at or beyond one full day is treated as a bad save. */
         app_state.resume_seconds = saved_seconds < 86400 ? saved_seconds : 0;
+        /* Only this successfully reopened queue owns the saved flag.
+         * A missing folder must not turn looping on for the next album. */
+        app_state.repeat = saved_loop;
         remembered = 1;
         /* Main waits for the labels so the filename never flashes first. */
         return 1;
@@ -293,17 +410,29 @@ int session_restore(const MusicFolder *album) {
 
 </details>
 
-### [`session_remember`](../src/state/session.c#L205)
+### [`session_remember`](../src/state/session.c#L325)
 
-The decoder accepted the first audio block, so main can copy the playing path. Failed opens never reach this point. This call changes only RAM, even when a new song starts automatically.
+A confirmed start copies the path. After the last song, main calls again
+with an empty queue. Now played is true but remembered is false. That
+distinguishes an album that ended from a silent first launch. A failed
+open never changes this decision.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 void session_remember(void) {
+    /* Main also calls here after clearing a completed queue. Leave
+     * played set even after removing a restored song before pressing Play.
+     * This lets exit distinguish an intentionally cleared queue from a quiet
+     * launch. If a new song fails to open, the old one stays forgotten. */
+    if (!app_state.queue.count) {
+        played = 1;
+        remembered = 0;
+        return;
+    }
     /* The queue constructs the full original name even if the listener
-     * has navigated elsewhere. Ignore an empty queue or the test demo. */
+     * has navigated elsewhere. Ignore the development demo. */
     folder_queue_path(song);
     remembered = song[0] && strcmp(song, "demo/track.mp3");
     /* Exit must record this path even if both songs stopped at 00:00. */
@@ -313,25 +442,33 @@ void session_remember(void) {
 
 </details>
 
-### [`session_save`](../src/state/session.c#L221)
+### [`session_save`](../src/state/session.c#L352)
 
 Pause at 05:00 and exit from Browse. The saved line reads `seconds=300`.
-If you reopen and leave without playing, the saved time and the clock
-still agree. Skip the write unless an old file needs converting.
-Stop keeps the song and changes the next start to zero.
+When restarting a song the displayed clock is zero. Comparing it to the initial
+zero in RAM lets a silent visit leave the 300 on disk untouched.
+A legacy import still needs conversion.
+Stop keeps the song and changes the next start to zero. With repeat off, natural completion
+leaves just the section heading if the file contained a bookmark.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 void session_save(void) {
-    /* An empty selection has no path. A line break would turn a single
-     * filename into extra INI lines, so leave the old bookmark alone. */
-    if (!remembered || strpbrk(song, "\r\n")) return;
+    /* After the final song, replace an existing bookmark with an empty
+     * section. A missing path opens the empty player and the INI keeps
+     * any older binary save from taking priority. Opening without a playlist skipped
+     * the read, so it assumes an old path might exist. In that mode a
+     * new queue reaching its end also writes the empty heading. Stop
+     * keeps remembered set for replay. */
+    int clear = played && !remembered && had_bookmark;
+    /* A line break in a real path would introduce unintended INI keys. */
+    if (!clear && (!remembered || strpbrk(song, "\r\n"))) return;
     /* A running or paused song keeps the last clock the listener saw.
      * Reopening and quitting without pressing Play preserves the original
      * time even on Browse, where the idle clock is hidden. Stop clears
-     * resume_seconds. Finished should also replay from the beginning. */
+     * resume_seconds. A completed queue saves no time. */
     unsigned int seconds = app_state.resume_seconds;
     /* Only a live or paused worker has a useful running clock. */
     if (app_state.playback == PLAYBACK_PLAYING || app_state.playback == PLAYBACK_PAUSED) {
@@ -345,8 +482,37 @@ void session_save(void) {
     /* A read-only installation must still be able to close the player. */
     if (!file) return;
     /* The path is data for %s, so a percent sign in a title is literal.
-     * Write only the two facts needed to rebuild the queue on launch. */
-    int written = fprintf(file, "[session]\npath=%s\nseconds=%u\n", song, seconds);
+     * Ordinary album saves retain the two familiar keys. */
+    int written = clear ? fputs("[session]\n", file) : fprintf(file, "[session]\npath=%s\nseconds=%u\n", song, seconds);
+    const MusicFolder *queue = folder_queue_current();
+    /* Write loop only for the queue that actually supplied this song.
+     * Absence means off, so older bookmarks keep their original shape. */
+    if (!clear && written >= 0 && queue && app_state.repeat != REPEAT_OFF) {
+        char current[MP3_PATH_SIZE]; /* Full name distinguishes equal titles in different albums. */
+        folder_queue_path(current);
+        /* A failed change of album can leave an older confirmed bookmark. */
+        if (!strcmp(current, song)) {
+            /* Keep the old playlist value readable by existing installations. */
+            const char *line = app_state.repeat == REPEAT_ONE ? "loop=one\n" : "loop=1\n";
+            written = fputs(line, file);
+        }
+    }
+    /* After a failed Play the last confirmed song might belong to
+     * another list. Only attach rows for the song that actually started. */
+    if (written >= 0 && !clear && queue &&
+        (queue->kind == RAM_QUEUE || queue->kind == CUSTOM_LIST)) {
+        char current[MP3_PATH_SIZE];
+        folder_queue_path(current);
+        /* Save only complete rows matching this bookmark. Keep repeat
+         * positions, even when multiple entries have identical paths. */
+        if (!strcmp(current, song)) {
+            written = fprintf(file, "[queue]\norigin=%s\nposition=%d\n", queue->path, app_state.queue.position);
+            /* Stream one numbered row at a time and stop on a short write.
+             * Each private or custom row owns its real album directory. */
+            for (int i = 0; written >= 0 && i < queue->count; ++i)
+                written = fprintf(file, "item%03d=%s/%s\n", i + 1, queue->parents[i], queue->entries[i].name);
+        }
+    }
     /* Close even on a short write. During migration, remove an incomplete
      * new file so the old bookmark can be tried again next time. */
     if (fclose(file) != 0 || written < 0) {
@@ -362,7 +528,7 @@ void session_save(void) {
 
 </details>
 
-### [`main`](../src/main.c#L321)
+### [`main`](../src/main.c#L362)
 
 Try changing tabs while the Art dots move. The same main loop updates
 the [dots in the footer](#render_art_status) on all four screens. A late picture reply changes only the address
@@ -443,6 +609,7 @@ int main(void) {
 	 *    16 KiB buttons ──── upload ────→ margin A, then free RAM copy
 	 *    16 KiB symbols ──── upload ────→ margin B, then free RAM copy
 	 *    16 KiB formats ──── upload ────→ after page B, then free RAM copy
+	 *    Menu 128 KiB ────── upload ────→ after badges, then free RAM copy
 	 *    Browse 152 KiB ──── when shown → shared page A, 256 KiB
 	 *    Player 317 KiB ──── when shown → same A and page B, 64 KiB
 	 *    Keep both sources and 40 bytes of colors until shutdown.
@@ -535,7 +702,7 @@ int main(void) {
 		if (app_state.hold == HOLD_DARK && previous != HOLD_DARK) {
 			framebuffer_begin_frame();
 			framebuffer_clear(0xff000000);
-			framebuffer_swap_buffers();
+			framebuffer_swap_buffers(NULL);
 		}
 		/* While the first file is still being checked, wait for the next
 		 * display refresh. continue goes straight back to the while condition.
@@ -563,10 +730,20 @@ int main(void) {
 			app_state.resume_seconds = 0;
 			session_remember();
 		}
-		/* First check whether the song finished by itself. Only then does &&
-		 * call folder_queue_skip(1). If another song exists, read its new state
-		 * immediately so its title never appears beside Finished. */
-		if (status == PLAYBACK_FINISHED && folder_queue_skip(1)) {
+		/* A natural end normally advances to the next song. A manual
+		 * Stop, a failed decoder and Right on the last row never enter
+		 * this branch. Each keeps the selection available to retry. */
+		if (status == PLAYBACK_FINISHED) {
+			/* At 8 of 8 repeat can request 8 or 1. Otherwise the worker has
+			 * released the channel with no successor. Return to Ready,
+			 * clear the shortcut and retire the bookmark in RAM only. */
+			if (!folder_queue_skip(1)) {
+				mp3_stop();
+				folder_queue_clear();
+				file_browser_queue_ended();
+				session_remember();
+			}
+			/* Draw either the successor or the empty player this frame. */
 			status = mp3_state();
 			redraw = 1;
 		}
@@ -574,13 +751,24 @@ int main(void) {
 		/* Apply file results after selection changes. A newer request
 		 * invalidates old work before it can reach the visible state. */
 		const FileResult *files = file_worker_poll();
-		/* files is NULL when there is no reply. C checks the left side of &&
-		 * first, so it only looks inside a real reply. A folder address means
-		 * the worker has finished listing a directory. */
-		if (files && files->art_only) {
-			/* Startup finished the selected album while its song was
-			 * already visible. Leave every label and the clock alone. */
-			app_state.track.cover = files->track.cover;
+		static int published; /* Remember the one change from scanning to ready. */
+		/* Discovery can finish with zero albums, so count alone cannot signal it. */
+		if (!published && collections_ready()) {
+			published = 1;
+			/* A hidden tab draws the final list on its next visit. */
+			if (app_state.active_screen == PLAYLIST) redraw = 1;
+		}
+		/* Only a finished edit can add or release a playlist name. */
+		if (files && files->edit) {
+			file_browser_edit_done(files->edit);
+			redraw = 1;
+		} else if (files && files->tile_only) {
+			/* Only Playlist displays these small squares. */
+			if (app_state.active_screen == PLAYLIST) redraw = 1;
+		} else if (files && files->art_only) {
+			/* A late conversion can replace a visible cover only while
+			 * a song is selected. Keep the empty player free of old art. */
+			if (app_state.queue.count) app_state.track.cover = files->track.cover;
 			/* Browse has no cover to refresh. */
 			if (app_state.active_screen == AUDIO_PLAYER) redraw = 1;
 		} else if (files && files->folder) {
@@ -589,8 +777,12 @@ int main(void) {
 			if (!files->badges_only) file_browser_accept(files->folder, 0);
 			/* Remember the listing while away from Files, but redraw it
 			 * only when its rows are visible. */
-			if (app_state.active_screen == FILE_BROWSER) redraw = 1;
-		} else if (files) {
+			ActiveScreen tab = files->folder->kind == BROWSE_FOLDER ? FILE_BROWSER : PLAYLIST;
+			/* A late answer cannot move the listener back to another tab. */
+			if (app_state.active_screen == tab) redraw = 1;
+		} else if (files && app_state.queue.count) {
+			/* A short last song can end before its labels arrive.
+			 * Accept the answer only while there is still a selection. */
 			/* A song reply replaces all the labels in one assignment. On a
 			 * skip within an album, this is the first time the new labels
 			 * become visible. The next poll can reuse the reply.
@@ -620,7 +812,7 @@ int main(void) {
 		/* Zero keeps invisible timer ticks from triggering a redraw. */
 		unsigned int elapsed = 0;
 		/* Browse hides the clock while idle or in error. Now Playing
-		 * also shows progress when paused or finished. */
+		 * also shows progress when paused. */
 		if (app_state.active_screen == AUDIO_PLAYER ||
 		    (status != PLAYBACK_IDLE && status != PLAYBACK_ERROR)) {
 			/* Before the first Play the saved clock belongs to the
@@ -640,10 +832,8 @@ int main(void) {
 			}
 			app_state.playback = status;
 			app_state.elapsed = elapsed;
-			/* Keep time even behind a placeholder, but spend no GPU
-			 * work there on a clock the listener cannot see. */
-			if (app_state.active_screen == AUDIO_PLAYER ||
-			    app_state.active_screen == FILE_BROWSER) redraw = 1;
+			/* Both lists show the same clock. Settings has no timer. */
+			if (app_state.active_screen != SETTINGS) redraw = 1;
 		}
 		/* Draw changes only while visible and once the current screen has
 		 * complete rows or an error. Keep redraw set while waiting. */
@@ -674,7 +864,7 @@ int main(void) {
 			if (alpha) {
 				framebuffer_fill_rect(0, 0, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT, alpha << 24);
 			}
-			framebuffer_swap_buffers();
+			framebuffer_swap_buffers(playlist_menu_overlay);
 			redraw = 0;
 		} else {
 			/* Let the PSP sleep until the LCD starts its next refresh. Otherwise
@@ -698,6 +888,9 @@ int main(void) {
 	/* The timer file is independent of the song. A write failure
 	 * cannot keep the user from closing the player. */
 	settings_save_display();
+	/* Opening Playback never writes to the card. Commit its choice
+	 * even if the listener left Now Playing empty for this session. */
+	settings_save_playback();
 	/* Even without a selected song, keep an explicit language change. */
 	language_save();
 	/* Finish the last drawing commands before returning to the system. */
@@ -710,7 +903,7 @@ int main(void) {
 
 </details>
 
-### [`folder_queue_prepare_demo`](../src/audio/folder_queue.c#L72)
+### [`folder_queue_prepare_demo`](../src/audio/folder_queue.c#L113)
 
 The worker already opened demo/track.mp3 and read its details. Fill row zero
 with that name, then set the listener's position to 1 of 1. Nothing calls
@@ -724,7 +917,7 @@ void folder_queue_prepare_demo(const TrackInfo *info) {
     /* This is the first list we create. C set the unused fields of these
      * long-lived arrays to zero before main() ran. In particular there
      * are no directory rows before this one song. */
-    MusicFolder *demo = &folders[0];
+    MusicFolder *demo = folders[0];
     strcpy(demo->path, "demo");
     strcpy(demo->entries[0].name, "track.mp3");
     demo->count = 1;
@@ -736,7 +929,7 @@ void folder_queue_prepare_demo(const TrackInfo *info) {
 
 </details>
 
-### [`service_sleep`](../src/main.c#L77)
+### [`service_sleep`](../src/main.c#L82)
 
 At 00:25, save 25 in RAM and ask the old audio worker to stop. Its last message belongs to the cancelled stream. Wake opens that same file once if it was playing. A paused song keeps the saved second until Cross. If the Memory Stick is unavailable, the retry still has the bookmark.
 
@@ -795,7 +988,7 @@ static int service_sleep(int *redraw) {
 
 </details>
 
-### [`update_current_screen`](../src/main.c#L140)
+### [`update_current_screen`](../src/main.c#L145)
 
 Cross opens an album or selects a song inside it. If we acted on every
 reading of a held button, one long press could do both. We remember which
@@ -826,10 +1019,17 @@ current position of HOLD so the label stays visible until release.
 
 ```c
 static int update_current_screen(int *redraw, int preparing) {
+	/* Sony reads the controller while typing. Give its dialog a new
+	 * frame even if the player would have to wait for a button sample.
+	 * The menu consumes the first reading after the keyboard closes. */
+	if (playlist_menu_typing()) {
+		*redraw = 1;
+		return 1;
+	}
 	/* Actions, activity and HOLD all come from this one reading. */
 	InputSample input;
 	/* A failed read cannot establish idleness. Wait for a good sample. */
-	if (!controls_read(&input)) return 1;
+	if (!controls_read(&input, playlist_menu_active())) return 1;
 
 	/* The switch belongs to all tabs. Skip the clock read during normal
 	 * use. The first unlocked reading also comes here to cancel the timer. */
@@ -845,6 +1045,16 @@ static int update_current_screen(int *redraw, int preparing) {
 
 	/* A single number can contain several actions, one per bit. */
 	unsigned int actions = input.actions;
+	/* A menu consumes the entire reading. In particular SELECT belongs
+	 * to the keyboard while typing and L cannot switch the tab behind
+	 * a deletion prompt. Restart the idle delay on every modal turn. */
+	if (playlist_menu_active()) {
+		app_state_idle(1, sceKernelGetSystemTimeLow());
+		/* The menu captured its row at START. A quiet turn may now
+		 * release the opening key or deliver the finished text. */
+		if (playlist_menu_update(actions, 0, input.active)) *redraw = 1;
+		return 1;
+	}
 	/* Allow exit even before the first screen is ready. */
 	if (actions & ACTION_EXIT) return 0;
 	/* We still read the controller above so holding Cross through startup
@@ -853,12 +1063,14 @@ static int update_current_screen(int *redraw, int preparing) {
 
 	/* Only a timed tab or the last part of a fade needs a clock read.
 	 * A held key, its release or an incomplete listing gives the user
-	 * the full delay once the screen is available. No modal exists
-	 * yet. When one owns input, include it in busy too. */
+	 * the full delay once the screen is available. */
 	if (app_state.fade_alpha || (app_state.return_seconds &&
 	    (app_state.active_screen == FILE_BROWSER || app_state.active_screen == PLAYLIST))) {
-		int busy = input.active ||
-		           (app_state.active_screen == FILE_BROWSER && !file_browser_ready());
+		/* At a root, keep resetting the clock even if a song plays.
+		 * Once the fade has switched tabs, allow Now Playing to finish
+		 * appearing without asking about the list we just left. */
+		int busy = input.active || (app_state.active_screen != AUDIO_PLAYER &&
+		                            !file_browser_idle_allowed());
 		/* Run before dispatch. A press cancels the shade on the tab
 		 * that received it, including one that has no action bound. */
 		if (app_state_idle(busy, sceKernelGetSystemTimeLow())) *redraw = 1;
@@ -885,7 +1097,15 @@ static int update_current_screen(int *redraw, int preparing) {
 		if (now_playing_poll(input.hold)) *redraw = 1;
 		/* A change in volume must never swallow a simultaneous command.
 		 * Skip the handler only when there is nothing to do. */
-		if (actions && now_playing_update(actions)) *redraw = 1;
+		/* The player and the top Playlist shortcut both address the RAM
+		 * queue. Pass -1 so START never targets a saved file by accident. */
+		if (actions & ACTION_CONTEXT) {
+			/* An empty player has no order to shuffle or repeat. */
+			if (folder_queue_current() && playlist_menu_update(actions, -1, 1)) *redraw = 1;
+		} else if (actions && now_playing_update(actions)) {
+			/* Transport commands reach the player only outside a menu. */
+			*redraw = 1;
+		}
 		/* Finish here so a Play action cannot also pause in the browser. */
 		return 1;
 	}
@@ -899,8 +1119,8 @@ static int update_current_screen(int *redraw, int preparing) {
 		return 1;
 	}
 
-	/* Playlist has no local actions. Leave the hidden browser alone. */
-	if (app_state.active_screen != FILE_BROWSER || !actions) return 1;
+	/* Both list tabs share their playback controls. Idle polls need no action. */
+	if (!actions) return 1;
 
 	/* In Browse, Pause affects an existing song only. It can
 	 * arrive together with another command, such as moving down a row. */
@@ -925,8 +1145,8 @@ static int update_current_screen(int *redraw, int preparing) {
 
 ### [`now_playing_update`](../src/screens/now_playing.c#L105)
 
-Cross means Pause while playing, Resume while paused and Play or Replay when
-stopped or finished. A second Cross while the file is still opening should
+Cross means Pause while playing, Resume while paused and Play when
+stopped. After the final song, the empty player ignores Cross. A second Cross while the file is still opening should
 not start the whole job again. Square stops. Left and Right choose
 neighbors. Circle jumps to Browse. The shoulders move one tab.
 
@@ -992,7 +1212,7 @@ int now_playing_update(InputAction action) {
 
 </details>
 
-### [`folder_queue_play`](../src/audio/folder_queue.c#L166)
+### [`folder_queue_play`](../src/audio/folder_queue.c#L211)
 
 Stop leaves the position unchanged, so Cross can use the same name again.
 Pass `REPLAY_TRACK` to keep the current title and cover. Position zero
@@ -1483,41 +1703,50 @@ the complete JPEG and PNG functions, a worked crop and the texture lifetime.
 
 ## Drawing the screen
 
-### [`render_current_screen`](../src/main.c#L284)
+### [`render_current_screen`](../src/main.c#L316)
 
 Now Playing draws either the selected song or its empty message.
-Browse waits for its rows or an error message. Playlist draws its
-placeholder. [Settings](functions/settings.md#settings_screen_render)
+Browse waits for its rows or an error message. Playlist draws album rows, a mix or a loading message. [Settings](functions/settings.md#settings_screen_render)
 draws the categories without waiting for a folder. Each screen paints
-its full area before the footer notification.
+its full area before the footer notification. Put the [menu](playlist-menu.md#playlist_menu_render)
+on top so the notice cannot cover its choices.
 
-Playlist centers the current translation each time it draws. The
-12 letters of Próximamente start at (480 − 12 × 7) / 2 = 198.
+With both mixes and albums, the list centers the two translated
+headings and keeps them outside the selectable item count.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 static void render_current_screen(void) {
+	/* The system uses white letters and translucent keys. Replace
+	 * the entire list with dark blue-gray (#172839 in RGB, written
+	 * as alpha, blue, green, red here). The visible area alone is
+	 * cleared, so both hidden icon sheets survive the keyboard.
+	 *
+	 *    x = 0                 480         512
+	 *        [ keyboard area   ][ padding   ]   y = 0 through 271
+	 *
+	 * Skip the tab and footer entirely. The native keyboard draws
+	 * last, just before the swap, even while opening or closing. */
+	if (playlist_menu_typing()) {
+		framebuffer_clear(0xff392817);
+		return;
+	}
 	/* Use the same screen choice that handled the buttons this turn. */
 	if (app_state.active_screen == AUDIO_PLAYER) {
 		now_playing_render();
-	} else if (app_state.active_screen == FILE_BROWSER) {
-		/* Main waits for a listing or a notice before drawing Browse. */
-		file_browser_screen_render();
 	} else if (app_state.active_screen == SETTINGS) {
 		/* A category list draws independently of any pending folder scan. */
 		settings_screen_render();
 	} else {
-		/* Playlist shares the player header. Fill the
-		 * remaining rows before centering the translated caption. In English
-		 * (480 - 11 × 7) / 2 leaves 201 pixels on the left. */
-		tab_bar_render();
-		framebuffer_fill_rect(0, 31, 480, 241, theme_colors[COLOR_PLAYER_EMPTY]);
-		framebuffer_text((480 - 7 * (int)strlen(ui.coming_soon)) / 2, 147, ui.coming_soon, theme_colors[COLOR_PLAYER_MUTED]);
+		/* Playlist and Browse share the song rows and use separate cursors. */
+		file_browser_screen_render();
 	}
 	/* Even an empty player needs to show progress at the bottom. */
 	render_art_status();
+	/* Dim the entire tab, including its footer, behind a visible menu. */
+	playlist_menu_render();
 }
 ```
 
@@ -1548,9 +1777,9 @@ int tab_bar_render(void) {
     enum { LEFT = 40, WIDTH = (480 - 2 * LEFT) / SCREEN_COUNT };
     int active = app_state.active_screen;
     int left = LEFT + active * WIDTH;
-    /* Both lists draw from the same page of row images. Playlist
-     * and Now Playing use the taller player header instead. */
-    int list = active == FILE_BROWSER || active == SETTINGS;
+    /* All three lists share row pictures. Only the player needs its
+     * own page for the large cover and playback controls. */
+    int list = active != AUDIO_PLAYER;
     ThemeBackground bar = list ? BACKGROUND_BROWSE_TABS : BACKGROUND_NOW_PLAYING_HEADER;
     int themed = framebuffer_tab_header(bar, left, WIDTH);
     /* Select the colors after the upload so a damaged file also
@@ -1585,6 +1814,10 @@ int tab_bar_render(void) {
 
 ### [`now_playing_render`](../src/screens/now_playing.c#L325)
 
+In 2 of 8, the number starts at x = 416. A 12-pixel repeat icon centered
+at 404 leaves six pixels before the number. Choosing Off skips the draw
+and keeps the count exactly where it was.
+
 For mono Opus, add 22 to the usual chip position of 208.
 The renderer moves the chip back to 208 and places MONO at 222.
 A stereo song uses the original position and has no MONO picture.
@@ -1606,7 +1839,7 @@ sampled. There is no second state to update on a rapid skip.
 | Ready or Cannot play at 00:00 | Play | 316 | 332 |
 | Loading or Playing | Pause | 313 | 329 |
 | Paused, Ready or Cannot play with saved time | Resume | 309 | 325 |
-| Finished | Replay | 309 | 325 |
+| Finished (internal transition before drawing) | No visible button | — | — |
 
 Follow the first three draws in Classic. The shared tabs cover
 rows 0 through 26. Four lines of padding follow, the body ends at row 249
@@ -1719,7 +1952,16 @@ void now_playing_render(void) {
      * advances seven pixels, so a six-character label starts 42 pixels to
      * the left of 458. */
     snprintf(text, sizeof(text), "%d %s %d", app_state.queue.position, ui.of, app_state.queue.count);
-    framebuffer_text(458 - 7 * (int)strlen(text), 46, text, INK);
+    int count_x = 458 - 7 * (int)strlen(text); /* First pixel of the count. */
+    framebuffer_text(count_x, 46, text, INK);
+    /* Read the same queue mode as the Playlist heading. For "2 of 8",
+     * count_x = 416. Center the 12 × 10 drawing at (404, 50) so it spans
+     * x = 398..409, leaving six clear pixels before the number.
+     * With repeat off, keep the count in place and skip the icon. */
+    if (app_state.repeat != REPEAT_OFF) {
+        ThemeIcon icon = app_state.repeat == REPEAT_ONE ? ICON_LOOP_ONE : ICON_LOOP;
+        framebuffer_icon(icon, count_x - 12, 50);
+    }
 
     draw_cover(track, themed);
     snprintf(text, sizeof(text), "%.35s", track->title);
@@ -2082,13 +2324,13 @@ fallback and transparency. On the [PSP-3000](003-playback-tests.md#psp-3000-list
 the first run stalled at 00:05. The retry reached 01:34 with audible piano,
 stable PNG artwork, working pause and resume, and a clean exit with START.
 
-### [`render_art_status`](../src/main.c#L243)
+### [`render_art_status`](../src/main.c#L275)
 
 While a cover is converting, open Browse. The current song summary ends
 by column 341 and the first dot starts at 352. The clock begins at 416.
 [Browse](002-folder-playback.md#file_browser_screen_render) only shortens
-its temporary label. The file path stays intact. Settings also leaves a gap above the buttons. On Now Playing and
-Playlist the same dots fit in the lowest row. If the worker is idle, the
+its temporary label. The file path stays intact. Settings also leaves a gap above the buttons. Playlist uses the same clock area as Browse.
+On Now Playing the same dots fit in the lowest row. If the worker is idle, the
 function leaves the newly drawn footer alone.
 
 The Spanish label **Arte** uses four cells instead of three. Starting
@@ -2104,7 +2346,7 @@ static void render_art_status(void) {
 	/* Zero means idle. Leave the freshly painted footer untouched. */
 	if (!phase) return;
 
-	/* Browse and Settings have a row of keys. Art shares the line above
+	/* Browse, Playlist and Settings have a row of keys. Art shares the line above
 	 * them with the clock. On the other screens the gap before
 	 * SELECT leaves room in the bottom row itself.
 	 *
@@ -2114,7 +2356,7 @@ static void render_art_status(void) {
 	 *
 	 * Each dot starts at an offset inside a 13 by 13 pixel square.
 	 * Starting at its top, follow the rim clockwise in eight steps. */
-	int list = app_state.active_screen == FILE_BROWSER || app_state.active_screen == SETTINGS;
+	int list = app_state.active_screen != AUDIO_PLAYER;
 	int top = list ? 224 : 255;
 	static const unsigned char dots[8][2] = {
 		{5,0}, {9,1}, {10,5}, {9,9}, {5,10}, {1,9}, {0,5}, {1,1}
@@ -2135,12 +2377,13 @@ static void render_art_status(void) {
 
 </details>
 
-### [`app_state_idle`](../src/state/app_state.c#L45)
+### [`app_state_idle`](../src/state/app_state.c#L47)
 
-Imagine reading a folder and pressing Down after 5.075 seconds. The
+Imagine reading a folder during playback and pressing Down after 5.075 seconds. The
 screen is halfway to black. The busy branch clears the shade, leaves
 Browse selected and returns 1 so main draws your next row immediately.
-Wait instead and the function changes tabs at the darkest point. A late
+Pause has the same cancelling effect. Keep playing and the function
+changes tabs at the darkest point. A late
 frame can jump straight to Now Playing. Only a changed picture requests
 another draw.
 
@@ -2161,9 +2404,12 @@ int app_state_idle(int busy, unsigned int now) {
      * finish revealing the player. Settings never starts a countdown. */
     int timed = before == FILE_BROWSER || before == PLAYLIST;
     int revealing = before == AUDIO_PLAYER && previous != 0;
-    /* Off cancels the timer. A key wins even on the last frame before the switch. Erase any
-     * partial shade immediately, leaving that tab to handle the key. */
-    if (!wait_us || busy || (!timed && !revealing)) {
+    /* Only a playing song can bring the listener back. While paused,
+     * opening, stopped, finished or in error, move the start time forward
+     * on every poll. A minute spent paused therefore contributes nothing
+     * to a five-second delay after Resume. A key or Off also clears any
+     * partial shade before the current tab handles the button. */
+    if (app_state.playback != PLAYBACK_PLAYING || !wait_us || busy || (!timed && !revealing)) {
         app_state.idle_since = now;
         app_state.fade_alpha = 0;
         return previous != 0;
@@ -2194,7 +2440,7 @@ int app_state_idle(int busy, unsigned int now) {
 
 </details>
 
-### [`read_session_ini`](../src/state/session.c#L60)
+### [`read_session_ini`](../src/state/session.c#L74)
 
 Try moving `seconds=118` above the path. Looking up the path leaves the
 file open just after that line. Rewinding lets the same reader find the
@@ -2229,7 +2475,7 @@ static int read_session_ini(FILE *file) {
 
 </details>
 
-### [`read_old_session`](../src/state/session.c#L91)
+### [`read_old_session`](../src/state/session.c#L105)
 
 An old bookmark for 05:00 stores the time as four bytes, 44, 1, 0 and 0.
 On the PSP these mean 44 + 256 = 300 seconds. The last byte of the

@@ -399,7 +399,16 @@ void now_playing_render(void) {
      * advances seven pixels, so a six-character label starts 42 pixels to
      * the left of 458. */
     snprintf(text, sizeof(text), "%d %s %d", app_state.queue.position, ui.of, app_state.queue.count);
-    framebuffer_text(458 - 7 * (int)strlen(text), 46, text, INK);
+    int count_x = 458 - 7 * (int)strlen(text); /* First pixel of the count. */
+    framebuffer_text(count_x, 46, text, INK);
+    /* Read the same queue mode as the Playlist heading. For "2 of 8",
+     * count_x = 416. Center the 12 × 10 drawing at (404, 50) so it spans
+     * x = 398..409, leaving six clear pixels before the number.
+     * With repeat off, keep the count in place and skip the icon. */
+    if (app_state.repeat != REPEAT_OFF) {
+        ThemeIcon icon = app_state.repeat == REPEAT_ONE ? ICON_LOOP_ONE : ICON_LOOP;
+        framebuffer_icon(icon, count_x - 12, 50);
+    }
 
     draw_cover(track, themed);
     snprintf(text, sizeof(text), "%.35s", track->title);

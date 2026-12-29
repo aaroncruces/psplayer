@@ -17,23 +17,18 @@ Target all PSP models using the [PSP-1000 hardware baseline](architecture.md).
 
 ## Music library
 
-The library offers three lists for finding music already on the Memory Stick.
-Users can play their files without creating or maintaining a catalog.
-
-- **All Songs** lists every supported song in the library.
-- **Albums** treats each folder containing songs as one album. Opening an
-  album shows the songs directly inside that folder. Album tags are optional.
-- **Artists** groups songs by artist.
-
-The file browser remains available separately for navigating the folder tree.
+Playlist shows saved mixes and folder albums. Each folder containing
+songs counts as one album. Opening one shows its direct songs. Browse
+remains available separately for navigating the folder tree. Genres,
+Artists and All Songs are outside the current iteration.
 
 ### Library refresh
 
-Scan the music folders once to build a saved library index. On later
-launches, load that index without automatically scanning for changes.
-Provide a **Refresh Library** action to pick up added, moved, or removed
-music. Keep the file browser usable while the index is being built.
-Editing tags and reorganizing files are outside the first release.
+On startup, let a background thread refresh the index of albums and
+playlists. Show progress in the footer as with artwork preparation.
+Keep the previous valid index usable while updating it and allow playback
+and browsing throughout. Publish a complete replacement only after
+success. Keep the old index if a scan or write fails.
 
 ### Album artwork
 
@@ -92,12 +87,14 @@ From Browse, two taps of L or two taps of R reach Now Playing.
 
 ### Playback order
 
-**Normal** is the only playback mode in the first release. Omit the mode
-selector from the menus.
+Use normal order by default. The START menu in Now Playing and on its
+Playlist shortcut offers Shuffle and Repeat. Repeat song restarts the same
+entry. Repeat playlist returns to song 1 after the final song. A different
+queue always starts with repeat off.
 
 When the user selects a song, follow the displayed song order of the folder,
 album, or library list where playback started. When a song ends, automatically
-play the next song in that order. Stop after the last song.
+play the next song in that order. With repeat off, clear the queue after the last song.
 
 Browsing another folder or list leaves the playback order unchanged.
 Selecting a song there starts playback from that new list.
@@ -114,7 +111,7 @@ Confirmation changes all four tabs at once. Cancel keeps the previous
 language. Save a changed preference on clean exit beside the bookmark.
 Preserve music metadata, filenames and theme artwork in either language.
 
-Reserve START for a future contextual menu.
+START opens the contextual menu. Offer track details in Playlist and Browse.
 
 ### Themes
 
@@ -154,12 +151,8 @@ Decide its next action later.
 
 ## Later releases
 
-Load the saved library immediately and check for changes in the background.
-
-Explore analog seeking and a START menu for the highlighted item in Browse
-or Library and the current song in Now Playing. Restore the selection on close.
-Add Repeat One, Repeat All, and Shuffle after the first release. Track
-these and other deferred features in the [project checklist](../TODO.md).
+Explore analog seeking. Track these and other deferred features in the
+[project checklist](../TODO.md).
 
 Add a button remapping screen in Settings that edits the same `store/controls.ini`.
 

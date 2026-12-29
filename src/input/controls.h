@@ -9,8 +9,10 @@
  * Right in Browse sends Open Folder, which never selects a song. In
  * Now Playing those same buttons mean play or pause, and next track.
  *
- * L and R move one tab on every screen. Playlist has no local
- * actions. In Settings, Cross and Right both choose a row. Circle and
+ * START requests options in Now Playing, Playlist and Browse. Main lets a visible menu take
+ * the entire sample so a closing press cannot start a hidden song.
+ * L and R move one tab on every screen outside a menu. Playlist shares Browse controls.
+ * Open a list before using Cross to play one of its songs. In Settings, Cross and Right both choose a row. Circle and
  * Left cancel. Neither screen can start a hidden Browse song.
  * The caller supplies a small record for this turn. Screens use the actions
  * in that record without knowing which PSP buttons produced them. HOLD is
@@ -33,7 +35,8 @@ typedef enum input_action {
     ACTION_NEXT        = 1u << 8, /**< Request the following song in the queue. */
     ACTION_EXIT        = 1u << 9, /**< Leave the app, even during startup. */
     ACTION_OPEN_FOLDER = 1u << 10, /**< Enter a directory without activating a song. */
-    ACTION_TAB_RIGHT   = 1u << 11  /**< R moves to the tab on the right. */
+    ACTION_TAB_RIGHT   = 1u << 11, /**< R moves to the tab on the right. */
+    ACTION_CONTEXT     = 1u << 12  /**< START requests the highlighted item's menu. */
 } InputAction;
 
 /** A successful reading can have zero actions and still report HOLD. */
@@ -75,7 +78,8 @@ HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now);
  * The first open sample restores the picture without triggering SELECT
  * or other held keys. Fresh presses work from the next reading onward.
  *
+ * @param menu Nonzero when a context menu owns Cross and the arrows.
  * @param[out] sample Writable record belonging to the caller. Never retained.
  * @return 1 for a fresh reading, 0 with the record unchanged on failure.
  */
-int controls_read(InputSample *sample);
+int controls_read(InputSample *sample, int menu);

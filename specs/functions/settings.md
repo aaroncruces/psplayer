@@ -8,9 +8,84 @@ value of `active` under `[theme]`. The reader copies the name before the
 caller closes the file. A name still has to pass the
 [folder name check](#issafethemename) before it can become part of a path.
 
+## v0.1 on the PSP
+
+Press L from Now Playing. Two Down presses move from Display to Language.
+Try one more. The cursor stays at Language, because the [input function](#settings_screen_update)
+accepts only indices 0, 1 and 2. The [renderer](#settings_screen_render)
+draws the remaining slots blank to clear the longer list after closing Display.
+There are no inactive categories or leftover placeholder strings.
+
+* PPSSPP passed all nine `--settings` launches using the staged EBOOT,
+  including delay changes, both languages and all four launch choices.
+  The [language test](../003-playback-tests.md#checklanguage) compares
+  the third row before and after trying to move past it.
+* On the PSP-3000 the USB test opened all three categories. A third Down
+  stopped at Language. Selecting Español redrew the rows in Spanish.
+  SELECT saved `choice=es` in the isolated test profile.
+* The [standalone package](../../README.md#installing-v01) has 32 files.
+  The PSP received those and eight personal files, four preference and
+  session files and four cover caches. All 40 matched on readback from
+  `ms0:/PSP/GAME/TOOLS/YAPMP`. The archive excludes the personal files.
+* Standalone listening verdict pending.
+
+## Playback on startup
+
+Press L from Now Playing and open **Playback** with × or Right. In Spanish
+the path is **Ajustes → Reproducción → Al iniciar**. Up and Down preview a
+choice. Circle or Left cancels. × or Right applies it for the next launch.
+The song you are hearing continues. All four options open Now Playing
+silently. Press × to hear a selected song.
+
+Suppose you left song 3 at 01:58. That is 60 + 58 = 118 seconds.
+
+| On startup | Value of `startup` under `[playback]` | Next launch |
+| --- | --- | --- |
+| Restart playlist from the first song | `first` | Song 1 at 00:00, using the saved order. |
+| Restart the last song at 00:00 (default) | `beginning` | Song 3 at 00:00. |
+| Resume last song where I left off | `saved_time` | Song 3 at 01:58. |
+| Open without a playlist | `empty` | No song selected and no Now Playing shortcut. |
+
+[read_startup](#read_startup) treats a missing or unknown value as
+`beginning`. [session_scan](../003-now-playing.md#session_scan) skips the
+bookmark for `empty`. Otherwise [session_restore](../003-now-playing.md#session_restore)
+chooses a row. For a folder with two subfolders the first song is row
+2 in C, because rows 0 and 1 are directories. For an edited queue it uses
+the first playable entry in the saved copy, even if the original file
+changed. If the folder disappeared, the player must not start an unrelated
+song from the music root. Finishing the queue clears the selection.
+
+[settings_save_playback](#settings_save_playback) writes `store/playback.ini`
+only on normal exit and only for a changed choice. The queue lives in
+`store/session.ini`. Change modes without playing and the original 118 seconds
+remain available when you choose to resume. Waking from sleep does
+not run the startup picker.
+
+**First listener review.** The original short labels depended on the footer.
+The listener requested separate options to restart the whole playlist or
+only the last song. Each row now explains the action on its own.
+
+**PPSSPP.** The nine Settings launches passed on retry after a debugger
+memory read timed out. Song 2 opened at 00:00 and 01:58. Restarting the
+playlist selected song 1. An empty launch showed no song. All four kept
+the original bookmark unchanged and waited for input. The English and
+Spanish rows fit beside Current and Actual.
+
+**PSPLink.** With a private copy of the 75-song queue, restarting the list
+showed Lazy Cat at 1/75 with its own cover. The two last-song choices
+showed the YOASOBI track at 19/75 with 00:00 or 02:54. Opening without a
+playlist left no song and no queue shortcut. The saved M3U8 and the
+four albums remained available. Each normal exit saved the changed choice
+and the original queue file stayed byte-identical.
+
+**Listener review on PSP-3000.** The four explicit choices were accepted
+in the regular build with physical controls. Normal exit saved
+`startup=empty` in the listening profile. The next launch will have
+no active queue. No standalone XMB installation was tested this time.
+
 ## Language
 
-Open the fifth row, [Language](language.md), to choose System, English
+Open the third row, [Language](language.md), to choose System, English
 or Español. The picker and Display share the same controls. The Current
 marker stays on the last confirmed value until you apply a new one.
 In Spanish, look for **Ajustes → Idioma** and **Actual**.
@@ -22,7 +97,8 @@ The arrows beside the footer hint show how to move through the list. Right opens
 the delay choices. The first launch shows **Current** beside **5 seconds**.
 Move Down to **10 seconds**. The blue highlight moves and Current stays
 beside 5. Circle cancels. Open Display again and confirm 10 with Cross.
-A visit to Browse now lasts ten idle seconds before the same brief fade.
+During playback Browse now waits ten idle seconds before the same brief fade.
+Pause holds the current tab open until playback resumes.
 
 | Control | Category list | Display |
 | --- | --- | --- |
@@ -32,8 +108,9 @@ A visit to Browse now lasts ten idle seconds before the same brief fade.
 | L or R | Change tab | Change tab without applying the preview |
 | SELECT | Save changes and exit | Save only the applied choice and exit |
 
-Playback, Controls and Library show **Coming soon**. The cursor can visit
-them but they have no actions. Settings uses the same row images as
+v0.1 offers Display, Playback and Language. From Display, press Down twice
+to reach Language. Down again leaves the highlight there. Cross opens
+a picker on every row. Settings uses the same row images as
 Browse. The [footer indicator](../003-now-playing.md#render_art_status)
 leaves the buttons and the explanation visible.
 
@@ -49,7 +126,7 @@ flowchart TD
     F -->|No| H[Leave the file alone]
 ```
 
-Follow [the menu input](#settings_screen_update), [the two lists](#settings_screen_render)
+Follow [the menu input](#settings_screen_update), [the choice lists](#settings_screen_render)
 and [the timer](../003-now-playing.md#app_state_idle). Off is stored as
 zero. The [reader](#read_delay) accepts the six choices and falls back to
 five seconds for a missing or invalid value. The [exit writer](#settings_save_display)
@@ -284,7 +361,7 @@ int storeReadString(
 
 ## `src/state/settings.c`
 
-### [`isSafeThemeName`](../../src/state/settings.c#L113)
+### [`isSafeThemeName`](../../src/state/settings.c#L176)
 
 A name like blue_2 fits between themes/ and the image filename. A slash
 would introduce another folder and two dots could point to a parent. Allow
@@ -337,7 +414,7 @@ static int isSafeThemeName(const char *themeName) {
 
 </details>
 
-### [`initSettingsState`](../../src/state/settings.c#L160)
+### [`initSettingsState`](../../src/state/settings.c#L223)
 
 Try following a file that says `active=../blue`. Opening it sets `opened`
 to one. Reading the text succeeds, but the dots and slash fail the folder
@@ -352,6 +429,7 @@ uses `default`. Only a first launch with no readable file reaches creation.
 void initSettingsState(void) {
 	/* Load before the theme search. Finding a theme can return early
 	 * and must never prevent a saved Off or longer delay from applying. */
+	original_start = app_state.startup = read_startup();
 	saved_seconds = read_delay();
 	app_state.return_seconds = saved_seconds;
 	/* Try the installed file first. Dividing the size of the whole array
@@ -411,7 +489,7 @@ void initSettingsState(void) {
 
 </details>
 
-### [`getActiveThemeName`](../../src/state/settings.c#L228)
+### [`getActiveThemeName`](../../src/state/settings.c#L292)
 
 This array lives outside any function. Returning the address of its first
 character is enough to let the theme loader read the name after this call
@@ -429,7 +507,7 @@ const char *getActiveThemeName(void) {
 
 </details>
 
-### [`read_delay`](../../src/state/settings.c#L43)
+### [`read_delay`](../../src/state/settings.c#L106)
 
 Read the decimal text from the display file. A value of 15 matches
 the fourth choice. A missing value, 14 or a long string leaves the
@@ -465,7 +543,7 @@ static unsigned int read_delay(void) {
 
 </details>
 
-### [`settings_save_display`](../../src/state/settings.c#L75)
+### [`settings_save_display`](../../src/state/settings.c#L138)
 
 Apply Off and exit. The live value is zero, so a previous value
 of five causes one save. Starting with Off and cancelling a preview
@@ -498,7 +576,11 @@ int settings_save_display(void) {
 
 </details>
 
-### [`settings_screen_update`](../../src/screens/settings_screen.c#L43)
+### [`settings_screen_update`](../../src/screens/settings_screen.c#L58)
+
+At the root, index 2 means Language. Adding one would give 3, equal to
+CATEGORY_COUNT. The strict less-than check rejects the move before any
+array access. Inside Display, index 3 is valid because there are six delays.
 
 Suppose the live setting is 5. Enter Display and the cursor starts at
 index 1. Down moves it to 2, which means 10. Circle discards that
@@ -511,9 +593,10 @@ menu is open tells Confirm which choice to apply and which row to return to.
 
 ```c
 int settings_screen_update(unsigned int action) {
-    /* Up and Down stop at the ends. The three language rows, six delays
-     * and five categories each have a different last row. */
+    /* Stop at the last real choice. The root and Language both have
+     * three rows today, but adding a translation changes only Language. */
     int count = menu == DELAY_MENU ? SETTINGS_DELAY_COUNT
+              : menu == PLAYBACK_MENU ? START_MODE_COUNT
               : menu == LANGUAGE_MENU ? LANGUAGE_COUNT : CATEGORY_COUNT;
     /* Row zero has no predecessor. Never let Up produce index -1. */
     if (action == ACTION_UP && cursor > 0) {
@@ -522,16 +605,22 @@ int settings_screen_update(unsigned int action) {
         /* The next row exists, so advancing cannot go beyond the array. */
         ++cursor;
     } else if (menu != ROOT && (action == ACTION_BACK || action == ACTION_CONFIRM)) {
-        /* Only confirmation changes a preference. Back skips both assignments. */
+        /* Only confirmation changes a preference. Back leaves all preferences alone. */
         if (action == ACTION_CONFIRM) {
             /* The language rows use the same order as the saved choices. */
             if (menu == LANGUAGE_MENU) language_apply((Language)cursor);
+            /* Rows use the same numbers as the four launch modes. */
+            else if (menu == PLAYBACK_MENU) app_state.startup = (PlaybackStart)cursor;
             /* A delay row holds an index. Row two means ten seconds. */
             else app_state.return_seconds = settings_delays[cursor];
         }
         /* Return to the category that opened this list, even on cancel. */
-        cursor = menu == LANGUAGE_MENU ? LANGUAGE_ROW : DISPLAY_ROW;
+        cursor = menu == LANGUAGE_MENU ? LANGUAGE_ROW : menu == PLAYBACK_MENU ? PLAYBACK_ROW : DISPLAY_ROW;
         menu = ROOT;
+    } else if (cursor == PLAYBACK_ROW && action == ACTION_CONFIRM) {
+        /* The current choice starts highlighted even after cancelling. */
+        menu = PLAYBACK_MENU;
+        cursor = app_state.startup;
     } else if (cursor == LANGUAGE_ROW && action == ACTION_CONFIRM) {
         /* Show the applied row. System remains distinct from an explicit
          * English or Spanish choice on a console using that language. */
@@ -550,7 +639,7 @@ int settings_screen_update(unsigned int action) {
             }
         }
     } else {
-        /* A boundary, a reserved category or Back at the root does
+        /* A boundary or Back at the root does
          * nothing. Leave the previous frame and the playing song alone. */
         return 0;
     }
@@ -561,7 +650,7 @@ int settings_screen_update(unsigned int action) {
 
 </details>
 
-### [`settings_screen_render`](../../src/screens/settings_screen.c#L107)
+### [`settings_screen_render`](../../src/screens/settings_screen.c#L129)
 
 The shared bar chooses the page of list images. Notice the difference
 between a highlighted row and the Current label. One follows the cursor
@@ -593,13 +682,15 @@ void settings_screen_render(void) {
     /* The heading identifies the current set of choices. Keep
      * the arrows beside this title or the root's footer hint, so they
      * never overlap a category name or its current value. */
-    if (choosing) framebuffer_text(12, 35, menu == DELAY_MENU ? ui.delay_title : ui.language, ink);
+    if (choosing) framebuffer_text(12, 35, menu == DELAY_MENU ? ui.delay_title :
+                                   menu == PLAYBACK_MENU ? ui.startup_title : ui.language, ink);
     int arrows_y = choosing ? 39 : 230;
     framebuffer_icon(ICON_UP, 436, arrows_y);
     framebuffer_icon(ICON_DOWN, 456, arrows_y);
 
     /* Only fetch labels for rows present in the visible list. */
     int count = menu == DELAY_MENU ? SETTINGS_DELAY_COUNT
+              : menu == PLAYBACK_MENU ? START_MODE_COUNT
               : menu == LANGUAGE_MENU ? LANGUAGE_COUNT : CATEGORY_COUNT;
     /* Advance 20 pixels per row. Paint all eight slots, even empty ones. */
     for (int i = 0; i < 8; ++i) {
@@ -619,7 +710,8 @@ void settings_screen_render(void) {
         unsigned int note = selected ? text : muted;
         /* At the root the row number names the category. Inside a
          * submenu the row describes one possible value for that category. */
-        int category = !choosing ? i : menu == DELAY_MENU ? DISPLAY_ROW : LANGUAGE_ROW;
+        int category = !choosing ? i : menu == DELAY_MENU ? DISPLAY_ROW :
+                       menu == PLAYBACK_MENU ? PLAYBACK_ROW : LANGUAGE_ROW;
         const char *value;
         int current;
         /* Even a ten-digit number, space, eight letters and zero fit. */
@@ -635,17 +727,16 @@ void settings_screen_render(void) {
                 value = delay;
             }
             current = seconds == app_state.return_seconds;
-        } else if (category == LANGUAGE_ROW) {
-            /* The language list always includes the native names English
+        } else if (category == PLAYBACK_ROW) {
+            /* The root summarizes the confirmed mode. Inside Playback
+             * each row names a choice, even while previewing another. */
+            value = startup[choosing ? i : (int)app_state.startup];
+            current = i == (int)app_state.startup;
+        } else {
+            /* Language is the third and last category. Its list always includes the native names English
              * and Español so a listener can recover from a wrong choice. */
             value = languages[choosing ? i : (int)language_choice];
             current = i == (int)language_choice;
-        } else {
-            /* Reserved categories appear only at the root. They have
-             * no opening arrow or Current marker. Finish this row now. */
-            framebuffer_text(16, y + 6, categories[i], text);
-            framebuffer_text(388, y + 6, ui.coming_soon, note);
-            continue;
         }
         /* Keep the Current marker on the applied row during a preview. */
         if (choosing) {
@@ -653,9 +744,14 @@ void settings_screen_render(void) {
             /* A highlighted alternative must not claim to be active. */
             if (current) framebuffer_text(416, y + 6, ui.current, note);
         } else {
-            /* Up to eleven cells from x=375 end at 452 before the arrow. */
+            /* Playback needs a whole phrase. The dictionary converts each
+             * letter to one font byte, so 36 letters take 36 x 7 = 252
+             * pixels. Starting at 200 leaves room for a 24-letter category
+             * at x=16 and ends before the arrow at 460. Short settings
+             * keep their existing column at 375. */
+            int value_x = category == PLAYBACK_ROW ? 452 - 7 * (int)strlen(value) : 375;
             framebuffer_text(16, y + 6, categories[i], text);
-            framebuffer_text(375, y + 6, value, note);
+            framebuffer_text(value_x, y + 6, value, note);
             framebuffer_text(460, y + 6, ui.arrow, text);
         }
     }
@@ -663,16 +759,17 @@ void settings_screen_render(void) {
     /* Keep hints clear of Art at x = 352. Use the heading's meaning
      * while choosing and the highlighted category at the root. */
     const char *hint = menu == DELAY_MENU ? ui.delay_info
+        : menu == PLAYBACK_MENU ? hints[cursor]
         : menu == LANGUAGE_MENU ? ui.system_hint
+        : cursor == PLAYBACK_ROW ? ui.startup_title
         : cursor == DISPLAY_ROW ? ui.delay_hint
-        : cursor == LANGUAGE_ROW ? ui.language_hint : ui.reserved;
+        : ui.language_hint;
     framebuffer_text(12, 226, hint, ink);
-    /* Only show actions that work on this row. */
-    if (choosing || cursor == DISPLAY_ROW || cursor == LANGUAGE_ROW) {
-        framebuffer_icon(ICON_CROSS, 21, 255);
-        framebuffer_icon(ICON_RIGHT, 44, 255);
-        framebuffer_text(59, 251, choosing ? ui.apply : ui.open, muted);
-    }
+    /* Every row now accepts either key. On the root they open a picker.
+     * Inside the picker they apply the highlighted value. */
+    framebuffer_icon(ICON_CROSS, 21, 255);
+    framebuffer_icon(ICON_RIGHT, 44, 255);
+    framebuffer_text(59, 251, choosing ? ui.apply : ui.open, muted);
     /* Back cancels a pending change and has no job at the root. */
     if (choosing) {
         framebuffer_icon(ICON_CIRCLE, 140, 255);
@@ -681,6 +778,102 @@ void settings_screen_render(void) {
     }
     framebuffer_icon(ICON_SELECT, 422, 255);
     framebuffer_text(442, 251, ui.exit, muted);
+}
+```
+
+</details>
+
+### [`read_startup`](../../src/state/settings.c#L58)
+
+Try startup=empty and then startup=empty2. The second name is unknown, so the selected track opens at zero.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static PlaybackStart read_startup(void) {
+    FILE *file = fopen(PLAYBACK_PATH, "r");
+    /* No file is needed for the default setting. */
+    if (!file) return START_BEGINNING;
+    char name[16]; /* The longest valid value uses ten bytes plus a zero. */
+    int found = storeReadString(file, "playback", "startup", name, sizeof(name));
+    fclose(file);
+    /* Examine one disk word per row. A missing key skips the loop. */
+    for (int i = 0; found && i < START_MODE_COUNT; ++i) {
+        /* An exact match is enough. Later choices are distinct. */
+        if (!strcmp(name, startup_names[i])) return (PlaybackStart)i;
+    }
+    /* Unknown modes from another version get the same safe default. */
+    return START_BEGINNING;
+}
+```
+
+</details>
+
+### [`settings_save_playback`](../../src/state/settings.c#L82)
+
+Choose Open without a playlist and then restart the last song instead before exit. The comparison skips the write. Leave the empty option confirmed instead and only playback.ini changes.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+int settings_save_playback(void) {
+    PlaybackStart mode = app_state.startup;
+    /* A cancelled preview and an unchanged choice require no card access. */
+    if (mode == original_start) return 1;
+    sceIoMkdir("store", 0777); /* Already present is harmless. */
+    FILE *file = fopen(PLAYBACK_PATH, "w");
+    /* A locked card must not prevent shutdown. */
+    if (!file) return 0;
+    int written = fprintf(file, "[playback]\nstartup=%s\n", startup_names[mode]);
+    /* Check close even on failure. Buffered bytes may still be pending. */
+    if (fclose(file) || written < 0) return 0;
+    original_start = mode;
+    return 1;
+}
+```
+
+</details>
+
+### [`checkStartup`](../../tests/ppsspp-navigation.mjs#L1859)
+
+The same 118-second bookmark is reused across four launches. A quiet visit to change the preference must leave that clock intact.
+
+<details>
+<summary>Read the full function</summary>
+
+```js
+async function checkStartup() {
+    const mode = process.argv[3];
+    const store = process.argv[2] + '/store/';
+    const file = store + 'playback.ini';
+    const before = readFileSync(store + 'session.ini', 'utf8');
+    assert.match(before, /seconds=118/);
+    const states = {
+        'settings-begin': ['b291febb485b2566d6795b9936e8d5e0898cd7ec65cdcae55dd27c58ae6516a2', 'empty', ['down','down']],
+        'settings-empty': [emptyPlayer, 'saved_time', ['up']],
+        'settings-time': ['858936f028639b5c89736cd39e1078745520f991af6fa5465a4160e4d2a644c1', 'first', ['up', 'up']],
+        'settings-first': ['3d5f0e405c0a47008f38c3506e7b207691d75a70ee75050f9edfbdbf6dd43dbf', 'beginning', ['down']],
+    };
+    const [expected, choice, steps] = states[mode];
+    await capture(mode, expected);
+    for (const key of ['ltrigger', 'down', 'cross', ...steps, 'cross']) await press(key);
+    // After confirmation, the full phrase must also fit on the root row.
+    const applied = {
+        first: '02ab533499a3e8b6cb67e3449754f04ca82b9920fedb72436d11d13bd04c0103',
+        beginning: 'cc8790970ee52268a9811309b1a755ed7af5c835977e28b1866aef71d14c2c92',
+        saved_time: 'e67faf949e54165cb127f93efcfc431a0f2c89bc1ea2f8032f0dd835d6a4dea3',
+        empty: 'd48543a3dfc4fbb203d21b012fe3b06182cf3d458702f0f682d49c9b6bdf1b2a',
+    };
+    await capture('applied-' + choice, applied[choice]);
+    assert.equal(outputs().length, 0);
+    await request('input.buttons.send', {buttons: {select: true}});
+    for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
+    assert.match(log(), /sceKernelExitGame\(/);
+    assert.equal(readFileSync(file, 'utf8'), '[playback]\nstartup=' + choice + '\n');
+    assert.equal(readFileSync(store + 'session.ini', 'utf8'), before);
+    console.log('PASS', mode, 'to', choice);
 }
 ```
 

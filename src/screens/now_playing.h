@@ -9,6 +9,7 @@
  *
  * Main handles L and R before calling this screen. Circle opens Browse
  * directly even when there is no song. Stop keeps the last song available.
+ * A repeat symbol beside the song count follows the active queue.
  * Main combines requests from both calls with changes to the song or clock.
  * It can then draw once, even if several things happened together.
  */

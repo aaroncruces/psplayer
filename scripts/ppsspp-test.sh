@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the MP3 player in a private Linux network namespace. PPSSPP's
 # debugger listens on every interface, so expose only a private loopback.
-# Usage: bash scripts/ppsspp-test.sh [--ffmpeg|--artwork|--mono|--wav|--flac|--opus|--vorbis|--ogg|--matroska|--webm|--atrac|--he-aac|--mp4|--mp4-mono|--adts-mono|--aac-mono|--adts|--aac|--wma|--formats|--missing-flac|--folders|--psp-music|--tabs|--settings|--resume|--exit] [path/to/EBOOT.PBP]
+# Usage: bash scripts/ppsspp-test.sh [--ffmpeg|--artwork|--mono|--wav|--flac|--opus|--vorbis|--ogg|--matroska|--webm|--atrac|--he-aac|--mp4|--mp4-mono|--adts-mono|--aac-mono|--adts|--aac|--wma|--formats|--missing-flac|--folders|--psp-music|--tabs|--playlists|--shuffle|--settings|--resume|--resume-cbr|--exit] [path/to/EBOOT.PBP]
 # For one short, trusted fallback clip use --ffmpeg-file path/to/clip [EBOOT.PBP].
 # The default uses the one-song demo. The optional folder test creates
 # several files to exercise queue behavior. See specs/003-playback-tests.md.
@@ -30,8 +30,11 @@ case ${1:-} in
     --wma) mode=wma; shift ;;
     --formats) mode=formats; shift ;;
     --missing-flac) mode=missing-flac; shift ;;
-    --resume) mode=resume; shift ;;
-    --tabs|--settings) mode=${1#--}; shift ;;
+    # Both versions use the same time, pitches and controller presses.
+    # Only the constant-rate file has an Info record for a direct jump.
+    --resume) mode=resume; encoding=(-q:a 5); shift ;;
+    --resume-cbr) mode=resume; encoding=(-b:a 320k); shift ;;
+    --tabs|--playlists|--shuffle|--settings) mode=${1#--}; shift ;;
     --folders) mode=folders; shift ;;
     # Run the same playback and Back checks with only PSP/MUSIC present.
     --psp-music) mode=folders; music_path=PSP/MUSIC; shift ;;
@@ -373,7 +376,7 @@ elif [[ "$mode" == formats || "$mode" == missing-flac ]]; then
             fi
         done
     done
-elif [[ "$mode" != folders && "$mode" != tabs && "$mode" != settings && "$mode" != resume ]]; then
+elif [[ "$mode" != folders && "$mode" != tabs && "$mode" != playlists && "$mode" != shuffle && "$mode" != settings && "$mode" != resume ]]; then
     if [[ ! -f "$(dirname "$eboot")/demo/track.mp3" ]]; then
         cp "$eboot" "$out/EBOOT.PBP"
         cp -R tests/fixtures/demo "$out/demo"
@@ -387,7 +390,11 @@ else
     mkdir -p "$music/Album"
     ffmpeg -nostdin -v error -i tests/fixtures/demo/track.mp3 -t 5.36 -ar 44100 -ac 2 \
         -b:a 192k "$music/Album/First song.mp3"
-    ffmpeg -nostdin -v error -f lavfi -i 'sine=frequency=440:duration=600:sample_rate=44100' \
+    # In turbo mode a screenshot can take several simulated minutes.
+    # Keep one song playing through both root waits and the fade.
+    duration=600
+    if [[ "$mode" == tabs ]]; then duration=1800; fi
+    ffmpeg -nostdin -v error -f lavfi -i "sine=frequency=440:duration=$duration:sample_rate=44100" \
         -ac 2 -b:a 64k "$music/Album/Test tone.mp3"
     ffmpeg -nostdin -v error -f lavfi -i 'sine=frequency=220:duration=1:sample_rate=44100' \
         -ac 2 -b:a 128k "$music/Album/Very short.mp3"
@@ -397,11 +404,32 @@ else
     if [[ "$mode" == resume ]]; then
         mkdir -p "$out/store"
         # Older versions saved B when the listener quit from Browse.
+        # This case specifically checks resuming at the saved time.
+        printf '[playback]\nstartup=saved_time\n' > "$out/store/playback.ini"
         printf 'PS1B\054\001\000\000ms0:/MUSIC/Album/Test tone.mp3\000' > "$out/store/session.bin"
         cp "$music/Album/First song.mp3" "$music/Album/Added.mp3"
         ffmpeg -nostdin -y -v error -f lavfi -i 'sine=frequency=220:duration=290:sample_rate=44100' \
             -f lavfi -i 'sine=frequency=440:duration=310:sample_rate=44100' \
-            -filter_complex '[0:a][1:a]concat=n=2:v=0:a=1' -ac 2 -q:a 5 "$music/Album/Test tone.mp3"
+            -filter_complex '[0:a][1:a]concat=n=2:v=0:a=1' -ac 2 "${encoding[@]}" "$music/Album/Test tone.mp3"
+    fi
+    if [[ "$mode" == playlists ]]; then
+        # Two identical filenames in different albums expose path mixups.
+        # Keep a parent containing no songs to check that it stays hidden.
+        mkdir -p "$music/Mixes" "$music/Artist/Live"
+        cp "$music/Album/Test tone.mp3" "$music/Artist/Live/Test tone.mp3"
+        magick -size 168x168 xc:red "$music/Album/cover.png"
+        magick -size 168x168 xc:blue "$music/Artist/Live/cover.png"
+        printf '\357\273\277#EXTM3U\r\n#EXTINF:1,Ignored\r\n../missing.mp3\r\n../../escape.mp3\r\nhttps://invalid/stream.mp3\r\n..\\Artist\\Live\\Test tone.mp3\r\nms0:/MUSIC/Album/Test tone.mp3\r\n../Artist/Live/Test tone.mp3\r\n' > "$music/Mixes/Walk.M3U8"
+        printf 'Album/First song.mp3\n' > "$music/Work.m3u"
+    fi
+    if [[ "$mode" == shuffle ]]; then
+        # Keep the live song in the middle of a private queue. Both saved
+        # lists have two entries so a changed order is unambiguous.
+        mkdir -p "$out/store"
+        printf '[display]\nreturn_seconds=0\n' > "$out/store/display.ini"
+        printf '[session]\npath=ms0:/MUSIC/Album/Test tone.mp3\nseconds=0\n[queue]\norigin=ms0:/MUSIC/A.m3u8\nposition=2\nitem001=ms0:/MUSIC/Album/First song.mp3\nitem002=ms0:/MUSIC/Album/Test tone.mp3\nitem003=ms0:/MUSIC/Album/Very short.mp3\nitem004=ms0:/MUSIC/Solo.mp3\n' > "$out/store/session.ini"
+        printf '\357\273\277#EXTM3U\r\n#EXTINF:1,Short\r\nSolo.mp3\r\n#keep\r\nmissing.mp3\r\nAlbum/Test tone.mp3' > "$music/A.m3u8"
+        printf 'Solo.mp3\nAlbum/Test tone.mp3\n' > "$music/B.M3U"
     fi
     cp "$music/Album/Very short.mp3" "$music/Solo.mp3"
     printf 'ID3\004\000\000\177\177\177\177' > "$music/Unsupported.mp3"
@@ -418,7 +446,10 @@ fi
 if [[ "$mode" == tabs || "$mode" == settings ]]; then
     mkdir -p "$out/codecs"
     cp "$services"/{wml,volume-reader,volume}.prx "$out/codecs/"
-    # The resume check also covers built-in labels without these files.
+fi
+# The third shuffle launch reads the Spanish dictionary. Keep resume
+# without the language files to exercise built-in English as well.
+if [[ "$mode" == tabs || "$mode" == settings || "$mode" == shuffle ]]; then
     mkdir -p "$out/languages"
     cp "$languages"/{en,es}.ini "$out/languages/"
 fi
@@ -435,9 +466,19 @@ echo "Test screenshots and log in $out"
 # by SELECT. A silent second launch also checks that a saved INI can
 # be opened and closed without rewriting the bookmark.
 runs=("$mode")
-if [[ "$mode" == settings ]]; then runs=(settings settings-off settings-15 settings-language settings-spanish); fi
-if [[ "$mode" == resume ]]; then runs=(resume-import resume-silent resume); fi
+if [[ "$mode" == shuffle ]]; then runs=(shuffle shuffle-restore shuffle-one); fi
+if [[ "$mode" == settings ]]; then runs=(settings settings-off settings-15 settings-language settings-spanish settings-begin settings-empty settings-time settings-first); fi
+if [[ "$mode" == resume ]]; then runs=(resume-import resume-silent resume resume-end resume-empty); fi
 for run in "${runs[@]}"; do
+# Keep the restored queue intact while checking Spanish picker labels.
+if [[ "$run" == shuffle-one ]]; then
+    printf '[language]\nchoice=es\n' > "$out/store/language.ini"
+fi
+# Give the four launch choices identical music and a known clock.
+# Only the first launch installs a bookmark. The others must keep it.
+if [[ "$run" == settings-begin ]]; then
+    printf '[session]\npath=ms0:/MUSIC/Album/Test tone.mp3\nseconds=118\n' > "$out/store/session.ini"
+fi
 unshare --user --map-root-user --net bash -eu -s -- "$out" "$eboot" "$run" <<'TEST'
 ip link set lo up
 export HOME="$1" XDG_CONFIG_HOME="$1/config" XDG_CACHE_HOME="$1/cache"
@@ -447,9 +488,18 @@ export HOME="$1" XDG_CONFIG_HOME="$1/config" XDG_CACHE_HOME="$1/cache"
 # Keep the wall-clock limit below independent of this virtual budget.
 virtual_limit=1800
 # Settings can idle for many virtual minutes while the debugger reads
-# each screen. Give the five launches the same extra headroom as HE-AAC.
-# The real time limit on the test client remains unchanged.
-if [[ "$3" == he-aac || "$3" == settings* ]]; then virtual_limit=7200; fi
+# each screen. Give the nine launches the same extra headroom as HE-AAC.
+# Playlist checks also revisit the menu to exercise both deletion choices.
+# A stopped list stays quiet for 5.5 wall seconds during the tab check.
+# Folder checks also wait on the empty player after the last song.
+# Turbo advances the emulated clock fastest on that stationary screen.
+# The resume check also waits on an idle player while capturing its tabs.
+if [[ "$3" == resume* || "$3" == he-aac || "$3" == settings* || "$3" == folders ]]; then virtual_limit=7200; fi
+# Opening and cancelling several prompts leaves long stretches with
+# no new frames. In turbo mode the emulated clock can run hours ahead.
+if [[ "$3" == playlists || "$3" == tabs ]]; then virtual_limit=24000; fi
+# The debugger can spend long virtual stretches reading an idle list.
+if [[ "$3" == playlists || "$3" == shuffle* ]]; then virtual_limit=90000; fi
 ppsspp-headless --graphics=software --debugger=28701 --log --timeout="$virtual_limit" \
     "$2" > >(grep --line-buffered -E '^E |sceKernel(LoadModule|StartModule|StopModule|UnloadModule|CreateEventFlag|CreateThread|DeleteThread|DeleteEventFlag|ClearEventFlag|SetEventFlag|WaitThreadEnd|ExitGame)|sceKernelWaitEventFlag.*: wait|sceKernelDelayThread\(00004e20|sceAudiocodec|sceAudioSRC|sceMp3(Init|Decode|ReleaseMp3Handle|TermResource)|Setting latched framebuffer|=sceGeListEnQueue' >"$1/ppsspp.log") 2>&1 &
 pid=$!
@@ -462,7 +512,9 @@ done
 # Folder checks also change the directory order and revisit the album.
 # Allow time for those extra captures on a busy host.
 limit=45
-if [[ "$3" == folders || "$3" == opus || "$3" == vorbis ]]; then limit=90; fi
+if [[ "$3" == folders || "$3" == playlists || "$3" == tabs || "$3" == opus || "$3" == vorbis ]]; then limit=90; fi
+# Saving, replacing and reopening a queue requires extra controller turns.
+if [[ "$3" == playlists || "$3" == shuffle* ]]; then limit=240; fi
 timeout "$limit" node tests/ppsspp-navigation.mjs "$1" "$3"
 TEST
 done

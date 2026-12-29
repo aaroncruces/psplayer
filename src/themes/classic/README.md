@@ -12,10 +12,18 @@ the rows aligned on the 480 × 272 LCD.
 2. From the project root, run `./scripts/prepare-theme-assets.sh`.
    A regular build also prepares the images. If a file is the wrong size,
    correct the named image and run the command again.
-3. Install the seven files from `release/themes/classic/` together with
+3. Install the eight files from `release/themes/classic/` together with
    the matching player. The PSPLink build uses `tmp/themes/classic/`.
    Restart the player and move the highlight down one song. Only the
    highlighted row uses your new drawing.
+
+## Change the START menu
+
+Edit the [five menu strips](../../../specs/theme-design.md#context-menu-backgrounds)
+in `backgrounds/`. The header and footer are 328 × 28 pixels each. Detail,
+normal and selected rows are 328 × 24. Try replacing `menu_selected.png` alone.
+After rebuilding, move through a destination list. Only the highlighted
+row should use the new image.
 
 ## How the FFmpeg symbol fits
 
@@ -35,6 +43,8 @@ a one-pixel line in green (`#008700`) or white for the highlighted row.
 
 | Asset | Canvas in pixels | How to use it |
 | --- | --- | --- |
+| [icons/loop.png](icons/loop.png) | 12 × 10 | Repeat playlist on Now Playing and its shortcut |
+| [icons/loop_one.png](icons/loop_one.png) | 12 × 10 | Repeat song in the same two locations |
 | `icons/song` and `song_selected` | 16 × 20 | Notes between the number and song name |
 | `icons/mp3` and `mp3_selected` | 20 × 10 | Include the letters in the image |
 | `icons/folder` and `folder_selected` | 32 × 20 | Folder at the left of a directory row |

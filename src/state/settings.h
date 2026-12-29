@@ -1,10 +1,10 @@
 /**
  * @file settings.h
- * @brief Load preferences at launch and save a changed display delay on exit.
+ * @brief Load preferences at launch and save changed timer and playback choices on exit.
  *
  * Call initSettingsState() once on main. It restores the seconds used by
  * Browse and Playlist. Choosing Off sets app_state.return_seconds to zero.
- * Call settings_save_display() on normal exit, even if the listener never
+ * Call settings_save_display() and settings_save_playback() on exit, even if the listener never
  * opened Settings. An unchanged choice costs no write to the card.
  *
  * The older theme preference stays separate. Ask getActiveThemeName() for the
@@ -27,9 +27,11 @@ extern const unsigned int settings_delays[SETTINGS_DELAY_COUNT];
 #define SETTINGS_ACTIVE_THEME_MAX 32
 
 /**
- * @brief Restore the idle delay and choose a safe theme name.
+ * @brief Restore the startup mode and idle delay, then choose a safe theme name.
  *
- * Read store/display.ini before the first controller sample. Missing or
+ * Read store/playback.ini before scanning for a saved queue. A missing
+ * or unfamiliar choice selects the last song at zero. Also read
+ * store/display.ini before the first controller sample. Missing or
  * invalid seconds keep the default. If no theme file opens, the player tries
  * to create store/settings.ini beside the application. A readable file
  * with a bad name stays untouched. In both cases getActiveThemeName()
@@ -60,3 +62,13 @@ const char *getActiveThemeName(void);
  * @return 1 for unchanged or saved, 0 if the card refused the update.
  */
 int settings_save_display(void);
+
+/**
+ * @brief Write a confirmed Playback choice at normal exit.
+ *
+ * Call on the main thread even if playback never started. Confirming
+ * Open without a playlist changes store/playback.ini without clearing the current
+ * queue. A later launch uses the new choice before opening any album.
+ * @return One on success or no change, zero for an unsuccessful write.
+ */
+int settings_save_playback(void);

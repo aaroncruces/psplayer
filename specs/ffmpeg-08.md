@@ -667,7 +667,7 @@ int module_stop(SceSize args, void *argp) {
 
 </details>
 
-### [`checkFallbackFile`](../tests/ppsspp-navigation.mjs#L1278)
+### [`checkFallbackFile`](../tests/ppsspp-navigation.mjs#L1371)
 
 Press Cross on a 12-second track in Browse. The [test launcher](../scripts/ppsspp-test.sh)
 puts that file alone on a private emulator card and decodes it on the host
@@ -727,17 +727,17 @@ async function checkFallbackFile() {
         pairs += count;
     }
     console.log('Speaker pairs', pairs, 'desktop pairs', expected, 'rate', rate);
-    // Classic draws the word Finished in this fixed rectangle on Browse.
+    // Classic draws the word Ready in this fixed rectangle on Browse.
     // Ignore the track name, badges and changing clock outside it.
     const status = execFileSync('magick', [dir + '/ending.png', '-crop', '68x14+4+222',
         '+repage', '-depth', '8', 'rgb:-']);
     assert.equal(createHash('sha256').update(status).digest('hex'),
-        'fd6d3d3fd017866d4d15be10bb8cdecdf9b9929b0ed577fe771d6a473a464e13',
-        'Browse did not show Finished. See ending.png');
+        '37cb93db46d3916029a1d06b46c3363029b2302443c08f40d7c85bee765094a3',
+        'Browse did not return to Ready. See ending.png');
     // The two WMA v1 decoders disagree by one 2,048-pair frame. Allow
     // that much padding here. This checks length, not sample accuracy.
     assert.ok(pairs > 0 && Math.abs(pairs - expected) <= 2048, 'Unexpected playback length');
-    console.log('PASS shared decoder, output clock, length, Finished and unload');
+    console.log('PASS shared decoder, output clock, length, cleared queue and unload');
 }
 ```
 

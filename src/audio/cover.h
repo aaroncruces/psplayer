@@ -21,12 +21,13 @@
  *       0          168      256
  *     0 ┌────────────┬────────┐           (19,47)
  *       │   cover    │        │              ┌────────────┐
- *       │ 168 × 168  │ unused │ ── GE ────→  │ 168 × 168  │
+ *       │ 168 × 168  │ tile¹  │ ── GE ────→  │ 168 × 168  │
  *   168 ├────────────┘        │              └────────────┘
  *       │     unused          │                       (187,215)
  *   256 └─────────────────────┘
  * @endverbatim
  *
+ * ¹ The first four rows store the 16 × 16 miniature at x = 168..231.
  * The numbers on the far edges mark where drawing stops. The last
  * picture pixel on the LCD is at (186, 214). Even when the source
  * JPEG is large, this one page occupies 128 KiB between songs.
@@ -99,3 +100,44 @@ void cover_scan_close(void);
  * @return Zero while idle, otherwise a clockwise position from 1 through 8.
  */
 unsigned int cover_spinner(void);
+
+
+/* Four mini rows of 16 colors fit in each 88-color strip beside the cover. */
+enum { TILE_SIDE = 16, TILE_STRIP = 64, TILE_COLORS = TILE_SIDE * TILE_SIDE };
+
+/**
+ * @brief Ask for an album thumbnail while drawing a Playlist row.
+ *
+ * On main, pass the sorted index. Draw the fallback folder until a later
+ * frame receives a valid region. No file is opened from this call.
+ * @param index Fixed zero-based album slot, excluding mixes.
+ * @param line Playlist line including headings, before subtracting scroll.
+ * @param[out] region Borrowed pixels valid until the next worker poll.
+ * @return One when the requested picture is ready to draw.
+ */
+int cover_tile(int index, int line, TextureRegion *region);
+
+/**
+ * @brief Schedule one outstanding thumbnail after user requests.
+ *
+ * Call on main only when the worker is free. A picture still waiting
+ * for conversion will get another chance on the next poll.
+ * @return One if the worker should run cover_read_tile(), zero otherwise.
+ */
+int cover_request_tile(void);
+
+/**
+ * @brief Read the requested album's four short strips on the file thread.
+ *
+ * Between request and completion the worker owns a private reply. A read
+ * failure leaves the fallback visible without retrying on every frame.
+ */
+void cover_read_tile(void);
+
+/**
+ * @brief Give a completed tile to the graphics chip between frames.
+ *
+ * Call once on main after the file worker signals completion. When the
+ * user has scrolled away, discard an obsolete reply instead.
+ */
+void cover_accept_tile(void);

@@ -14,7 +14,8 @@ checking buttons while it waits for an answer.
    last song they selected. These can be in different folders.
 2. [file_worker_poll](#file_worker_poll) chooses one request and sends
    WORK (1). Folder names go first, then selected song details, then
-   the labels for the list. During startup an otherwise free turn goes
+   the labels for each list and any visible miniature requests.
+   During startup an otherwise free turn goes
    to [album pictures](006-artwork.md#cover_step). A decoder opening a
    track gets first use of memory.
 3. [file_thread](#file_thread) wakes up, reads the requested information
@@ -29,7 +30,9 @@ checking buttons while it waits for an answer.
 A new song or folder interrupts the startup reader. It can resume the
 walk later from that same folder. An art_only reply contains just a
 cover address. Main can receive it while playing and keep the title,
-elapsed time and highlighted row. Once the walk ends, idle turns sleep.
+elapsed time and highlighted row. A tile_only reply refreshes [Playlist](playlist.md)
+without changing the playing song. After the walk the worker sleeps
+until a list, song or miniature needs it.
 
 ### Why an old cover cannot replace a new one
 
@@ -58,7 +61,7 @@ songs. Files can let the worker replace the other list.
 
 ## Functions
 
-### [`file_worker_start`](../src/files/file_worker.c#L365)
+### [`file_worker_start`](../src/files/file_worker.c#L509)
 
 Set up a place for the WORK, DONE and QUIT signals before running the new
 thread. Then give it the directory where YAPMP started. Otherwise a
@@ -102,7 +105,7 @@ int file_worker_start(void) {
 
 </details>
 
-### [`file_worker_scan`](../src/files/file_worker.c#L424)
+### [`file_worker_scan`](../src/files/file_worker.c#L569)
 
 Press Back twice quickly and two directories might be requested before the
 first read finishes. Only the latest directory needs to reach the screen.
@@ -113,16 +116,31 @@ alone.
 <summary>Read the full function</summary>
 
 ```c
-int file_worker_scan(MusicFolder *target, const char *path) {
+int file_worker_scan(MusicFolder *target, const char *path, FolderKind kind) {
+    /* Forget work from the tab being replaced. The other tab still
+     * owns its rows and may need more labels when we come back. */
+    if (deferred && (deferred->kind == BROWSE_FOLDER) == (kind == BROWSE_FOLDER))
+        deferred = NULL;
+    /* Save the first unread group only when changing tabs. The worker
+     * reads next_badge until DONE, so do not change that number here. */
+    if (badge_folder && next_badge < badge_folder->count &&
+        (badge_folder->kind == BROWSE_FOLDER) != (kind == BROWSE_FOLDER)) {
+        deferred = badge_folder;
+        deferred_row = next_badge;
+    }
+    /* Back may already have released the other tab's rows. When the
+     * queue lends us that exact slot, its old badge position is obsolete. */
+    if (deferred == target) deferred = NULL;
     file_worker_cancel_scan();
     /* A missing worker or a path without room for its terminator cannot
      * produce a complete listing. */
-    if (thread < 0 || strlen(path) >= sizeof(scan_path)) return 0;
+    if (!target || thread < 0 || strlen(path) >= sizeof(scan_path)) return 0;
     /* On rapid Back presses the next destination may equal the current
      * one. Only the main thread's waiting path is safe to change at this point. */
     /* Let a slow image yield at the next row. Its folder stays pending. */
     if (active == FILE_ART) atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
     pending_folder = target;
+    pending_kind = kind;
     strcpy(scan_path, path);
     /* This confirms that a request is waiting. Only a later poll can
      * confirm whether the directory opened. */
@@ -132,7 +150,7 @@ int file_worker_scan(MusicFolder *target, const char *path) {
 
 </details>
 
-### [`file_worker_cancel_scan`](../src/files/file_worker.c#L402)
+### [`file_worker_cancel_scan`](../src/files/file_worker.c#L546)
 
 Leave an album while its rates are loading. Main drops any remaining
 groups and asks the worker to stop after its current file. The next scan
@@ -155,7 +173,7 @@ void file_worker_cancel_scan(void) {
 
 </details>
 
-### [`file_worker_track`](../src/files/file_worker.c#L451)
+### [`file_worker_track`](../src/files/file_worker.c#L611)
 
 Suppose a slow cover for the previous song arrives just after a skip. Cancel
 that job even if the new path is invalid. Otherwise the previous artist
@@ -201,11 +219,15 @@ int file_worker_track(const char *path) {
 
 </details>
 
-### [`file_worker_poll`](../src/files/file_worker.c#L490)
+### [`file_worker_poll`](../src/files/file_worker.c#L650)
 
 When the group is ready, main copies MONO with the matching rate and
 format. If the listener left the folder during the read, discard that
 group so no pending badge lands on another album.
+
+A [playlist edit](playlist-menu.md#write_playlist) always delivers its own answer.
+A song change can make a picture obsolete, but the card may already
+contain the new list. Return its success or failure before testing cancellation.
 
 The first reply for an album lets Browse choose a row. Later replies
 marked `badges_only` just need a redraw. If you moved to song six in the
@@ -261,8 +283,18 @@ const FileResult *file_worker_poll(void) {
          * and schedule the newer request below in that case. */
         enum file_job finished = active;
         active = FILE_IDLE;
+        /* Even if a song changed during the write, the listener must
+         * see its result exactly once. Return before the cancellation test. */
+        if (finished == FILE_EDIT) {
+            edit = (PlaylistRequest){0};
+            return &result;
+        }
         /* A walk step may finish without producing any screen update. */
-        if (finished == FILE_ART) {
+        if (finished == FILE_TILE) {
+            /* The last frame is finished. It is safe to replace one square. */
+            cover_accept_tile();
+            return &result;
+        } else if (finished == FILE_ART) {
             /* Time only a memory shortage. Ordinary steps can continue now. */
             if (progress == COVER_WAIT) waited_at = sceKernelGetSystemTimeLow();
             /* Browsing elsewhere keeps the playing song. A queued track,
@@ -283,7 +315,7 @@ const FileResult *file_worker_poll(void) {
                     entry->mono = badges[i].mono; /* Publish with the matching codec. */
                 }
             } else if (finished == FILE_SCAN) {
-                /* Publish the sorted names immediately. Subfolders
+                /* Publish the names in album or playlist order. Subfolders
                  * come first and never need an audio header. */
                 badge_folder = result.folder;
                 next_badge = badge_folder->directories;
@@ -295,12 +327,20 @@ const FileResult *file_worker_poll(void) {
         }
     }
 
+    /* Only resume the other tab once a fresh scan and all its badge
+     * groups have finished. The old cursor remains in its own screen. */
+    if (deferred && !pending_folder && (!badge_folder || next_badge >= badge_folder->count)) {
+        badge_folder = deferred;
+        next_badge = deferred_row;
+        deferred = NULL;
+    }
     /* When both requests are waiting, show the folder first so the
      * listener can browse. Leave track_path alone. We will still find
      * that song request here after the folder is ready. */
     if (pending_folder) {
         active = FILE_SCAN;
         result.folder = pending_folder;
+        result.folder->kind = pending_kind;
         pending_folder = NULL;
         strcpy(active_path, scan_path);
     } else if (track_path[0]) {
@@ -319,11 +359,19 @@ const FileResult *file_worker_poll(void) {
         active_folder_bytes = pending_folder_bytes;
         strcpy(active_path, track_path);
         track_path[0] = 0;
+    } else if (edit.path) {
+        /* Finish confirmed edits before optional badges and artwork. */
+        active = FILE_EDIT;
+        result.folder = NULL;
     } else if (badge_folder && next_badge < badge_folder->count) {
         /* A selected track and a new directory both take priority.
          * Borrow this list for reading until the next DONE. */
         active = FILE_BADGES;
         result.folder = badge_folder;
+    } else if (cover_request_tile()) {
+        /* Give visible art priority over converting the next album. */
+        active = FILE_TILE;
+        result.folder = NULL;
     } else if (progress != COVER_DONE && mp3_state() != PLAYBACK_LOADING) {
         /* Give sound first use of memory. A shortage costs one check per
          * second. Unsigned subtraction works across a clock wrap too. */
@@ -336,6 +384,8 @@ const FileResult *file_worker_poll(void) {
         return NULL;
     }
     /* A picture arriving later must never replace the playing title. */
+    result.edit = 0; /* Never repeat the previous write on a song reply. */
+    result.tile_only = active == FILE_TILE;
     result.art_only = active == FILE_ART;
     /* The worker is free. Reset the cancellation flag
      * before waking the worker, otherwise it would immediately abandon
@@ -350,7 +400,7 @@ const FileResult *file_worker_poll(void) {
 
 </details>
 
-### [`file_thread`](../src/files/file_worker.c#L301)
+### [`file_thread`](../src/files/file_worker.c#L409)
 
 The worker uses the checked length to copy just the folder name. In a
 PPSSPP run switching to 48 kHz, the second slash search returned zero
@@ -397,15 +447,22 @@ static int file_thread(SceSize args, void *argp) {
 
         /* Each job owns different fields of the reply until DONE.
          * Artwork preparation never needs a writable Browse list. */
-        if (active == FILE_ART) {
+        if (active == FILE_EDIT) {
+            /* This job touches a single playlist file. It never opens a
+             * referenced song. Main keeps the path alive until DONE. */
+            result.edit = write_playlist();
+        } else if (active == FILE_TILE) {
+            /* Copy only a requested miniature into private reply storage. */
+            cover_read_tile();
+        } else if (active == FILE_ART) {
             /* Only the picture field can change on this turn. */
             progress = cover_step(&cancelled, &result.track.cover);
         } else if (active == FILE_BADGES) {
             /* The list itself stays available for navigation. */
-            read_badges(result.folder);
+            read_badges(result.folder, next_badge);
         } else if (result.folder) {
             /* Only a fresh directory request owns a writable list. */
-            scan_folder(result.folder);
+            scan_folder(result.folder, active_path);
         } else {
             /* For demo/track.mp3, main already checked that the slash
              * is at byte 4. Copy "demo" and add a zero for the cover
@@ -425,7 +482,7 @@ static int file_thread(SceSize args, void *argp) {
 
 </details>
 
-### [`scan_folder`](../src/files/file_worker.c#L129)
+### [`scan_folder`](../src/files/file_worker.c#L143)
 
 Reuse a row where Aisai used to show MONO. Clear the mono bit
 when the next name arrives. Its folder bit still tells the sorter
@@ -460,13 +517,26 @@ The worker never reads text while the main thread replaces it.
 <summary>Read the full function</summary>
 
 ```c
-static void scan_folder(MusicFolder *folder) {
+static void scan_folder(MusicFolder *folder, const char *path) {
     /* The chained assignment sets all three numbers to zero. That hides
      * the previous names at once. We overwrite just the rows needed for
      * this folder. */
+    /* The queue handed us an unused slot. Release the old mix's parents
+     * one by one before losing its count. free(NULL) is safe on album rows. */
+    for (int i = 0; i < folder->count; ++i) {
+        free(folder->parents[i]);
+        folder->parents[i] = NULL;
+    }
     folder->count = folder->directories = folder->truncated = 0;
     folder->notice = FOLDER_OK;
-    strcpy(folder->path, active_path);
+    /* Ordinary scans receive a copied path. A group already owns its
+     * source path, which must stay separate from the destination. */
+    if (path) strcpy(folder->path, path);
+    /* Saved mixes and private session rows both preserve line order. */
+    if (folder->kind == CUSTOM_LIST || folder->kind == RAM_QUEUE) {
+        collections_read_mix(folder, &cancelled);
+        return;
+    }
 
     /* Ask the PSP to open the directory. The returned number goes into
      * later read and close calls. A negative number means we could not
@@ -525,9 +595,9 @@ static void scan_folder(MusicFolder *folder) {
         /* Look for the last dot. For live.take.mp3 we want .mp3, even
          * though there is also a dot after live. */
         AudioFormat format = audio_format(item.d_name);
-        /* Directories are always navigable. For ordinary files, skip a
-         * missing or different suffix before it can consume a row. */
-        if (!directory && format == AUDIO_UNKNOWN) continue;
+        /* Browse keeps subfolders. Playlist shows only this album's
+         * own songs. Both views skip unsupported filenames. */
+        if (directory ? folder->kind == ALBUM_FOLDER : format == AUDIO_UNKNOWN) continue;
 
         /* The first additional match sets the plus sign without a write
          * past row 127. Count directories now to avoid a second pass. */
@@ -569,7 +639,7 @@ static void scan_folder(MusicFolder *folder) {
 
 </details>
 
-### [`read_badges`](../src/files/file_worker.c#L244)
+### [`read_badges`](../src/files/file_worker.c#L272)
 
 On the ninth song the worker reuses slot zero. Reset its mono flag
 before opening the file. If the open fails, the ninth song cannot
@@ -607,21 +677,23 @@ sequenceDiagram
 <summary>Read the full function</summary>
 
 ```c
-static void read_badges(const MusicFolder *folder) {
+static void read_badges(const MusicFolder *folder, int start) {
     /* Each slot belongs to the next song. Stop at the group boundary
      * or the last real row, whichever comes first. */
-    for (int i = 0; i < BADGE_GROUP && next_badge + i < folder->count; ++i) {
+    for (int i = 0; i < BADGE_GROUP && start + i < folder->count; ++i) {
         /* The caller discards an interrupted group. Return before
          * opening another file so a new request can use this thread. */
         if (atomic_load_explicit(&cancelled, memory_order_relaxed)) return;
-        const MusicEntry *entry = &folder->entries[next_badge + i];
+        const MusicEntry *entry = &folder->entries[start + i];
         /* A missing or damaged song keeps its suffix and no speed.
          * Clear the last group's answer even if this open fails. */
         badges[i].format = entry->format;
         badges[i].rate = 0;
         badges[i].mono = 0; /* Failure must clear the last group's MONO label. */
         char song[MP3_PATH_SIZE];
-        int length = snprintf(song, sizeof(song), "%s/%s", folder->path, entry->name);
+        /* A custom row can point at a different album than its neighbor. */
+        const char *parent = folder->parents[start + i];
+        int length = snprintf(song, sizeof(song), "%s/%s", parent ? parent : folder->path, entry->name);
         /* Skip an incomplete path rather than probe a different song. */
         if (length <= 0 || length >= (int)sizeof(song)) continue;
         FILE *file = fopen(song, "rb");
@@ -654,7 +726,7 @@ static void read_badges(const MusicFolder *folder) {
 
 </details>
 
-### [`compare_entries`](../src/files/file_worker.c#L100)
+### [`compare_entries`](../src/files/file_worker.c#L113)
 
 C provides qsort() to move rows into order. It knows how to move bytes but
 has no idea what a music folder is. It calls this function with two row
@@ -682,7 +754,7 @@ static int compare_entries(const void *a, const void *b) {
 
 </details>
 
-### [`file_worker_shutdown`](../src/files/file_worker.c#L615)
+### [`file_worker_shutdown`](../src/files/file_worker.c#L803)
 
 A busy worker needs to see cancellation. A sleeping worker needs a signal to
 wake up. Send both, then give the PSP up to half a second to confirm the
