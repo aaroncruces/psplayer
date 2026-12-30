@@ -1379,7 +1379,7 @@ let metadata parsing stop early without moving the audio stream.
 | MP3 frame count | Multiply by 1,152 and divide by the source rate | Keep the elapsed clock and show `--:--` if both sources fail |
 | `cover.jpg`, `cover.jpeg`, then `cover.png` | Square RGB565 thumbnail | YAPMP placeholder |
 
-### [`track_info_defaults`](../src/audio/track_info.c#L596)
+### [`track_info_defaults`](../src/audio/track_info.c#L601)
 
 Erase the previous song's details first. Otherwise a song without an artist
 could appear to be by the previous singer. Looking for the last slash gives
@@ -1410,7 +1410,7 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path) 
 
 </details>
 
-### [`read_credits`](../src/audio/track_info.c#L372)
+### [`read_credits`](../src/audio/track_info.c#L375)
 
 The same position 3/7 can turn up as TRACKNUMBER in FLAC or IPRT in WAV. Both select the track text. Normal playback stops comparing keys after the first three.
 
@@ -1421,7 +1421,8 @@ A WAV artist begins with IART. A FLAC artist begins with artist=. Both feed the 
 
 ```c
 static void read_credits(TrackInfo *info, FILE *file, unsigned int left, SongCredits *extra) {
-    int wav = info->format == AUDIO_WAV;
+    /* Both WAV readers use the same RIFF credits, regardless of precision. */
+    int wav = info->format == AUDIO_WAV || info->format == AUDIO_WAV_FFMPEG;
     unsigned char field[8];
     unsigned int count = 128; /* Bound work on damaged files with many tiny labels. */
     /* WAV needs a four-byte INFO signature. FLAC starts with the length
@@ -1505,7 +1506,7 @@ static void read_credits(TrackInfo *info, FILE *file, unsigned int left, SongCre
 
 </details>
 
-### [`find_credits`](../src/audio/track_info.c#L555)
+### [`find_credits`](../src/audio/track_info.c#L559)
 
 Jump over complete sections to reach the list of credits. A recording can have none, in which case the filename remains useful.
 
@@ -1514,7 +1515,8 @@ Jump over complete sections to reach the list of credits. A recording can have n
 
 ```c
 static void find_credits(TrackInfo *info, FILE *file, SongCredits *extra) {
-    int wav = info->format == AUDIO_WAV;
+    /* Both WAV readers use the same RIFF credits, regardless of precision. */
+    int wav = info->format == AUDIO_WAV || info->format == AUDIO_WAV_FFMPEG;
     unsigned char header[8];
     unsigned int width = wav ? 8 : 4;
     /* audio_probe already checked RIFF/WAVE or fLaC. Step over it. */
@@ -1545,7 +1547,9 @@ static void find_credits(TrackInfo *info, FILE *file, SongCredits *extra) {
 
 </details>
 
-### [`track_info_load`](../src/audio/track_info.c#L781)
+### [`track_info_load`](../src/audio/track_info.c#L800)
+
+Opening HEART BEAT in Song information reads the same packet layout as Browse. A failed header check leaves no measured packet rate to display.
 
 Opening details for B while listening to A passes a private properties record. The reader closes B without calling cover_load. Only a playback request passes NULL and can exchange the picture of A.
 
@@ -1593,6 +1597,9 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
      * speed and duration so a single pass through the header suffices. */
     AudioTags tags = {.credits = credits};
     unsigned int width = 0; /* Bytes for one instant across all WAV channels. */
+    /* A verified .aac song may become Main or LTP below. Remember its
+     * wrapper now so the profile badge does not hide its ID3 credits. */
+    int standalone_aac = info->format == AUDIO_ADTS;
     int tagged = movie || info->format == AUDIO_WMA || info->format == AUDIO_AAC;
     /* The file suffix cannot tell us which Sony format to draw. */
     AtracLayout layout;
@@ -1602,7 +1609,7 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     OggComments comments;
     int ogg = !movie && info->format == AUDIO_CONTAINER;
     AudioHeader header = atrac ? audio_atrac(file, &layout) :
-                         info->format == AUDIO_AAC ? m4a_header(file, &tags, NULL) :
+                         info->format == AUDIO_AAC ? m4a_header(file, &tags, NULL, NULL) :
                          info->format == AUDIO_WMA ? audio_wma(file, &tags) :
                          movie ? matroska_header(file, &tags, NULL) :
                          ogg ? audio_ogg(file, &comments) :
@@ -1631,8 +1638,8 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     }
     /* OMA can use lowercase ea3 in place of the ID3 signature. The other readers can look up
      * credits after audio_probe has verified their file signatures. */
-    if (info->format == AUDIO_MP3 || info->format == AUDIO_ADTS ||
-        info->format == AUDIO_AT3 || info->format == AUDIO_AT3PLUS) {
+    if (info->format == AUDIO_MP3 || standalone_aac ||
+        (atrac && info->format != AUDIO_AT1)) {
         /* Keep the filename if we cannot rewind to the ID3 header. */
         if (!fseek(file, 0, SEEK_SET)) read_tags(info, file, cancelled, credits);
     } else if (header.rate && tagged) {
@@ -1643,16 +1650,19 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
         if (tags.artist[0]) strcpy(info->artist, tags.artist);
         /* Without an album tag the folder name still identifies this record. */
         if (tags.album[0]) strcpy(info->album, tags.album);
-    } else if (header.rate && (info->format == AUDIO_FLAC || info->format == AUDIO_WAV)) {
-        /* MiniDisc keeps the filename. Some encoders put a generic
-         * test label in every AEA file, hiding the real title. */
-        /* A recognized WAV or FLAC can still have no credits at all. */
+    /* Read credits only for a verified WAV or FLAC. A change of sample
+     * precision affects the decoder but leaves the RIFF text intact. */
+    } else if (header.rate && (info->format == AUDIO_FLAC || info->format == AUDIO_WAV ||
+                               info->format == AUDIO_WAV_FFMPEG)) {
+        /* Missing credits leave the existing filename and folder in place. */
         find_credits(info, file, credits);
     }
     /* The information panel can seek freely until this handle closes. */
     if (extra) {
         extra->matroska = movie;
-        read_properties(file, info, extra, header, width);
+        /* A damaged header leaves layout uninitialized. Lend its address
+         * only for this call and only after a successful ATRAC probe. */
+        read_properties(file, info, extra, header, width, atrac && header.rate ? &layout : NULL);
     /* For playback without TLEN, try Info, Xing or VBRI before closing.
      * Skip obsolete selections and never divide by an unknown rate. */
     } else if (info->format == AUDIO_MP3 && info->rate && !info->duration &&
@@ -1671,7 +1681,7 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
 
 </details>
 
-### [`decode_label`](../src/audio/track_info.c#L79)
+### [`decode_label`](../src/audio/track_info.c#L82)
 
 Take the nine bytes `01 FF FE 45 00 76 00 65 00`. The first three
 tell us to read the low byte of each UTF-16 pair first. The remaining
@@ -1746,7 +1756,7 @@ static void decode_label(char *text, size_t capacity, const unsigned char *data,
 
 </details>
 
-### [`read_tags`](../src/audio/track_info.c#L251)
+### [`read_tags`](../src/audio/track_info.c#L254)
 
 A song can credit a guest with TPE1 and the band with TPE2. Keep the band in the separate album-artist row even when it arrives after the guest. A comment skips its language and description first.
 
@@ -1883,7 +1893,7 @@ static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled,
 
 </details>
 
-### [`read_size`](../src/audio/track_info.c#L48)
+### [`read_size`](../src/audio/track_info.c#L51)
 
 Some tag versions use seven bits of each byte for a number and others use
 all eight. Take the four bytes 0, 0, 1, 0. With seven bits per step they
@@ -2264,7 +2274,9 @@ void now_playing_render(void) {
 
 </details>
 
-### [`song_uses_cpu`](../src/screens/song_badges.c#L30)
+### [`song_uses_cpu`](../src/screens/song_badges.c#L32)
+
+An SSR song uses FAAD2 and the four-band filter on the CPU. It gets the chip alone. Only FFmpeg tracks also need the zigzag.
 
 Row 61 is AAC-LTP. The same chip as Main tells you the CPU decodes it. Ordinary LC uses the firmware and leaves the chip out.
 
@@ -2281,14 +2293,23 @@ int song_uses_cpu(AudioFormat format) {
     /* Every FFmpeg route needs the chip. Other software decoders
      * keep their own libraries and get the chip alone. */
     return audio_uses_ffmpeg(format) || format == AUDIO_OPUS || format == AUDIO_VORBIS ||
-           format == AUDIO_FLAC || format == AUDIO_AT1 || format == AUDIO_HE2 ||
-           format == AUDIO_AAC_MAIN || format == AUDIO_AAC_LTP;
+           format == AUDIO_FLAC || format == AUDIO_AT1 || format == AUDIO_HE2 || format == AUDIO_XHE ||
+           format == AUDIO_AAC_LD || format == AUDIO_AAC_ELD ||
+           format == AUDIO_AAC_LD_480 || format == AUDIO_AAC_ELD_480 ||
+           format == AUDIO_AAC_ELD_SBR || format == AUDIO_AAC_ELD_SBR_480 ||
+           format == AUDIO_AAC_MAIN || format == AUDIO_AAC_LTP ||
+           format == AUDIO_AAC_ER_LTP || format == AUDIO_AAC_ER_LTP_VCB ||
+           format == AUDIO_AAC_SSR;
 }
 ```
 
 </details>
 
-### [`song_badges`](../src/screens/song_badges.c#L52)
+### [`song_badges`](../src/screens/song_badges.c#L59)
+
+Highlight LP2. Its position two places after LP4 picks the third pair of drawings. Move away and the same pair supplies the normal picture.
+
+Rows 64 and 65 share the badge column. Type 4 samples the LTP drawings. Type 3 moves down to the SSR drawings. Neither change requires a second VRAM page.
 
 The two AAC-LTP pictures use the permanent menu texture beside the spinner. A selected row samples six rows starting at y = 6. Move the cursor and the same song uses y = 0. Both drawings fit before the right edge. A missing sheet falls back to LTP in the theme text color.
 
@@ -2392,6 +2413,9 @@ void song_badges(AudioFormat format, unsigned int rate, int mono, int selected, 
         /* Only a file reporting 48,000 Hz earns this drawing. */
         framebuffer_icon(selected ? ICON_RATE_48000_SELECTED : ICON_RATE_48000, x + 24, y);
     }
+    /* Keep the chip and zigzag drawn above, then use the theme's WAV
+     * icon. This separate route has no slot in the text array below. */
+    if (format == AUDIO_WAV_FFMPEG) format = AUDIO_WAV;
     /* The dictionary limits these codec names to four seven-pixel letters. Keep the
      * same left edge as AC3. The chip and FFmpeg symbol above still
      * have independent selected artwork for every format. */
@@ -2408,14 +2432,71 @@ void song_badges(AudioFormat format, unsigned int rate, int mono, int selected, 
     /* These opaque labels fit beside the spinner on the permanent
      * menu sheet. Both tabs can sample it without another VRAM page.
      * At x = 412 the 28 pixels occupy columns 448 through 475. */
-    if (format == AUDIO_AAC_LTP) {
-        ThemeBackground image = selected ? BACKGROUND_AAC_LTP_SELECTED : BACKGROUND_AAC_LTP;
+    /* The short versions share both theme drawings with their parent
+     * profile. Change this local copy only. The decoder still needs
+     * the original ID to start at the correct packet. */
+    if (format == AUDIO_AAC_LD_480) format = AUDIO_AAC_LD;
+    /* ELD keeps its own picture even when it uses the same duration. */
+    if (format == AUDIO_AAC_ELD_480 || format == AUDIO_AAC_ELD_SBR ||
+        format == AUDIO_AAC_ELD_SBR_480) format = AUDIO_AAC_ELD;
+    /* These profiles use the theme sheet instead of the icon table. */
+    if ((format >= AUDIO_AAC_LTP && format <= AUDIO_AAC_ELD) ||
+        format == AUDIO_AAC_ER_SCL || format == AUDIO_XHE) {
+        /* Each profile has two drawings. The highlighted version must
+         * remain legible even when a theme reverses its colors. */
+        /* Each ER profile keeps one pair of drawings. The chosen
+         * icon describes the file even when firmware receives LC packets. */
+        static const ThemeBackground images[][2] = {
+            {BACKGROUND_AAC_LTP, BACKGROUND_AAC_LTP_SELECTED},
+            {BACKGROUND_AAC_SSR, BACKGROUND_AAC_SSR_SELECTED},
+            {BACKGROUND_AAC_SCL, BACKGROUND_AAC_SCL_SELECTED},
+            {BACKGROUND_AAC_ER, BACKGROUND_AAC_ER_SELECTED},
+            {BACKGROUND_AAC_ER_LTP, BACKGROUND_AAC_ER_LTP_SELECTED},
+            {BACKGROUND_AAC_LD, BACKGROUND_AAC_LD_SELECTED},
+            {BACKGROUND_AAC_ELD, BACKGROUND_AAC_ELD_SELECTED},
+            {BACKGROUND_AAC_ER_SCL, BACKGROUND_AAC_ER_SCL_SELECTED},
+            {BACKGROUND_XHE, BACKGROUND_XHE_SELECTED}
+        };
+        const char *labels[] = {ui.codec_ltp, ui.codec_ssr, ui.codec_scl, ui.codec_er, ui.codec_er_ltp, ui.codec_ld, ui.codec_eld, ui.codec_er_scl, ui.codec_xhe};
+        /* Only the two ER profiles have a second ID for the same
+         * artwork. Skip one duplicate on reaching each alternative.
+         * LD starts at offset 7 and ELD at 8. Subtracting the two
+         * duplicates gives separate pictures in slots 5 and 6. */
+        unsigned int profile = format - AUDIO_AAC_LTP;
+        /* Each comparison counts one extra ID already encountered. */
+        profile -= (format >= AUDIO_AAC_ER_VCB) + (format >= AUDIO_AAC_ER_LTP_VCB);
+        /* ER Scalable was added after the short packet and WAV IDs.
+         * Its pair occupies slot seven, just after the ELD artwork. */
+        if (format == AUDIO_AAC_ER_SCL) profile = 7;
+        /* xHE has its own drawing beside the CPU warning. */
+        if (format == AUDIO_XHE) profile = 8;
+        ThemeBackground image = images[profile][!!selected];
         /* During a theme load the sheet may be unavailable. Keep a
          * short dictionary label in the same space until it returns. */
         if (!framebuffer_background(image, x + 36, y - 3))
-            framebuffer_text(x + 36, y - 4, ui.codec_ltp,
+            framebuffer_text(x + 36, y - 4, labels[profile],
                              theme_colors[selected ? COLOR_BROWSE_SELECTED : COLOR_BROWSE_ACCENT]);
         /* The regular icon table has no entry for this sheet. */
+        return;
+    }
+    /* A verified ATRAC3 song uses one 28 × 6 strip, columns 448 to
+     * 475 in Browse. No additional badge pushes the rate to the left. */
+    if (format >= AUDIO_AT3_LP4 && format <= AUDIO_AT3_LP2) {
+        /* Each pair follows the packet-size order in audio_format.h.
+         * The second picture is the designer's highlighted version. */
+        static const ThemeBackground images[][2] = {
+            {BACKGROUND_AT3_LP4, BACKGROUND_AT3_LP4_SELECTED},
+            {BACKGROUND_AT3_105, BACKGROUND_AT3_105_SELECTED},
+            {BACKGROUND_AT3_LP2, BACKGROUND_AT3_LP2_SELECTED}
+        };
+        static const char *const labels[] = {ui.codec_lp4, ui.codec_at3_105, ui.codec_lp2};
+        unsigned int index = format - AUDIO_AT3_LP4; /* LP4 → 0, 105 → 1, LP2 → 2. */
+        /* During a theme change the new sheet may not be available.
+         * Use a short translated label until its picture is ready. */
+        if (!framebuffer_background(images[index][selected != 0], x + 36, y - 3))
+            framebuffer_text(x + 36, y - 4, labels[index],
+                             theme_colors[selected ? COLOR_BROWSE_SELECTED : COLOR_BROWSE_ACCENT]);
+        /* Stop here because the ordinary icon table has no such rows. */
         return;
     }
     /* Keep the two states in separate drawings even for a light theme. */

@@ -25,6 +25,29 @@ ones. It writes to `cache/themes/classic/` beside the application. To refresh
 everything during playback, choose [Settings → Force rebuild cache](../../../specs/cache-rebuild.md).
 Use PNG for on-device edits. The desktop build can also convert BMP icons.
 
+## Change the START key and ATRAC3 badges
+
+The physical key beside Menu comes from `icons/start.png`. To change
+its shape, keep the transparent canvas 32 × 20 pixels. Up and Down
+fit side by side after removing eight transparent columns on each edge.
+When adapting an older theme, crop those arrows to 16 × 20 and keep the
+drawing centered. No additional video memory is reserved.
+
+```text
+Button sheet A       x 0…15      x 16…31
+y 120…139            Up          Down
+y 140…159            START (full width)
+
+Menu page            x 460…487   normal y    selected y
+backgrounds/at3_lp4                0…5          6…11
+backgrounds/at3_105               12…17        18…23
+backgrounds/at3_lp2               24…29        30…35
+```
+
+Each badge uses two 28 × 6 images. For example, edit `at3_lp4.png`
+and `at3_lp4_selected.png` separately. The latter appears over the
+highlight. All four supplied themes have their own source files.
+
 ## Change the START menu
 
 Edit the [five menu strips](../../../specs/theme-design.md#context-menu-backgrounds)
@@ -61,6 +84,10 @@ a one-pixel line in green (`#008700`) or white for the highlighted row.
 | `icons/ac3` and `ac3_selected` | 20 × 10 | Dolby Digital files. Keep the letters separate from the decoder symbol. |
 | `icons/aac` and `aac_selected` | 26 × 10 | Draw AAC-LC on row 110. Older 20-pixel drawings need a wider canvas. |
 | `icons/aac_main` and `aac_main_selected` | 32 × 6 | AAC-MAIN uses rows 250–255 in the button and symbol margins. |
+| `backgrounds/aac_scl.png` and `aac_scl_selected.png` | 28 × 6 | AAC Scalable. Menu page column 432, rows 24 and 30. |
+| `backgrounds/aac_er.png` and `aac_er_selected.png` | 28 × 6 | ER AAC-LC. Menu page column 432, rows 36 and 42. |
+| `backgrounds/aac_er_ltp.png` and `aac_er_ltp_selected.png` | 28 × 6 | ER AAC-LTP. Menu page column 432, rows 48 and 54. |
+| `backgrounds/aac_ssr.png` and `aac_ssr_selected.png` | 28 × 6 | Draw AAC-SSR and its opaque background for each state. Menu page column 432, rows 12 and 18. |
 | `backgrounds/aac_ltp.png` and `aac_ltp_selected.png` | 28 × 6 | Both images are opaque. Draw the letters and their background together. They share the menu page beside the spinner. |
 | `icons/he1`, `he2` and their `_selected` images | 30 × 10 | HE-AAC1 and HE-AAC2 use rows 80 and 90. |
 | `icons/mono` and `mono_selected` | 20 × 10 | Row 100 marks mono songs. HE-AAC2 now plays in stereo. |
@@ -96,3 +123,10 @@ The player owns geometry, alignment, input and playback. Keep the
 `.def` files unchanged when designing a theme. The [packing map](icons.def)
 and [renderer](../../../specs/functions/framebuffer.md#framebuffer_icon)
 use the same coordinates. Classic is the default. [Dark Mode](../dark_mode/README.md) uses the same map.
+
+For ER AAC Scalable use `backgrounds/aac_er_scl.png` and
+`backgrounds/aac_er_scl_selected.png`. Each 28 × 6 drawing fills its
+own slot in the menu sheet, starting at (432, 84) and (432, 90).
+
+Use `backgrounds/xhe.png` and `backgrounds/xhe_selected.png` for xHE-AAC.
+Their 28 × 6 slots start at (432, 96) and (432, 102) on that same page.

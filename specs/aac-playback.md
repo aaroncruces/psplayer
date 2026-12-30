@@ -90,7 +90,10 @@ flowchart TD
     A[Read the AAC configuration] --> B{Declared recording type}
     B -->|LC at full rate| C[1024 pairs per packet]
     B -->|Explicit HE| D[Check half rate core and full rate extension]
-    B -->|Half rate alone| E[No badge and Cannot play on selection]
+    B -->|Bare half rate LC| E{Check first silent packet}
+    E -->|SBR| F
+    E -->|SBR and stereo extension| G
+    E -->|Unrecognized| U[Unsupported]
     D -->|Mono or stereo without stereo instructions| F[HE-AAC1]
     D -->|Mono core plus stereo instructions| G[HE-AAC2 and CPU]
     F --> H[Prefix each packet with seven header bytes]
@@ -294,7 +297,8 @@ from the physical PSP Game menu.
 
 Use unprotected, non-fragmented music-only M4A or MP4 with one track.
 The supported layouts are LC mono or stereo, explicit HE v1 with a
-mono or stereo core and explicit HE v2 with a mono core. The rate must be
+mono or stereo core and explicit HE v2 with a mono core. A [verified
+silent opening](implicit-he.md) also identifies implicit v1 and v2. The rate must be
 44.1 or 48 kHz. The audio must occupy a single continuous media box
 with per-packet sizes and 32-bit chunk offsets. The reader accepts
 version-zero audio and timing headers below the PSP's 2 GiB signed
@@ -313,20 +317,26 @@ before every packet. The player needs only one file cursor.
 ```mermaid
 flowchart LR
     A[Skip optional ID3 tag] --> B[Read seven header bytes]
-    B --> C{LC mono or stereo and same speed?}
+    B --> C{Same supported profile, channels and rate?}
     C -->|No| D[Cannot play]
     C -->|Yes| E[Skip checksum if present]
-    E --> F[Pass only the compressed bytes to aac.prx]
+    E -->|LC or HE v1| F[Send payload to aac.prx]
+    E -->|HE v2| V[Send payload to he2.prx]
+    V --> G
+    E -->|Main or MPEG-4 LTP| H[Send payload to aac_main.prx]
     F --> G[Submit the next full bank]
+    H --> G
     G --> B
 ```
 
 The [header check](playback-review.md#adts_rate) accepts one raw block
-per frame and 44.1 or 48 kHz. The [packet reader](playback-review.md#adts_packet)
+per frame and 44.1 or 48 kHz output. A half-rate core first needs the
+[HE check](implicit-he.md). The [packet reader](playback-review.md#adts_packet)
 skips an optional two-byte checksum without validating it. A header claiming
 417 bytes with no checksum leaves 410 bytes of compressed music. A clean
 end between packets can advance to the next song. A partial last header,
-short payload or different rate is an error. See the
+short payload or change of rate, profile or channel count is an error.
+[Rows 104–107](ffmpeg-aac.md) exercise the two FAAD2 profiles. See the
 [ADTS field layout](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/adts_header.c)
 for the bit positions.
 
@@ -372,7 +382,7 @@ utilization were not measured.
 
 ## Functions in m4a.c
 
-### [`big_word`](../src/audio/m4a.c#L44)
+### [`big_word`](../src/audio/m4a.c#L49)
 
 For 00 00 01 20 the first nonzero byte is worth 256. Adding the last 32 gives the 288-byte length used by the caller.
 
@@ -388,7 +398,7 @@ static unsigned int big_word(const unsigned char *p) {
 
 </details>
 
-### [`child`](../src/audio/m4a.c#L61)
+### [`child`](../src/audio/m4a.c#L66)
 
 A sibling with length 100 at position 20 moves us to 120. A sibling of length zero is rejected before we could visit the same position twice.
 
@@ -420,7 +430,7 @@ static Box child(FILE *file, Box parent, unsigned int skip, const char *name) {
 
 </details>
 
-### [`prefix`](../src/audio/m4a.c#L94)
+### [`prefix`](../src/audio/m4a.c#L99)
 
 A short stco can claim two chunks yet omit the second position. Check that all requested bytes are present before trusting a field.
 
@@ -437,7 +447,11 @@ static int prefix(FILE *file, Box box, unsigned char *out, unsigned int size) {
 
 </details>
 
-### [`aac_profile`](../src/audio/m4a.c#L128)
+### [`aac_profile`](../src/audio/m4a.c#L133)
+
+For [AAC Scalable](aac-scalable.md), try the three bytes 32 10 00 from row 72. Change the last byte to 20. That requests a separate enhancement layer and sets Unsupported before any audio is sent.
+
+Row 65 starts with 1A 10. Type 3 needs separate reconstruction of four bands. A type 3 header with a shortened frame flag returns AUDIO_UNKNOWN before a worker starts.
 
 Take the two bytes 22 10 from row 61. The high five bits select LTP, the next four give rate index 4 and the next four select stereo. Change the last byte to 11 and the unsupported frame flag makes this function return AUDIO_UNKNOWN before a decoder loads.
 
@@ -465,7 +479,81 @@ static AudioFormat aac_profile(const unsigned char *p, unsigned int size, unsign
     unsigned int full = rate == 44100 ? 4 : 3; /* MPEG frequency indices. */
     unsigned int core = full + 3; /* 7 means 22,050 Hz and 6 means 24,000 Hz. */
     unsigned int bits = p[0] * 256u + p[1]; /* First 16 bits, high byte first. */
-    unsigned int type = bits >> 11; /* 1 Main, 2 LC, 4 LTP, 5 HE v1, 29 HE v2. */
+    unsigned int type = bits >> 11; /* 1 Main, 2 LC, 3 SSR, 4 LTP, 5 HE v1, 6 Scalable, 17 ER LC, 19 ER LTP, 20 ER Scalable, 23 LD, 29 HE v2. */
+    /* Row 118 starts with f9 48 44 22. Five ones escape the usual
+     * type field and the following six bits add ten to 32. Type 42
+     * means Unified Speech and Audio Coding (xHE-AAC). It has its
+     * own clock and channel layout inside the outer MPEG-4 settings. */
+    if ((bits >> 5) == 0x7ca) {
+        /* Accept the exhale layout tested at 1,024 samples per ear.
+         * The next four bits hold the outer clock. Its last bit is
+         * followed by a four-bit speaker count crossing into byte 2.
+         * Check the length first so even a two-byte prefix is safe. */
+        if (size != 17 || (bits & 31) != 2 * full) return AUDIO_UNSUPPORTED;
+        unsigned int count = p[2] >> 5; /* 0x44 gives two channels. */
+        /* Require matching inner and outer rates and channel counts.
+         * In 0x22 the top three bits select 1,024 samples without SBR.
+         * The remaining five bits describe the stereo arrangement. */
+        if ((count != 1 && count != 2) || (p[2] & 31) != full || p[3] != 0x20 + count)
+            return AUDIO_UNSUPPORTED;
+        /* Only the tested single or paired element and loudness
+         * extension fit this reader. Leave the varying loudness data
+         * to FDK. A different element could need additional speakers. */
+        if (p[4] != 0x1c || p[5] != 0xc0 || p[6] != (count == 1 ? 0x18 : 0x58) ||
+            p[7] != 0x52 || p[8] || p[9] != 0x20 || p[10]) return AUDIO_UNSUPPORTED;
+        *mono = count == 1;
+        /* Ask the loader for the dedicated FDK module and its CPU badge. */
+        return AUDIO_XHE;
+    }
+    /* On row 92 the first five bits are all ones. That means read
+     * six more bits and add 32. The next six are 000111, so this
+     * is type 39, enhanced low delay. Handle it before reading the
+     * usual channel field because all following fields moved.
+     *
+     *   f8 e8 40 00 at 44.1 kHz, stereo, bit ranges exclude the end
+     *   [0,5)  [5,11)  [11,15)  [15,19)   [19,32)
+     *   11111  000111  0100     0010      zero flags and padding
+     */
+    if (type == 31 && ((bits >> 5) & 63) == 7) {
+        /* The last five bits of the word hold the clock index and
+         * the leading channel bit. Mono and stereo both need that bit
+         * clear. The remaining three channel bits start the next byte.
+         * Require enough bytes for the flag before reading it. The
+         * mask 0x0e rejects three untested error recovery tools. */
+        if (size < 4 || (bits & 31) != full * 2 || (p[2] & 0x0e))
+            return AUDIO_UNSUPPORTED;
+        unsigned int count = p[2] >> 5; /* Row 98 has 0x30, so count is one. */
+        /* An external speaker map or surround mix needs a different reader. */
+        if (count != 1 && count != 2) return AUDIO_UNSUPPORTED;
+        *mono = count == 1;
+        /* The last bit of byte 2 asks FDK to rebuild high frequencies.
+         * Accept just the two single-rate descriptions measured here.
+         * Bits count from the left, with the end excluded.
+         *
+         * [24,26) rate doubling and checksum flags, both clear
+         * [26,40) treble band settings including two reserved zeros
+         * [40,42) extra fields, 00 for none or 10 for five more bits
+         * [42,48) or [47,56) no extensions, no protection, zero padding
+         */
+        if (p[2] & 1) {
+            /* Both forms need six bytes. Refuse a doubled clock or
+             * checksum before reading settings past that boundary. */
+            if (size < 6 || (p[3] & 0xc0) || (p[4] & 3)) return AUDIO_UNSUPPORTED;
+            /* In row 100 the sixth byte is 0xae. Its first two bits
+             * are 10. The next five belong to FDK and the last must
+             * be zero. Check size before looking at the seventh byte. */
+            int plain = size == 6 && !p[5];
+            int extra = size == 7 && (p[5] & 0xc1) == 0x80 && !p[6];
+            /* Never let trailing extension data become speaker settings. */
+            if (!plain && !extra) return AUDIO_UNSUPPORTED;
+            /* SBR at the same rate preserves the packet duration. */
+            return (p[2] & 0x10) ? AUDIO_AAC_ELD_SBR_480 : AUDIO_AAC_ELD_SBR;
+        }
+        /* Without SBR there is only one byte of flags and padding left. */
+        if (size != 4 || p[3]) return AUDIO_UNSUPPORTED;
+        /* Bit 4 selects 480 pairs. Keep it for both FDK and resume. */
+        return (p[2] & 0x10) ? AUDIO_AAC_ELD_480 : AUDIO_AAC_ELD;
+    }
     unsigned int speed = (bits >> 7) & 15;
     unsigned int channels = (bits >> 3) & 15; /* One or two channels in the core. */
     /* Reject an external channel map and any layout needing a surround mix. */
@@ -474,18 +562,77 @@ static AudioFormat aac_profile(const unsigned char *p, unsigned int size, unsign
      * after confirming v2 because the extra instructions restore stereo.
      * A rejected description never reaches either screen. */
     *mono = channels == 1;
-    /* Main and LTP use the full clock and 1,024 samples per packet. Accept
+    /* Row 88 starts with ba 11 00. Its first five bits, 10111,
+     * mean low delay. Each packet contains only 512 samples per
+     * channel, so a bookmark needs twice as many packets as LC. */
+    if (type == 23) {
+        /* Accept the exact three-byte layout the worker can rebuild.
+         * The low two bits 01 mean no dependency and an extension
+         * byte. Check length before reading that byte. Nonzero
+         * protection flags or a mismatched clock cannot be played. */
+        if (size != 3 || speed != full || (bits & 3) != 1 || p[2])
+            return AUDIO_UNSUPPORTED;
+        /* Row 96 has ba 15 00. Only bit 2 differs from row 88,
+         * shortening each packet from 512 to 480 pairs. */
+        return (bits & 4) ? AUDIO_AAC_LD_480 : AUDIO_AAC_LD;
+    }
+    /* Both error-resilient layouts name the channel arrangement in the
+     * file. In row 80, 9a 11 00 means stereo LTP with four-bit section
+     * numbers. Row 84 uses 9a 11 80, so each number occupies five bits.
+     * Losing the high bit would shift every following frequency band. */
+    if (type == 17 || type == 19) {
+        /* Require a three-byte description, 1,024 samples per channel,
+         * no dependency and extensionFlag set. In the final byte only
+         * bit 7 is allowed. Mask 0x7f rejects reversible scale codes,
+         * reordered sound, further extensions and external protection.
+         * Check size first so a short description never reads p[2]. */
+        if (size != 3 || speed != full || (bits & 7) != 1 || (p[2] & 0x7f))
+            return AUDIO_UNSUPPORTED;
+        /* Type 19 needs FAAD2's history of earlier sound for prediction. */
+        if (type == 19) return p[2] ? AUDIO_AAC_ER_LTP_VCB : AUDIO_AAC_ER_LTP;
+        /* Both type 17 layouts still use the Media Engine adapter. */
+        return p[2] ? AUDIO_AAC_ER_VCB : AUDIO_AAC_ER_LC;
+    }
+    /* Row 114 starts with a2 11 00 00. Type 20 is the error-resilient
+     * form of AAC Scalable. Only an independent base layer contains
+     * enough information to play without a second audio stream. */
+    if (type == 20) {
+        /* The low three bits 001 select 1,024 samples, no dependency
+         * and an extension. Check the length before reading its bytes.
+         * They must name layer zero, with no extra coding tools,
+         * protection or padding bits set. For example, 20 00 would
+         * request layer one, so Browse must mark it Unsupported. */
+        if (size != 4 || speed != full || (bits & 7) != 1 || p[2] || p[3])
+            return AUDIO_UNSUPPORTED;
+        /* Keep the precise profile so the adapter can find the right ear. */
+        return AUDIO_AAC_ER_SCL;
+    }
+    /* Type 6 adds three layer bits after the first two bytes. For
+     * example, 32 10 00 is 44.1 kHz stereo with layer zero. A nonzero
+     * layer needs another stream. Never play it as an independent song. */
+    if (type == 6) {
+        /* Accept only 1,024 samples, no core dependency or extension,
+         * layer zero and zero padding. Check length before reading p[2]. */
+        if (size != 3 || speed != full || (bits & 7) || p[2]) return AUDIO_UNSUPPORTED;
+        /* This packet still needs the Scalable adapter before hardware. */
+        return AUDIO_AAC_SCL;
+    }
+    /* Main, SSR and LTP use the full clock and 1,024 samples per packet. Accept
      * a two-byte description or an explicit "no SBR" extension.
      * Other flags can change the frame length or add another layer. */
-    if (type == 1 || type == 4) {
+    if (type == 1 || type == 3 || type == 4) {
         /* A mismatched rate would give the speaker the wrong pitch. */
         if (speed != full || (bits & 7)) return AUDIO_UNKNOWN;
         /* FFmpeg writes 56 e5 00 after the basic settings to indicate
          * no extra treble layer. A truncated marker cannot prove that. */
-        if (size == 2 || (size == 5 && p[2] == 0x56 && p[3] == 0xe5 && !p[4]))
+        if (size == 2 || (size == 5 && p[2] == 0x56 && p[3] == 0xe5 && !p[4])) {
+            /* Type 3 carries four separate bands. Only ssr.prx puts
+             * them back together. Its parser requires long windows. */
+            if (type == 3) return AUDIO_AAC_SSR;
             /* 22 10 begins with 00100 (type 4). Losing that distinction
              * would make FAAD2 treat the LTP delay as Main reset flags. */
             return type == 4 ? AUDIO_AAC_LTP : AUDIO_AAC_MAIN;
+        }
         /* Do not feed any unknown extensions to FAAD2. */
         return AUDIO_UNKNOWN;
     }
@@ -532,8 +679,10 @@ static AudioFormat aac_profile(const unsigned char *p, unsigned int size, unsign
 
 </details>
 
-### [`aac_rate`](../src/audio/m4a.c#L214)
+### [`aac_rate`](../src/audio/m4a.c#L475)
 
+A two-byte 13 88 configuration gives a possible 44.1 kHz HE recording.
+Mark it for a first packet check and wait for the size table before deciding.
 Keep the profile and mono flag in the same temporary song description.
 If the record points outside its parent, returning zero prevents either
 field from appearing in Browse.
@@ -549,7 +698,7 @@ if the advertised length reaches past its enclosing record.
 <summary>Read the full function</summary>
 
 ```c
-static unsigned int aac_rate(FILE *file, Box description, AudioHeader *song) {
+static unsigned int aac_rate(FILE *file, Box description, AudioHeader *song, AacFileConfig *file_config, int *implicit) {
     unsigned char h[128]; /* Bound the work for unusual private descriptors. */
     /* The first eight bytes contain flags and the number of descriptions. */
     if (!prefix(file, description, h, 8) || big_word(h + 4) != 1) return 0;
@@ -592,6 +741,30 @@ static unsigned int aac_rate(FILE *file, Box description, AudioHeader *song) {
      * include both and stop at the innermost record's exclusive end.
      * No following metadata may supply a missing profile flag. */
     song->codec = aac_profile(h + pos - 2, end - (pos - 2), rate, &song->mono);
+    /* A two-byte LC description can leave treble inside the packets.
+     * 13 88 means 22,050 Hz mono. Only investigate it when the outer
+     * clock is twice that rate and every LC option bit is clear. */
+    if (song->codec == AUDIO_UNKNOWN && end == pos && (rate == 44100 || rate == 48000)) {
+        unsigned int settings = (h[pos - 2] << 8) | h[pos - 1];
+        unsigned int core = rate == 44100 ? 7 : 6;
+        unsigned int lc = (2u << 11) | (core << 7);
+        /* Bits 3 through 6 describe the core. Only mono or stereo
+         * can be checked using the single silent section below. */
+        if (settings == (lc | 8) || settings == (lc | 16)) {
+            song->mono = settings == (lc | 8);
+            *implicit = 1;
+            /* This rate is provisional until m4a_header checks packet one. */
+            return rate;
+        }
+    }
+    /* Only the playback worker needs these bytes after the local
+     * array h disappears. Browse passes NULL and keeps only the ID.
+     * The checked layouts take 6 or 7 bytes for ELD and 17 for xHE. */
+    if (file_config && (song->codec == AUDIO_AAC_ELD_SBR ||
+                        song->codec == AUDIO_AAC_ELD_SBR_480 || song->codec == AUDIO_XHE)) {
+        file_config->size = end - (pos - 2);
+        memcpy(file_config->bytes, h + pos - 2, file_config->size);
+    }
     /* A mono core plus parametric stereo is a stereo song. Keep MONO
      * only for actual single-channel playback, including HE v1. */
     if (song->codec == AUDIO_HE2) song->mono = 0;
@@ -602,7 +775,7 @@ static unsigned int aac_rate(FILE *file, Box description, AudioHeader *song) {
 
 </details>
 
-### [`credit`](../src/audio/m4a.c#L276)
+### [`credit`](../src/audio/m4a.c#L561)
 
 The first eight bytes of a data item say what sort of value follows. Skip those bytes and reserve the last position in the title for a zero.
 
@@ -634,7 +807,11 @@ static void credit(FILE *file, Box list, const char *name, char *out) {
 
 </details>
 
-### [`m4a_header`](../src/audio/m4a.c#L313)
+### [`m4a_header`](../src/audio/m4a.c#L599)
+
+For BABY the 48 kHz clock is provisional until the first size fits the
+first chunk and the opening packet contains SBR. Read those bytes before
+publishing the header so Browse and playback select the same decoder.
 
 When the optional destination is present, 00 03 and 00 07 in the track box become 3/7. Ordinary playback avoids these extra searches.
 
@@ -658,7 +835,7 @@ checks apply when the description follows the sound, as in row 2.
 <summary>Read the full function</summary>
 
 ```c
-AudioHeader m4a_header(FILE *file, AudioTags *tags, M4aStream *stream) {
+AudioHeader m4a_header(FILE *file, AudioTags *tags, M4aStream *stream, AacFileConfig *file_config) {
     AudioHeader bad = {0};
     unsigned char h[20]; /* Reuse this space for fixed table headers. */
     /* Stay within the signed byte positions used by the PSP file library. */
@@ -685,7 +862,11 @@ AudioHeader m4a_header(FILE *file, AudioTags *tags, M4aStream *stream) {
      * passes. Failure always returns the separate empty header. */
     AudioHeader result = {0};
     Box description = child(file, table, 0, "stsd");
-    unsigned int rate = aac_rate(file, description, &result);
+    int implicit = 0; /* Explicit profiles need no extra packet read. */
+    unsigned int rate = aac_rate(file, description, &result, file_config, &implicit);
+    /* An unsupported layer or ER mode should show Unsupported in
+     * Browse and fail before the worker reserves any firmware memory. */
+    if (result.codec == AUDIO_UNSUPPORTED) return (AudioHeader){.codec = AUDIO_UNSUPPORTED};
     /* A second kind of M4A contains Apple Lossless. Its sample entry
      * stores channel count at byte 16 and a 16.16 Hz value at byte 24.
      * Only the probe may report ALAC. Never feed it to the AAC worker. */
@@ -706,10 +887,14 @@ AudioHeader m4a_header(FILE *file, AudioTags *tags, M4aStream *stream) {
     /* A count and at least one position must fit. */
     if (!prefix(file, offsets, h, 12)) return bad;
     unsigned int chunks = big_word(h + 4), start = big_word(h + 8);
-    /* All offsets must fit their table. Require audio from the very first
-     * byte of mdat so we never start inside a different stream. */
+    /* exhale writes a short version and padding prefix inside mdat.
+     * On row 118 it is 7a 32. Follow the first chunk offset past it,
+     * keeping the original exact boundary for every other codec.
+     * Check the lower bound before subtracting unsigned offsets. */
+    unsigned int padding = result.codec == AUDIO_XHE ? 3 : 0;
+    /* Reject truncated offset tables and any first packet outside mdat. */
     if (!chunks || chunks > (offsets.end - offsets.begin - 8) / 4 ||
-        start != data.begin || start >= data.end) return bad;
+        start < data.begin || start - data.begin > padding || start >= data.end) return bad;
     unsigned int next = data.end;
     /* A single chunk occupies the entire media box. Otherwise its end
      * is the byte just before the second chunk begins. */
@@ -732,6 +917,20 @@ AudioHeader m4a_header(FILE *file, AudioTags *tags, M4aStream *stream) {
         big_word(h + 12) != rate || !big_word(h + 16)) return bad;
     result.rate = rate;
     result.frames = big_word(h + 16);
+    /* Only a half-rate core without an extension needs this extra read.
+     * Save the duration above before reusing h for the first packet size. */
+    if (implicit) {
+        /* The first packet must stay in the first chunk. */
+        if (!prefix(file, sizes, h, 16) || big_word(h + 12) > next - start ||
+            fseek(file, start, SEEK_SET)) return bad;
+        result.codec = aac_implicit(file, big_word(h + 12), rate, result.mono);
+        /* Keep a temporary card read failure distinct from an unknown layout. */
+        if (result.codec == AUDIO_UNKNOWN) return bad;
+        /* No valid opening means no decoder may consume these packets. */
+        if (result.codec == AUDIO_UNSUPPORTED) return (AudioHeader){.codec = AUDIO_UNSUPPORTED};
+        /* The mono flag describes what the listener hears after reconstruction. */
+        if (result.codec == AUDIO_HE2) result.mono = 0;
+    }
     /* Only playback needs the two starting positions. */
     if (stream) *stream = (M4aStream){sizes.begin + 12, start, count, data.end - start,
                                       chunks, offsets.begin + 16, next - start};
@@ -778,7 +977,7 @@ AudioHeader m4a_header(FILE *file, AudioTags *tags, M4aStream *stream) {
 
 </details>
 
-### [`packet_size`](../src/audio/m4a.c#L441)
+### [`packet_size`](../src/audio/m4a.c#L749)
 
 After the last byte of a chunk, read the next boundary and put the table cursor back. A length that crosses a boundary must fail before playback.
 
@@ -829,7 +1028,7 @@ static int packet_size(FILE *index, M4aStream *stream) {
 
 </details>
 
-### [`m4a_position`](../src/audio/m4a.c#L493)
+### [`m4a_position`](../src/audio/m4a.c#L807)
 
 Two skipped packets require two four-byte lengths but only one jump in the audio. The worked example above gives the resulting position.
 
@@ -837,25 +1036,44 @@ Two skipped packets require two four-byte lengths but only one jump in the audio
 <summary>Read the full function</summary>
 
 ```c
-int m4a_position(FILE *index, FILE *data, M4aStream *stream, unsigned int skip) {
+int m4a_position(FILE *index, FILE *data, M4aStream *stream, unsigned int skip,
+                 unsigned int *warmup) {
     /* At least one packet must remain after a successful seek. */
     if (skip >= stream->packets || fseek(index, stream->sizes, SEEK_SET)) return 0;
-    unsigned int pos = stream->start;
+    /* exhale groups packets into runs that can start a fresh decoder.
+     * Save the latest boundary while walking the length table once.
+     * A bookmark inside the first run needs the original position. */
+    M4aStream boundary = *stream;
+    unsigned int first = 0; /* Packet number at the saved boundary. */
     /* Consume one size per pass. Stop exactly before the requested packet. */
     for (unsigned int i = 0; i < skip; ++i) {
         int size = packet_size(index, stream);
         /* The cursor cannot be recovered from an invalid entry. */
         if (size <= 0) return 0;
-        pos += size;
+        /* Zero bytes left in this run means the next packet starts
+         * another one. packet_size will fetch its next offset on demand. */
+        if (warmup && !stream->until) {
+            boundary = *stream;
+            first = i + 1;
+        }
+    }
+    /* FDK needs the preceding audio in this run. Rewind the table and
+     * sound together. Other AAC profiles retain the exact target. */
+    if (warmup) {
+        *warmup = skip - first;
+        /* Limit startup work to at most 100 packets, about two seconds
+         * of encoded audio. Refuse huge runs or a failed table seek. */
+        if (*warmup > 100 || fseek(index, stream->sizes + 4 * first, SEEK_SET)) return 0;
+        *stream = boundary;
     }
     /* A seek returning zero placed us at the next compressed byte. */
-    return fseek(data, pos, SEEK_SET) == 0;
+    return fseek(data, stream->start, SEEK_SET) == 0;
 }
 ```
 
 </details>
 
-### [`m4a_packet`](../src/audio/m4a.c#L521)
+### [`m4a_packet`](../src/audio/m4a.c#L854)
 
 A short last read is a damaged packet. A normal end comes from an exhausted size table. The two answers must reach the queue separately.
 
@@ -879,7 +1097,7 @@ int m4a_packet(FILE *index, FILE *data, M4aStream *stream, unsigned char *packet
 
 ## Functions in aac.c
 
-### [`aac_decode`](../src/modules/codecs/aac.c#L55)
+### [`aac_decode`](../src/modules/codecs/aac.c#L74)
 
 Feed a 300-byte HE packet. The seven-byte prefix makes 307 bytes for
 the Media Engine. A result of 8,192 bytes on PSP or 2,048 pairs in
@@ -893,6 +1111,22 @@ would leave half the HE row stale, so the worker reports a failed song.
 static int aac_decode(int16_t *output, unsigned int bytes) {
     void *previous; /* Saved player global pointer, valid for this call. */
     __asm__ volatile("move %0, $gp\n\tla $gp, _gp" : "=r"(previous) : : "memory");
+#if defined(YAPMP_SCALABLE) || defined(YAPMP_ER_LC)
+#ifdef YAPMP_ER_LC
+    bytes = er_lc_packet(base_packet, bytes, base_channels, base_profile, input);
+#else
+    /* Type 20 puts two flags beside each ear's gain. Type 6 groups
+     * all the flags before the left ear. Both yield the same LC layout. */
+    bytes = scalable_packet(base_packet, bytes, base_channels,
+                            base_profile == AUDIO_AAC_ER_SCL, input);
+#endif
+    /* A bad boundary or unsupported tool must never replay stale data.
+     * Restore the worker's global pointer before returning the error. */
+    if (!bytes) {
+        __asm__ volatile("move $gp, %0" : : "r"(previous) : "memory");
+        return -1;
+    }
+#endif
     /* The table gives the raw length. For HE, include the header
      * itself in the 13-bit ADTS length. The longest total is 1,543,
      * so the top two bits in byte 3 always stay zero. For example,
@@ -923,7 +1157,7 @@ static int aac_decode(int16_t *output, unsigned int bytes) {
 
 </details>
 
-### [`module_start`](../src/modules/codecs/aac.c#L99)
+### [`module_start`](../src/modules/codecs/aac.c#L134)
 
 Try Ao No Waltz at 48 kHz. Word 10 receives the 24 kHz core rate.
 Setting both option bytes in word 11 enables framed input and a full
@@ -940,13 +1174,26 @@ int module_start(SceSize args, void *argp) {
     if (!link || args != sizeof(*link) || link->version != AAC_LINK_VERSION || !link->decoder ||
         (link->rate != 44100 && link->rate != 48000)) return 1;
     unsigned int profile = link->profile;
+#if defined(YAPMP_SCALABLE) || defined(YAPMP_ER_LC)
+#ifdef YAPMP_ER_LC
+    /* Refuse any description that does not tell us the ER section width. */
+    if (profile != AUDIO_AAC_ER_LC && profile != AUDIO_AAC_ER_VCB) return 1;
+#else
+    /* An ordinary LC packet would be corrupted by the extra step. */
+    if (profile != AUDIO_AAC_SCL && profile != AUDIO_AAC_ER_SCL) return 1;
+#endif
+    base_profile = profile;
+    base_channels = link->channels;
+#else
     /* A stale or unknown profile must not select a firmware mode. */
     if (profile != AUDIO_AAC && profile != AUDIO_HE1 && profile != AUDIO_HE2) return 1;
+#endif
     unsigned int channels = link->channels; /* One or two in the compressed core. */
     /* Reject a bad startup message before borrowing firmware memory.
      * The stereo information in v2 always accompanies a mono core. */
     if ((channels != 1 && channels != 2) || (profile == AUDIO_HE2 && channels != 1)) return 1;
-    int he = profile != AUDIO_AAC;
+    /* A repacked base layer uses the same full clock as AAC-LC. */
+    int he = profile == AUDIO_HE1 || profile == AUDIO_HE2;
     pairs = he ? AAC_HE_PAIRS : CODEC_PAIRS;
     context[10] = he ? link->rate / 2 : link->rate;
     /* The two bytes at offsets 0x2c and 0x2d request a framed input
@@ -975,7 +1222,12 @@ int module_start(SceSize args, void *argp) {
         sceAudiocodecReleaseEDRAM(context);
         return 1;
     }
+#if defined(YAPMP_SCALABLE) || defined(YAPMP_ER_LC)
+    /* Preserve the original packet until both channel ends are known. */
+    link->decoder->packet = base_packet;
+#else
     link->decoder->packet = input + (he ? ADTS_BYTES : 0);
+#endif
     link->decoder->banks = banks;
     link->decoder->decode = aac_decode;
     /* The module must remain resident while these addresses are in use. */
@@ -985,7 +1237,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`module_stop`](../src/modules/codecs/aac.c#L157)
+### [`module_stop`](../src/modules/codecs/aac.c#L210)
 
 The audio worker has already drained the channel. A failed release leaves the module present so its context survives a cleanup retry.
 

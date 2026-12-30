@@ -212,15 +212,13 @@ int settings_screen_update(unsigned int action) {
     /* Rendering uses the same lengths, so Down cannot select a blank row. */
     int count = row_count();
     /* Keep a notification until the listener moves, cancels or confirms.
-     * Even a boundary press should restore the ordinary help text. */
+     * Moving to another row should restore the ordinary help text. */
     int clear_hint = changed || switch_failed;
     changed = switch_failed = 0;
-    /* Row zero has no predecessor. Never let Up produce index -1. */
-    if (action == ACTION_UP && cursor > 0) {
-        --cursor;
-    } else if (action == ACTION_DOWN && cursor + 1 < count) {
-        /* The next row exists, so advancing cannot go beyond the array. */
-        ++cursor;
+    /* Wrap inside the open category. Moving onto Exit or a different
+     * theme only changes the highlight until the listener confirms. */
+    if (action == ACTION_UP || action == ACTION_DOWN) {
+        cursor = controls_list_row(action, cursor, 0, count);
     } else if (menu == NAV_MENU || menu == PLAYER_MENU) {
         /* The input reader has already handled the next single press.
          * Closing with the old button redraws the list without a notice. */
@@ -236,7 +234,7 @@ int settings_screen_update(unsigned int action) {
             cursor = menu == NAV_MENU ? NAV_GROUP : PLAYER_GROUP;
             menu = CONTROLS_MENU;
         } else {
-            /* Up at the top or Down at the bottom has no new row. */
+            /* Other commands leave the current button assignment alone. */
             return clear_hint;
         }
     } else if (menu == DESIGN_MENU && action == ACTION_CONFIRM) {
@@ -337,7 +335,7 @@ int settings_screen_update(unsigned int action) {
         /* A changed cursor alone is a preview until Confirm arrives. */
         applied = cursor;
     } else {
-        /* At a boundary only clearing a previous message needs a frame. */
+        /* An unused command needs a frame only to clear an old message. */
         return clear_hint;
     }
     /* A move or a change of menu needs one new picture. */

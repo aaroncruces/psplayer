@@ -10,6 +10,9 @@
  * to he2.prx because this firmware only recovers its mono core. Each decoded block goes straight into
  * one of this module's two rows, which disappear on unload.
  * No second copy of the output or separate decoder thread is necessary.
+ * Each ER LC or Scalable build also owns a second compressed row.
+ * It moves header bits before asking Sony to decode an ordinary LC
+ * packet. Unloading er_lc.prx or scalable.prx frees the row and all its tables.
  *
  * The caller loads Sony's audio library before us. Once the last speaker
  * block drains, stopping this module returns its decoder memory. Only then
@@ -21,7 +24,23 @@
 #include <pspaudiocodec.h>
 
 /* Ordinary application privileges suffice for the SDK audio interface. */
+#if defined(YAPMP_SCALABLE) || defined(YAPMP_ER_LC)
+#include "scalable.h"
+#ifdef YAPMP_ER_LC
+PSP_MODULE_INFO("YAPMP_ER_LC", PSP_MODULE_USER, 1, 0);
+#else
+PSP_MODULE_INFO("YAPMP_Scalable", PSP_MODULE_USER, 1, 0);
+#endif
+/* Each adapter borrows a second compressed row. The worker
+ * fills this one. Sony reads the aligned input row after conversion. */
+static unsigned char base_packet[AAC_PACKET_BYTES];
+/* The profile fixes where the tool flags or section widths live for
+ * every packet of this song. A module unload ends that choice. */
+static AudioFormat base_profile;
+static unsigned int base_channels; /* One or two, fixed until unload. */
+#else
 PSP_MODULE_INFO("PSPlayerAAC", PSP_MODULE_USER, 1, 0);
+#endif
 
 /* Keep the firmware windows aligned to 64-byte cache lines. A raw LC
  * packet starts at zero. For HE the worker writes after seven reserved
@@ -55,6 +74,22 @@ static unsigned int pairs; /* Fixed at startup, 1,024 for LC or 2,048 for HE. */
 static int aac_decode(int16_t *output, unsigned int bytes) {
     void *previous; /* Saved player global pointer, valid for this call. */
     __asm__ volatile("move %0, $gp\n\tla $gp, _gp" : "=r"(previous) : : "memory");
+#if defined(YAPMP_SCALABLE) || defined(YAPMP_ER_LC)
+#ifdef YAPMP_ER_LC
+    bytes = er_lc_packet(base_packet, bytes, base_channels, base_profile, input);
+#else
+    /* Type 20 puts two flags beside each ear's gain. Type 6 groups
+     * all the flags before the left ear. Both yield the same LC layout. */
+    bytes = scalable_packet(base_packet, bytes, base_channels,
+                            base_profile == AUDIO_AAC_ER_SCL, input);
+#endif
+    /* A bad boundary or unsupported tool must never replay stale data.
+     * Restore the worker's global pointer before returning the error. */
+    if (!bytes) {
+        __asm__ volatile("move $gp, %0" : : "r"(previous) : "memory");
+        return -1;
+    }
+#endif
     /* The table gives the raw length. For HE, include the header
      * itself in the 13-bit ADTS length. The longest total is 1,543,
      * so the top two bits in byte 3 always stay zero. For example,
@@ -102,13 +137,26 @@ int module_start(SceSize args, void *argp) {
     if (!link || args != sizeof(*link) || link->version != AAC_LINK_VERSION || !link->decoder ||
         (link->rate != 44100 && link->rate != 48000)) return 1;
     unsigned int profile = link->profile;
+#if defined(YAPMP_SCALABLE) || defined(YAPMP_ER_LC)
+#ifdef YAPMP_ER_LC
+    /* Refuse any description that does not tell us the ER section width. */
+    if (profile != AUDIO_AAC_ER_LC && profile != AUDIO_AAC_ER_VCB) return 1;
+#else
+    /* An ordinary LC packet would be corrupted by the extra step. */
+    if (profile != AUDIO_AAC_SCL && profile != AUDIO_AAC_ER_SCL) return 1;
+#endif
+    base_profile = profile;
+    base_channels = link->channels;
+#else
     /* A stale or unknown profile must not select a firmware mode. */
     if (profile != AUDIO_AAC && profile != AUDIO_HE1 && profile != AUDIO_HE2) return 1;
+#endif
     unsigned int channels = link->channels; /* One or two in the compressed core. */
     /* Reject a bad startup message before borrowing firmware memory.
      * The stereo information in v2 always accompanies a mono core. */
     if ((channels != 1 && channels != 2) || (profile == AUDIO_HE2 && channels != 1)) return 1;
-    int he = profile != AUDIO_AAC;
+    /* A repacked base layer uses the same full clock as AAC-LC. */
+    int he = profile == AUDIO_HE1 || profile == AUDIO_HE2;
     pairs = he ? AAC_HE_PAIRS : CODEC_PAIRS;
     context[10] = he ? link->rate / 2 : link->rate;
     /* The two bytes at offsets 0x2c and 0x2d request a framed input
@@ -137,7 +185,12 @@ int module_start(SceSize args, void *argp) {
         sceAudiocodecReleaseEDRAM(context);
         return 1;
     }
+#if defined(YAPMP_SCALABLE) || defined(YAPMP_ER_LC)
+    /* Preserve the original packet until both channel ends are known. */
+    link->decoder->packet = base_packet;
+#else
     link->decoder->packet = input + (he ? ADTS_BYTES : 0);
+#endif
     link->decoder->banks = banks;
     link->decoder->decode = aac_decode;
     /* The module must remain resident while these addresses are in use. */

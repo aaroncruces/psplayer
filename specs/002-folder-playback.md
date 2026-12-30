@@ -344,7 +344,12 @@ static int can_toggle_selected(const MusicFolder *listing, int selected, Playbac
 
 </details>
 
-### [`file_browser_screen_update`](../src/screens/file_browser_screen.c#L422)
+### [`file_browser_screen_update`](../src/screens/file_browser_screen.c#L421)
+
+Up on the first song of Format Battery selects row 71. With eight
+visible rows the new window starts at index 63. Down returns to the
+first song. A queue with hidden directories wraps to its first song
+instead of showing the directories.
 
 Try Circle at `ms0:/PSP/MUSIC`. The last slash has a parent called PSP,
 but this is the top of Browse. The explicit check keeps the list in place before
@@ -440,11 +445,9 @@ int file_browser_screen_update(unsigned int actions) {
     /* Browse shows directories. A Playlist opened from its queue begins
      * at the first song and must never navigate into a directory. */
     int top = playlist ? view->listing->directories : 0;
-    /* Stop Up at the first visible choice even when top is greater than zero. */
-    if ((actions & ACTION_UP) && view->selected > top) view->selected--;
-    /* Moving down is valid only when the next row exists. count is one past
-     * the final valid index. */
-    if ((actions & ACTION_DOWN) && view->selected + 1 < count) view->selected++;
+    /* Up at song 1 jumps to the last song without starting it. Wrapping
+     * down skips hidden folders in a queue borrowed from Browse. */
+    view->selected = controls_list_row(actions, view->selected, top, count);
     /* Keep the cursor inside [first, first + ROWS). Scrolling down places
      * the selection in the last visible slot. */
     if (view->selected < view->first) view->first = view->selected;
@@ -516,7 +519,7 @@ int file_browser_screen_update(unsigned int actions) {
 
 </details>
 
-### [`file_browser_screen_render`](../src/screens/file_browser_screen.c#L708)
+### [`file_browser_screen_render`](../src/screens/file_browser_screen.c#L705)
 
 A mono Opus filename can use 47 columns of seven pixels each.
 At x = 60 this leaves the first free column at 389. The chip begins

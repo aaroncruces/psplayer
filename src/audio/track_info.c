@@ -2,6 +2,9 @@
  * @file track_info.c
  * @brief Find the words and picture to show beside the selected song.
  *
+ * Song information for LP4 uses the compressed packet length. A big
+ * embedded cover increases file size but cannot change the music's rate.
+ *
  * For MUSIC/Piano/01.mp3 we can immediately show 01.mp3 as the title and
  * Piano as the album. Later the file thread may find a better title, the
  * artist and the length stored inside the file. That information is called a
@@ -370,7 +373,8 @@ static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled,
  * @param left Bytes remaining inside that section, excluding outside padding.
  */
 static void read_credits(TrackInfo *info, FILE *file, unsigned int left, SongCredits *extra) {
-    int wav = info->format == AUDIO_WAV;
+    /* Both WAV readers use the same RIFF credits, regardless of precision. */
+    int wav = info->format == AUDIO_WAV || info->format == AUDIO_WAV_FFMPEG;
     unsigned char field[8];
     unsigned int count = 128; /* Bound work on damaged files with many tiny labels. */
     /* WAV needs a four-byte INFO signature. FLAC starts with the length
@@ -553,7 +557,8 @@ static uint64_t ogg_details(TrackInfo *info, FILE *file, OggComments comments, S
  * @param file Borrowed stream at byte zero, closed by track_info_load.
  */
 static void find_credits(TrackInfo *info, FILE *file, SongCredits *extra) {
-    int wav = info->format == AUDIO_WAV;
+    /* Both WAV readers use the same RIFF credits, regardless of precision. */
+    int wav = info->format == AUDIO_WAV || info->format == AUDIO_WAV_FFMPEG;
     unsigned char header[8];
     unsigned int width = wav ? 8 : 4;
     /* audio_probe already checked RIFF/WAVE or fLaC. Step over it. */
@@ -711,9 +716,10 @@ static void mp3_properties(FILE *file, TrackInfo *info, SongProperties *extra) {
  * @param extra Empty numeric fields owned by the inspection request.
  * @param header Validated channel flag, sample clock and length in frames.
  * @param width Bytes across all channels in WAV, zero for compressed songs.
+ * @param atrac Borrowed packet layout for a verified Sony recording, NULL otherwise.
  */
 static void read_properties(FILE *file, TrackInfo *info, SongProperties *extra,
-                            AudioHeader header, unsigned int width) {
+                            AudioHeader header, unsigned int width, const AtracLayout *atrac) {
     /* Seeking to the end obtains the size without reading the payload. */
     long size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
     /* Preserve the size even for an unsupported or damaged sound header. */
@@ -728,11 +734,24 @@ static void read_properties(FILE *file, TrackInfo *info, SongProperties *extra,
     else if (!audio_uses_ffmpeg(info->format) ||
              info->format == AUDIO_ALAC || info->format == AUDIO_WMA1 ||
              info->format == AUDIO_WMAPRO || info->format == AUDIO_WMAVOICE ||
-             info->format == AUDIO_MP2) extra->channels = 2;
+             info->format == AUDIO_MP2 || info->format == AUDIO_WAV_FFMPEG) extra->channels = 2;
     /* MP3 has its own counters that exclude attached artwork. */
     if (info->format == AUDIO_MP3) {
         mp3_properties(file, info, extra);
         /* A file-wide average would overwrite the packet measurement. */
+        return;
+    }
+    /* Only ATRAC3 has 1,024 pairs per packet in this family. Multiply
+     * bytes by eight for bits and by ten to retain tenths of a bit/s.
+     * Even 384 × 80 × 44,100 fits in an unsigned 32-bit integer. */
+    if (atrac && atrac->pairs == 1024) {
+        unsigned int tenths = atrac->bytes * 80 * header.rate / atrac->pairs;
+        /* LP4 gives 661,500 tenths. Split into 66 whole kb/s and
+         * 1500 ten-thousandths. The details panel owns both numbers. */
+        extra->kbps = tenths / 10000;
+        extra->kbps_fraction = tenths % 10000;
+        extra->mode = RATE_CONSTANT;
+        /* The estimate below would count tags and round the duration. */
         return;
     }
     /* Only PCM packets have a fixed byte count for every instant. */
@@ -800,6 +819,9 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
      * speed and duration so a single pass through the header suffices. */
     AudioTags tags = {.credits = credits};
     unsigned int width = 0; /* Bytes for one instant across all WAV channels. */
+    /* A verified .aac song may become Main or LTP below. Remember its
+     * wrapper now so the profile badge does not hide its ID3 credits. */
+    int standalone_aac = info->format == AUDIO_ADTS;
     int tagged = movie || info->format == AUDIO_WMA || info->format == AUDIO_AAC;
     /* The file suffix cannot tell us which Sony format to draw. */
     AtracLayout layout;
@@ -809,7 +831,7 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     OggComments comments;
     int ogg = !movie && info->format == AUDIO_CONTAINER;
     AudioHeader header = atrac ? audio_atrac(file, &layout) :
-                         info->format == AUDIO_AAC ? m4a_header(file, &tags, NULL) :
+                         info->format == AUDIO_AAC ? m4a_header(file, &tags, NULL, NULL) :
                          info->format == AUDIO_WMA ? audio_wma(file, &tags) :
                          movie ? matroska_header(file, &tags, NULL) :
                          ogg ? audio_ogg(file, &comments) :
@@ -838,8 +860,8 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     }
     /* OMA can use lowercase ea3 in place of the ID3 signature. The other readers can look up
      * credits after audio_probe has verified their file signatures. */
-    if (info->format == AUDIO_MP3 || info->format == AUDIO_ADTS ||
-        info->format == AUDIO_AT3 || info->format == AUDIO_AT3PLUS) {
+    if (info->format == AUDIO_MP3 || standalone_aac ||
+        (atrac && info->format != AUDIO_AT1)) {
         /* Keep the filename if we cannot rewind to the ID3 header. */
         if (!fseek(file, 0, SEEK_SET)) read_tags(info, file, cancelled, credits);
     } else if (header.rate && tagged) {
@@ -850,16 +872,19 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
         if (tags.artist[0]) strcpy(info->artist, tags.artist);
         /* Without an album tag the folder name still identifies this record. */
         if (tags.album[0]) strcpy(info->album, tags.album);
-    } else if (header.rate && (info->format == AUDIO_FLAC || info->format == AUDIO_WAV)) {
-        /* MiniDisc keeps the filename. Some encoders put a generic
-         * test label in every AEA file, hiding the real title. */
-        /* A recognized WAV or FLAC can still have no credits at all. */
+    /* Read credits only for a verified WAV or FLAC. A change of sample
+     * precision affects the decoder but leaves the RIFF text intact. */
+    } else if (header.rate && (info->format == AUDIO_FLAC || info->format == AUDIO_WAV ||
+                               info->format == AUDIO_WAV_FFMPEG)) {
+        /* Missing credits leave the existing filename and folder in place. */
         find_credits(info, file, credits);
     }
     /* The information panel can seek freely until this handle closes. */
     if (extra) {
         extra->matroska = movie;
-        read_properties(file, info, extra, header, width);
+        /* A damaged header leaves layout uninitialized. Lend its address
+         * only for this call and only after a successful ATRAC probe. */
+        read_properties(file, info, extra, header, width, atrac && header.rate ? &layout : NULL);
     /* For playback without TLEN, try Info, Xing or VBRI before closing.
      * Skip obsolete selections and never divide by an unknown rate. */
     } else if (info->format == AUDIO_MP3 && info->rate && !info->duration &&

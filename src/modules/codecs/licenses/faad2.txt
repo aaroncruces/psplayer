@@ -8,3 +8,8 @@ The unmodified library is licensed under the GNU General Public License
 version 2 or later. See faad2-GPLv2.txt and faad2-2.11.2.tar.gz.
 The YAPMP adapter and build recipe are src/modules/codecs/aac_main.c and
 src/modules/codecs/faad.mk in the YAPMP source tree.
+
+The separate codecs/ssr.prx uses the same archive with YAPMP changes
+to the parser and per-channel storage. See src/modules/codecs/ssr.patch
+and ssr_synthesis.c for the new long-window reconstruction. The original
+archive remains unchanged. The PC fixture encoder reads FAAD2 tables.

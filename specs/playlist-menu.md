@@ -387,7 +387,7 @@ Never reset a test session while Sony's keyboard owns the screen.
 
 ## Function review
 
-### [`suggest_name`](../src/screens/playlist_menu.c#L102)
+### [`suggest_name`](../src/screens/playlist_menu.c#L106)
 
 Playlist 03 can sort before Playlist 2. Compare the numbers themselves so the proposed filename is still 04.
 
@@ -416,7 +416,7 @@ static void suggest_name(void) {
 
 </details>
 
-### [`open_keyboard`](../src/screens/playlist_menu.c#L128)
+### [`open_keyboard`](../src/screens/playlist_menu.c#L132)
 
 Opening the keyboard can span several frames. Start its POWER guard
 before making the request. On failure start the last 500 ms immediately.
@@ -467,7 +467,7 @@ static void open_keyboard(void) {
 
 </details>
 
-### [`accept_name`](../src/screens/playlist_menu.c#L227)
+### [`accept_name`](../src/screens/playlist_menu.c#L231)
 
 Try Jazz.m3u. The player supplies its own suffix, so the resulting name is Jazz.m3u8. A slash would choose a different directory and is rejected.
 
@@ -525,7 +525,7 @@ static void accept_name(void) {
 
 </details>
 
-### [`playlist_menu_overlay`](../src/screens/playlist_menu.c#L281)
+### [`playlist_menu_overlay`](../src/screens/playlist_menu.c#L285)
 
 The first status past initialization starts the last 500 ms of
 protection. Clearing the pending flag keeps later frames from restarting
@@ -558,7 +558,7 @@ void playlist_menu_overlay(void) {
 
 </details>
 
-### [`playlist_menu_active`](../src/screens/playlist_menu.c#L341)
+### [`playlist_menu_active`](../src/screens/playlist_menu.c#L345)
 
 An error message has no choices but still owns the buttons. This check keeps Cross from starting the row underneath.
 
@@ -573,7 +573,12 @@ int playlist_menu_active(void) {
 
 </details>
 
-### [`playlist_menu_update`](../src/screens/playlist_menu.c#L640)
+### [`playlist_menu_update`](../src/screens/playlist_menu.c#L684)
+
+Up on the first command selects Exit in one step. The one-choice
+confirmation has nowhere to move. Song information uses the same
+calculation for the first line in the panel. For 15 fields, Down from
+9–15 returns to 1–7 instead of leaving blank space at the bottom.
 
 In a saved mix, choice 2 opens the details. After scrolling ten lines, Back must return to choice 2. Restoring the scroll offset as the menu choice would leave no command selected.
 
@@ -633,11 +638,9 @@ int playlist_menu_update(unsigned int actions, int row, int active) {
             return 1;
         }
         int before = choice;
-        /* Stop with the last field visible at the bottom of the panel.
-         * Cross cannot leak through and start the highlighted song. */
-        if ((actions & ACTION_UP) && choice) --choice;
-        /* Down reveals another row only if one remains below the window. */
-        else if ((actions & ACTION_DOWN) && choice + INFO_VISIBLE < line_count) ++choice;
+        /* A panel with 17 lines and 7 visible has 11 possible starting
+         * lines. Wrap between 0 and 10 to avoid a half-empty last page. */
+        choice = controls_list_row(actions, choice, 0, line_count - INFO_VISIBLE + 1);
         return before != choice;
     }
     /* No action can release a borrowed filename early. */
@@ -710,12 +713,9 @@ int playlist_menu_update(unsigned int actions, int row, int active) {
         else if (page == REPEAT_OPTIONS) last = REPEAT_ONE;
         /* Every destructive operation offers Cancel and one action. */
         else if (page == REPLACE_LIST || page == DELETE_LIST || page == SHUFFLE_LIST) last = 1;
-        /* Stop at either edge. Up wins on contradictory input. */
-        if (actions & ACTION_UP) choice -= choice > 0;
-        else {
-            /* Down adds zero on the final row. */
-            choice += choice < last;
-        }
+        /* The helper takes an exclusive end. A lone confirmation has
+         * last equal to zero, so holding either arrow leaves it alone. */
+        choice = controls_list_row(actions, choice, 0, last + 1);
         return choice != before;
     }
     /* Shoulders, transport keys and Right cannot confirm an edit. */
@@ -915,7 +915,7 @@ int playlist_menu_update(unsigned int actions, int row, int active) {
 
 </details>
 
-### [`playlist_menu_finish`](../src/screens/playlist_menu.c#L975)
+### [`playlist_menu_finish`](../src/screens/playlist_menu.c#L1014)
 
 The worker can reject a duplicate. Only the proposed name is released on that path. The original playlist and highlight survive.
 
@@ -974,7 +974,7 @@ int playlist_menu_finish(int result, int row) {
 
 </details>
 
-### [`playlist_menu_render`](../src/screens/playlist_menu.c#L1036)
+### [`playlist_menu_render`](../src/screens/playlist_menu.c#L1075)
 
 Seven detail lines and six action slots share the same panel. The detail branch advances y and skips the action drawing code. Without that skip, the seventh line would read past the six pointers.
 
@@ -1385,7 +1385,7 @@ int file_worker_edit(PlaylistRequest request) {
 
 </details>
 
-### [`file_browser_edit_done`](../src/screens/file_browser_screen.c#L973)
+### [`file_browser_edit_done`](../src/screens/file_browser_screen.c#L970)
 
 Deleting the last mix may remove both headings. Fit the highlight using the new line numbers before drawing again.
 
@@ -1428,7 +1428,7 @@ int file_browser_idle_allowed(void) {
 
 </details>
 
-### [`playlist_menu_typing`](../src/screens/playlist_menu.c#L354)
+### [`playlist_menu_typing`](../src/screens/playlist_menu.c#L358)
 
 The PSP draws white keys over the frame. Give it a dark surface every turn, even when no keys are pressed. After shutdown the next player reading belongs to the menu.
 
@@ -1443,7 +1443,7 @@ int playlist_menu_typing(void) {
 
 </details>
 
-### [`submit_edit`](../src/screens/playlist_menu.c#L177)
+### [`submit_edit`](../src/screens/playlist_menu.c#L181)
 
 Jazz must have a catalog slot before the worker creates a file. Delete uses an existing slot, so the menu lends its path until the worker replies.
 
@@ -1609,7 +1609,7 @@ close_file:
 
 </details>
 
-### [`playlist_menu_song`](../src/screens/playlist_menu.c#L310)
+### [`playlist_menu_song`](../src/screens/playlist_menu.c#L314)
 
 Highlight B.mp3 from a mix while A.mp3 plays. The menu copies B’s full path immediately. Even if A ends while you decide, Cross still saves B.
 
@@ -1721,7 +1721,7 @@ int folder_queue_add_local(const char *path, const MusicEntry *entry) {
 
 </details>
 
-### [`destination_index`](../src/screens/playlist_menu.c#L367)
+### [`destination_index`](../src/screens/playlist_menu.c#L371)
 
 If A.m3u comes first, B.m3u8 is still choice zero for Replace. The returned index points to B.
 
@@ -1747,7 +1747,7 @@ static int destination_index(int wanted) {
 
 </details>
 
-### [`file_browser_sync_queue`](../src/screens/file_browser_screen.c#L1011)
+### [`file_browser_sync_queue`](../src/screens/file_browser_screen.c#L1008)
 
 Switch from Browse back to the open shortcut. It must use the new private rows even if Browse still shows the original album.
 
@@ -1770,7 +1770,7 @@ void file_browser_sync_queue(void) {
 
 </details>
 
-### [`file_browser_refresh_mix`](../src/screens/file_browser_screen.c#L1031)
+### [`file_browser_refresh_mix`](../src/screens/file_browser_screen.c#L1028)
 
 A confirmed append to Walk refreshes the saved list view. The running queue remains on its protected rows.
 
@@ -2246,7 +2246,7 @@ close_mix:
 
 </details>
 
-### [`checkShuffle`](../tests/ppsspp-navigation.mjs#L2177)
+### [`checkShuffle`](../tests/ppsspp-navigation.mjs#L2207)
 
 A saved list can change while its original songs play independently. The test compares exact bytes after Cancel and after each save. A second launch starts on the shuffled tone, plays the last short clip and checks for the tone again.
 The third launch checks the Spanish menu, cancels an edit, skips to a
@@ -2267,9 +2267,9 @@ async function checkShuffle() {
     await delay(500);
     if (single) {
         assert.match(before, /^loop=one$/m);
-        await capture('repeatOnePlayer', 'fba5df9c97612f1bc05a3820f2ac654fd304f888030cae08b970367560cd9ea2');
+        await capture('repeatOnePlayer', '53ce45299bd8335bd58f10bedb492f5d06b273305f4e3584197843a470cb43b5');
         for (const key of ['start', 'down', 'cross']) await press(key);
-        await capture('repeatSpanish', 'ec183be003eb61b0418a93be7e5ea82f6d8f0469faf46be70fa9b5c5c569f6ef');
+        await capture('repeatSpanish', 'a3a49b91b24448c4e30bfd67cd29bc62f8b23e5c182da349d5af43bffa448a23');
         // Preview Off, then cancel back to the parent without applying it.
         for (const key of ['up', 'up', 'circle', 'start', 'cross', 'right']) await press(key);
         // Moving off the tone releases it once. Wait for two more clean
@@ -2307,7 +2307,7 @@ async function checkShuffle() {
     } else {
         // The restored shortcut is first. Its final song lasts at most six seconds.
         await press('rtrigger');
-        await capture('restoredLoop', 'b26b41a6eaa6d64e61bf4f60872c6e021a5b61cb42b0f2c0e11c7da51a21a177');
+        await capture('restoredLoop', '351190fb07b69427c086a30430cde3d580938386cbc00ac93e89c0dbe87649b1');
         for (const key of ['up', 'cross', 'down', 'down', 'down', 'cross']) await press(key);
         for (let i = 0; i < 150 && !releases(); ++i) await delay(100);
         await delay(350);
@@ -2335,7 +2335,7 @@ async function checkShuffle() {
 
 </details>
 
-### [`context_rows`](../src/screens/playlist_menu.c#L578)
+### [`context_rows`](../src/screens/playlist_menu.c#L622)
 
 On a song in Browse count Add, Information and Exit. Inside a saved playlist count Remove too. Drawing and navigation ask the same function for these labels so their last row always agrees.
 
@@ -2382,7 +2382,7 @@ static int context_rows(const char **rows) {
 
 </details>
 
-### [`playlist_menu_exit`](../src/screens/playlist_menu.c#L621)
+### [`playlist_menu_exit`](../src/screens/playlist_menu.c#L665)
 
 Try Back at the second Exit. The saved parent restores the highlighted command. Opening directly from Settings records CLOSED, so Back reveals Settings without losing its cursor.
 

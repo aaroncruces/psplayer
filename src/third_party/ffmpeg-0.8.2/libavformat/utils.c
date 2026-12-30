@@ -529,8 +529,17 @@ int av_probe_input_buffer(AVIOContext *pb, AVInputFormat **fmt,
             continue;
         }
 
-        /* read probe data */
-        buf = av_realloc(buf, probe_size + AVPROBE_PADDING_SIZE);
+        /* YAPMP, 2026-12-30. An unrecognized recording can make this
+         * search grow to 1 MiB on a PSP with a 2 MiB decoder heap.
+         * Keep the old allocation until the larger one succeeds. */
+        unsigned char *larger = av_realloc(buf, probe_size + AVPROBE_PADDING_SIZE);
+        if (!larger) {
+            /* The old buffer still belongs to this search. Release it
+             * and report failure before reading or padding through NULL. */
+            av_free(buf);
+            return AVERROR(ENOMEM);
+        }
+        buf = larger;
         if ((ret = avio_read(pb, buf + buf_offset, probe_size - buf_offset)) < 0) {
             /* fail if error was not end of file, otherwise, lower score */
             if (ret != AVERROR_EOF) {

@@ -145,7 +145,7 @@ The player reads the full clock from an explicit HE description.
 Its on-demand module lends two banks of 2,048 pairs × 4 bytes
 each. The player counts 2,048 pairs per packet when seeking. A half-rate ADTS
 header alone cannot distinguish plain AAC-LC from an implicit HE
-extension. Avoid guessing from the sample rate.
+extension. The [implicit reader](implicit-he.md) checks the opening packet to avoid guessing from the sample rate.
 
 ## Functions
 

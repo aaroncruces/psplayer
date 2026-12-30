@@ -10,7 +10,7 @@ installed packages. For example, ñ takes two bytes in the INI and only
 one cell when drawing Español. The file-level checks also compare the
 release POWER guard with the PSPLink binary and verify that the
 installed adapter imports the matching service. The package checks
-include the v0.3 Game menu title, all 19 PRXs, the FDK and FAAD2 notices and both source archives in each tree.
+include the v0.3 Game menu title, all 22 PRXs, the FDK and FAAD2 notices and both source archives in each tree.
 
 ## `tests/check-build.py`
 

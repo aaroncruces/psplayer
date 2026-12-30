@@ -37,8 +37,8 @@
  * @brief Apply one new Settings button press.
  *
  * Use the action from controls_read(). Cross and Right both arrive as
- * Confirm. Cancel with Circle or Left. Up at the top and Down at the
- * bottom leave the highlight where it is. Main handles L and R itself.
+ * Confirm. Cancel with Circle or Left. Up from the first row goes to
+ * the last and Down returns to the first. Main handles L and R itself.
  *
  * @param action One InputAction value, or zero for no new press.
  * @return 1 if the view needs a new picture, 0 when nothing changed.

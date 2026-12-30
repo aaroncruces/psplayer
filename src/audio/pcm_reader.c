@@ -15,9 +15,11 @@
  * The first WMA v2 selected on a Memory Stick starts Sony's file reader
  * and the player's audio mode helper. Those services last until sleep
  * or exit. Each song still returns its own decoder and two output rows.
- * A stereo 16-bit WAV goes straight into the output bank. For mono
- * or 24-bit WAV, read_wave converts a small part at a time on the
- * audio thread. Its temporary storage lasts only for that call.
+ * Stereo 16-bit WAV goes straight into the output bank. For 16-bit
+ * mono or 24-bit WAV, read_wave converts a small part at a time on the
+ * audio thread. Its temporary storage lasts only for that call. For
+ * unsigned 8-bit and float32 WAV the worker instead borrows ffmpeg.prx.
+ * That module owns the conversion buffer until the player unloads it.
  * MP3 borrows the same loader. Its hardware adapter supplies its own rows.
  *
  * Closing the song and unloading the module are different operations.
@@ -70,7 +72,9 @@ static int atrac_loaded;  /* Release Sony's ATRAC service before the base librar
 static AtracLayout track; /* Packet size and remaining count for this recording. */
 static AtracDecoder atrac; /* Owned by at1.prx or at3.prx, valid until a successful stop. */
 static FILE *lengths, *music; /* Shared music cursor and additional M4A table cursor. */
-static unsigned int adts_hz; /* Zero for M4A. Standalone AAC fixes this on open. */
+/* Only the audio worker owns the first standalone header. Its rate
+ * stays zero for M4A. Later ADTS packets must match it until Close. */
+static AudioHeader adts;
 static M4aStream stream;  /* Packet counts for the one song the worker owns. */
 static AacDecoder aac;    /* Input, decoder and output addresses expire at module stop. */
 static SceUID module_id = -1; /* Negative means the PSP owns no module for us. */
@@ -400,9 +404,9 @@ failed:
  * @brief Find the start or bookmark in M4A, audio MP4 or standalone AAC.
  *
  * A resume at 10 seconds and 44,100 pairs per second starts at packet
- * 430 for AAC-LC, Main or LTP, 215 for HE. Each HE packet covers twice as many
- * output samples. M4A and MP4 keep a size table. Standalone ADTS
- * still accepts only LC and walks the earlier headers in order.
+ * 430 for AAC-LC, Main, SSR or LTP, 215 for HE and 861 for LD or ELD. Each short
+ * packet covers 480 or 512 pairs while HE covers 2,048. M4A and MP4 keep a size table. Standalone ADTS
+ * uses 1,024 pairs for LC, Main and LTP and walks earlier headers in order.
  * A mono HE v1 song takes the same number of packets as a stereo one.
  * Pass the core count without changing that timing. HE v2 also
  * has a mono core, but its dedicated module rebuilds stereo. It uses
@@ -420,19 +424,31 @@ static int open_aac(const char *path, AudioFormat format, unsigned int second) {
     /* Without compressed music there is no reason to load a module. */
     if (!music) return -1;
     AudioHeader header;
-    AudioFormat profile = AUDIO_AAC; /* ADTS accepts only the LC layout. */
+    /* Keep one startup message on the stack. An empty tail tells
+     * the loader to send only the original fields to ordinary AAC.
+     * ELD with SBR and xHE need the original file settings. */
+    AacFileLink startup = {0};
+    unsigned int warmup = 0; /* Only a mid-song xHE start needs earlier audio. */
+    int short_frame = 0; /* Only low-delay M4A or MP4 can request 480 pairs. */
+    AudioFormat profile = AUDIO_AAC; /* LC uses the hardware adapter. */
     /* Standalone files carry one size in front of each packet. */
     if (format == AUDIO_ADTS) {
         header = audio_probe(music, format);
         /* Only a verified header leaves us at the first packet. */
         if (!header.rate) goto failed;
-        adts_hz = header.rate;
-        unsigned int skip = (uint64_t)second * header.rate / CODEC_PAIRS;
+        adts = header;
+        /* The ADTS wrapper disappears before decoding. Give each
+         * module the same profile it would receive from the MP4 reader. */
+        if (header.codec != AUDIO_ADTS) profile = header.codec;
+        /* At 48 kHz a ten-second HE bookmark skips 234 packets.
+         * Using the LC size would skip 468 and nearly double the time. */
+        unsigned int pairs = profile == AUDIO_HE1 || profile == AUDIO_HE2 ? AAC_HE_PAIRS : CODEC_PAIRS;
+        unsigned int skip = (uint64_t)second * header.rate / pairs;
         /* Advance one whole packet per iteration. Stop before the packet
          * containing the saved second. A new song needs no extra reads. */
         for (unsigned int i = 0; i < skip; ++i) {
             /* A short or damaged stream cannot satisfy this bookmark. */
-            if (adts_packet(music, adts_hz, NULL) <= 0) goto failed;
+            if (adts_packet(music, &adts, NULL) <= 0) goto failed;
         }
     } else {
         /* M4A and MP4 store sizes elsewhere. This second cursor
@@ -440,28 +456,54 @@ static int open_aac(const char *path, AudioFormat format, unsigned int second) {
         lengths = fopen(path, "rb");
         /* A failed second open still owes the first handle a close. */
         if (!lengths) goto failed;
-        header = m4a_header(lengths, NULL, &stream);
+        header = m4a_header(lengths, NULL, &stream, &startup.file_config);
         profile = header.codec;
         unsigned int pairs = profile == AUDIO_HE1 || profile == AUDIO_HE2 ? AAC_HE_PAIRS : CODEC_PAIRS;
+        short_frame = profile == AUDIO_AAC_LD_480 || profile == AUDIO_AAC_ELD_480 ||
+                      profile == AUDIO_AAC_ELD_SBR_480;
+        /* Ten seconds into row 96 means 441,000 pairs. Skip 918
+         * complete packets of 480. Using 512 would skip only 861
+         * and the listener would hear part of the previous second. */
+        if (short_frame) pairs = AAC_LD_SHORT_PAIRS;
+        /* Ordinary LD and ELD still take two packets per LC block. */
+        else if (profile == AUDIO_AAC_LD || profile == AUDIO_AAC_ELD ||
+                 profile == AUDIO_AAC_ELD_SBR) pairs = AAC_LD_PAIRS;
         uint64_t skip = (uint64_t)second * header.rate;
         /* Count complete packets at the full rate. A near-end bookmark
          * would overshoot by a factor of two using the LC divisor for HE. */
         if (!header.rate || skip >= header.frames ||
-            !m4a_position(lengths, music, &stream, skip / pairs)) goto failed;
+            !m4a_position(lengths, music, &stream, skip / pairs,
+                          profile == AUDIO_XHE ? &warmup : NULL)) goto failed;
     }
     /* Our PSP rejected the first predicted band in both Main and LTP.
-     * Select FAAD2 before opening any firmware AAC resources. */
-    if (profile == AUDIO_AAC_MAIN || profile == AUDIO_AAC_LTP) {
+     * ER LTP changes the packet layout but needs the same prediction.
+     * Load FAAD2 only for these songs and skip firmware AAC allocation. */
+    if (profile == AUDIO_AAC_MAIN || profile == AUDIO_AAC_LTP ||
+        profile == AUDIO_AAC_ER_LTP || profile == AUDIO_AAC_ER_LTP_VCB) {
         strcpy(module_name, "aac_main.prx");
-    } else if (profile == AUDIO_HE2) {
-        /* The Media Engine centers v2. FDK restores stereo. */
+    } else if (profile == AUDIO_AAC_SSR) {
+        /* Firmware rejects the first gain change. Load the four-band
+         * worker only for SSR and release it on the usual close path. */
+        strcpy(module_name, "ssr.prx");
+    } else if (short_frame || startup.file_config.size || profile == AUDIO_HE2 || profile == AUDIO_AAC_LD || profile == AUDIO_AAC_ELD) {
+        /* The PSP centers v2 and rejected the first low-delay packet.
+         * xHE also failed on hardware. All four profiles share one FDK module. */
         strcpy(module_name, "he2.prx");
     } else {
-        /* AAC-LC and HE v1 still need the firmware before aac.prx can
+        /* LC, HE v1, ER LC and Scalable need the firmware before their modules can
          * resolve its imports. On failure close both file handles. */
         if (sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC) < 0) goto failed;
         av_loaded = 1;
-        strcpy(module_name, "aac.prx");
+        /* Only ER LC and Scalable need packet translation. Load one adapter
+         * for this track. Its tables disappear on the same close path as LC. */
+        if (profile == AUDIO_AAC_ER_LC || profile == AUDIO_AAC_ER_VCB)
+            strcpy(module_name, "er_lc.prx");
+        /* Both base layers can use Sony AAC once the adapter moves
+         * the shared window and each channel's sound into LC order. */
+        else if (profile == AUDIO_AAC_SCL || profile == AUDIO_AAC_ER_SCL)
+            strcpy(module_name, "scalable.prx");
+        /* Ordinary AAC and HE still load the smaller original module. */
+        else strcpy(module_name, "aac.prx");
     }
     module_id = package_load(module_path, sceKernelLoadModule);
     /* Missing or damaged AAC code leaves the selected song visible in error. */
@@ -470,12 +512,25 @@ static int open_aac(const char *path, AudioFormat format, unsigned int second) {
      * the single channel stored in its core. For LC and v1 the file
      * and the displayed channel count agree. */
     unsigned int channels = (profile == AUDIO_HE2 || header.mono) ? 1u : 2u;
-    AacLink link = {AAC_LINK_VERSION, header.rate, &aac, profile, channels};
+    startup.base = (AacLink){AAC_LINK_VERSION, header.rate, &aac, profile, channels};
+    /* The PSP copies exactly this many bytes. Sending the extended
+     * size to LC, for example, would make its module reject startup. */
+    unsigned int length = startup.file_config.size ? sizeof(startup) : sizeof(startup.base);
     int status = -1; /* Require the input, output and decoder addresses. */
-    int result = sceKernelStartModule(module_id, sizeof(link), &link, &status, NULL);
+    int result = sceKernelStartModule(module_id, length, &startup, &status, NULL);
     started = result >= 0 && status == 0;
-    /* The worker can now submit the first packet without another open. */
-    if (started && aac.packet && aac.decode && aac.banks) return header.rate;
+    /* The first silent decode already needs a valid input and output bank. */
+    if (!started || !aac.packet || !aac.decode || !aac.banks) goto failed;
+    /* A bookmark inside an xHE chunk depends on earlier audio. Feed
+     * one packet per iteration into the idle first bank, without a
+     * speaker submission. Stop immediately on damage or lost history. */
+    for (unsigned int i = 0; i < warmup; ++i) {
+        int bytes = m4a_packet(lengths, music, &stream, aac.packet);
+        /* Never play from a different time after a failed warm-up. */
+        if (bytes <= 0 || aac.decode(aac.banks[0], bytes) != CODEC_PAIRS) goto failed;
+    }
+    /* The next packet contains the requested second. */
+    return header.rate;
 failed:
     /* Both files and any partial module reservation belong to this open.
      * No speaker block has been submitted, so immediate close is safe. */
@@ -499,7 +554,7 @@ static int read_aac(int16_t *out) {
     for (int attempt = 0; attempt < 8; ++attempt) {
         /* Both readers supply one raw block. The module adds a fresh
          * seven-byte header only for the hardware HE v1 decoder. */
-        int bytes = adts_hz ? adts_packet(music, adts_hz, aac.packet) :
+        int bytes = adts.rate ? adts_packet(music, &adts, aac.packet) :
                               m4a_packet(lengths, music, &stream, aac.packet);
         /* A clean end before any result on this call is normal. An
          * incomplete packet or a stream ending in warm-up is an error. */
@@ -525,7 +580,7 @@ void pcm_close(void) {
     /* The music cursor has its own independent file handle. */
     if (music) fclose(music);
     lengths = music = NULL;
-    adts_hz = 0; /* A following M4A must use its own size table. */
+    adts = (AudioHeader){0}; /* A following M4A must use its own size table. */
     /* Even a malformed WAV can have an open file. Release it before retrying. */
     if (wave) fclose(wave);
     wave = NULL;
@@ -543,6 +598,8 @@ void pcm_close(void) {
  * At 48 kHz a five-second bookmark skips 240,000 frames. A mono
  * 24-bit WAV uses three bytes per frame, so we move 720,000 bytes
  * past the data header. Its stereo equivalent needs twice that distance.
+ * For a float or unsigned byte WAV, send the saved second to the shared
+ * decoder. It owns its own file and performs its own seek.
  *
  * @param path Full filename borrowed only while opening.
  * @param format Reader selected by decoder_open.
@@ -555,10 +612,27 @@ int pcm_open(const char *path, AudioFormat format, unsigned int second) {
     /* One Sony reader handles all three generations. The file contents
      * determine which one gets requested from the firmware. */
     if (format == AUDIO_AT1 || format == AUDIO_AT3 || format == AUDIO_AT3PLUS) return open_atrac(path, second);
-    /* AAC loads one module per song. Main, LTP and v2 own a CPU thread. */
+    /* AAC loads one module per song. Main, LTP, SSR, LD, ELD and v2 own a CPU thread. */
     if (format == AUDIO_AAC || format == AUDIO_ADTS) return open_aac(path, format, second);
     /* Native WMA v2 delivers its own blocks, so it never uses the WAV/FLAC banks. */
     if (format == AUDIO_WMA) return open_wma(path, second);
+    AudioHeader header = {0}; /* Only a direct WAV needs this for seeking below. */
+    /* Inspect the selected file once, even if its badge has not loaded.
+     * A normal 16-bit WAV keeps this handle at the first sample. */
+    if (format == AUDIO_WAV) {
+        wave = fopen(path, "rb");
+        /* A missing file has no trustworthy fallback. */
+        if (!wave) return -1;
+        header = audio_wave(wave, &wave_bytes);
+        /* An unsigned byte or float needs a different conversion. Hand
+         * ownership back before FFmpeg opens its own stream, so a failed
+         * module load leaves neither a file nor a direct reader behind. */
+        if (header.codec == AUDIO_WAV_FFMPEG) {
+            fclose(wave);
+            wave = NULL;
+            format = header.codec;
+        }
+    }
     int software = format == AUDIO_FLAC || format == AUDIO_VORBIS || format == AUDIO_OPUS;
     /* All fallback formats fill the same pair of speaker banks. */
     software = software || audio_uses_ffmpeg(format);
@@ -575,10 +649,6 @@ int pcm_open(const char *path, AudioFormat format, unsigned int second) {
     }
     /* Never interpret an unknown compressed format as raw samples. */
     if (format != AUDIO_WAV) return -1;
-    wave = fopen(path, "rb");
-    /* No handle means there is nothing to close. */
-    if (!wave) return -1;
-    AudioHeader header = audio_wave(wave, &wave_bytes);
     /* Count time in frames first. Widen before multiplying so an
      * out-of-range bookmark cannot wrap to the start of the song. */
     uint64_t skip = (uint64_t)second * header.rate;

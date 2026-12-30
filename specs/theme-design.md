@@ -921,7 +921,7 @@ void theme_cache_select(void) {
 
 </details>
 
-### [`checkDarkMode`](../tests/ppsspp-navigation.mjs#L2795)
+### [`checkDarkMode`](../tests/ppsspp-navigation.mjs#L2827)
 
 The first run fills a new cache. Before the Spanish restart the shell gives each key an old date. A rewritten key would have a modern date even if the picture bytes happened to match. Compare both the dates and every packed page, then check the visible tabs and song menu. The last run hides one required icon and expects Classic.
 
@@ -947,44 +947,44 @@ async function checkDarkMode() {
     // pixels. A missing note must restore the very same Classic frame.
     const references = {
         dark_mode: {
-            enPlayer: '091457ff27eb9fcab6dc1143ec716d0511f9a8c12a37ba49dba12cf5450e99ba',
-            enPlaylist: '4881e9c18e46e0042e49823ad9c2380e5c303d188d6ca30cda5727d2b76d338d',
-            enBrowse: '7cbd0ddec2782c1df73223e05e474203f58bdd780b2f2ce754271288eb202e95',
-            enMenu: '7aa1270257b7db7059e85c9fdaa44d237b71e6c1f4f44e21511b747fab5556a4',
-            enSettings: '43f1ccafde977628fdf6f56eea42ab313b54aae15d526e508a6cfd991879b942',
-            esPlayer: '1ab1db4dddbe6918d5afd22b830d34bc75376272633b6f30ee845267aa0d8f59',
-            esPlaylist: '7562d8843ff1ddb29d5a8793a2c68dd34dd3c9e5c17ef3ec32c4d2a743b9773e',
-            esBrowse: 'dcd3fe89e3ef2d05e683781738bec5002963979c04c7f73715894150143b710f',
-            esMenu: '0aa8773f6b0f18c5acd8e128c4c600229bf84f1c8fc945acbf4885c8ae141720',
-            esSettings: '360d5d07633009ee8226135aeb1ad9a8e12628db70c770867e6c6931483e135d',
+            enPlayer: 'e9caddca22d8b514d87d40337973a3ea44a87667dfe334c2af08566e88780db0',
+            enPlaylist: '7e1edf8276fa87f70fce611f2fb9fa26369b5a668ca406c5a0e51f05cc13287d',
+            enBrowse: '9d9730267c603694ebc43d187aef02f6819506650e221bb9f5d0e585712ed142',
+            enMenu: '60f0649586a62b767614c7aaaa671a2fa1d8b228dbaed45d44e05672151b3c57',
+            enSettings: '7411d57835ecb9ac4d8b2674149d12a1e49e159ebb0511afcb81bc876fbe6122',
+            esPlayer: '5ba6478aff8218c9e98564efe38974ef48385556f102de82a97d82c97f4d4a78',
+            esPlaylist: '7afbfec3aa776cd6c6bdf5444fc12ead9f15ecfc42670078385799519f5c6ef7',
+            esBrowse: 'a2078cf93d85528d9e8cbae846d72263a33844591e7d366150ecbf5aee538e93',
+            esMenu: '6356e02fb4ccf23139d4744d6bbff276a3d0e4ec71d362f9e462a22886f049a6',
+            esSettings: 'dbc85c6c3acd87256d035ac39917d0437c49d76b64615d0467172d26b11f4ebf',
         },
         schwarzwalder: {
-            enPlayer: '5aa99236bdad42fcf385cc8428d487416045ebc25aa95a7c8ddda30b7754e69b',
-            enPlaylist: 'a5d69fcec64d121763e1cc7b6c858622992c7f03a1ebb25d44bf713687d03461',
-            enBrowse: 'aa5a439e5f7fd94f05da9d9ccfd1529f21212702550b3a11b4226f9063540c4d',
-            enMenu: '131631bd6274449bb03ae38124aced57015a4448b8b8db364dc42f1da2e9b6c8',
-            enSettings: '602710bbd8af5007883735d7fd2ca39774cf132c3c1b96247e16065a3752fe4f',
-            esPlayer: 'dfcb3f7c6c17293dea362ed1cf0cb52399dd93c53247cb43771f5f854e322c7d',
-            esPlaylist: '21f280b92c6cea035a9736a1822555aef3c79385a0348c64ca6ef003f513b34a',
-            esBrowse: '3ed4cbf34ca770508ae330bdbe2d6b55946e7d7f922bce43327706e04b63c4a8',
-            esMenu: '95458aa0e5703bbf1c447535033b222e637f4cb0c0eaa739f2bff63e10dbd30a',
-            esSettings: '9a5234f7220bfc7fe0c2c45fbd49ce879185929572c4df4702855c44f9e5b245',
+            enPlayer: 'd275f906f48e1bba8c4015150c25ec0b5265e92d639371ee65dea06567b3f15b',
+            enPlaylist: '39496e9c214ae4539a4970f7d3135501df283d700b20e4e2e6805eae9557866c',
+            enBrowse: '49e06156762fb2c08bcf5bdeebba7f43cea05f841ca57de6bae4e2f0171601d8',
+            enMenu: '35404994daf519e743296ce5961cdcb49f1e421d1d8ff3ad5afcacfd84d6c56a',
+            enSettings: '3b2d17d8eb83a8938b056002dd68520864a702a360956d5fcf97741dd3a22cf7',
+            esPlayer: '1177adb3a0dfcac38e31ffeb047abbbf7f760c0fed6c48542c88b3af14032852',
+            esPlaylist: 'baaaea30d1ade6a1ad28e069c15cef5acb7a09cbfc6eb92f4bb8df18c3dd4175',
+            esBrowse: 'c4cb4856d94d5dd1fd4ddc5b12a31dbe7fd369d367f8ce85f93d615d978a37e8',
+            esMenu: 'fe3aae2f81cb13d490523b8c29b502636240f3884bbc77ca931bd24cf198d26c',
+            esSettings: '072c46829ad648014c7173bb171d9276e6ee40f9506864de4adf81d608f6224b',
         },
         schwarzwalder_black: {
-            enPlayer: '3d3824355097b8cfa04329642dc3415fbbc614f8888599af261aaea700963265',
-            enPlaylist: '2d45e76c8381d80238a33a4f3f13c62b0cdcefe6838682e3865d3b169b32186a',
-            enBrowse: '941ff0a0b0ef736700d6e644480cf3e71dd2c0fa7c51bc26b363ffbb55c9401d',
-            enMenu: '7d1687b0535a3796320eff65e695e1c1f686710176f742f6a8d8412f784a6fbb',
-            enSettings: '5e1aee9943c2cc2e792e7f9c9d6bde4ed70df7dc97c42a8e06ecc83d4c66fd12',
-            esPlayer: 'd6dfe9d1aa12e2ff9d72ee46ea0d447216e2a786d26d552bc296ab9d27617d14',
-            esPlaylist: '7f1d06c317c70f4fc9616254233e5eceb0628b2af554fa85451f20ac2c443a8e',
-            esBrowse: '303415557fa3043c11cdd0b817dcafde9b9cb8db7fdeb1d19c42c58ddff372b8',
-            esMenu: '5ac99a8ebc8bc7c9c37e25ab3f507b12f17952dd2f0beed055743e01cc1ca2a6',
-            esSettings: '897ca6353b3dfe5ba9d8fce8b6ecc0eea5b64ada68588f4793726a81558f47cd',
+            enPlayer: '7b3eb92f0f42f128f39802c94942368b4716e4e89a8c41084933f1f5b717ee87',
+            enPlaylist: '95db6758682f815430afec441387f8072888f2ef58afc33129cdabc927c00e12',
+            enBrowse: '8cbf75a865b28d812b79cc67833ff6884ef0fe8a6f86284313bf39050f77a798',
+            enMenu: '988bd7a98fa5133b964999c06aa869aac6ed79f291475e79c626744358fc2441',
+            enSettings: '62633e298cdd61a4699e3140c1ef375334f96c63454d80e68676e7865d71381e',
+            esPlayer: 'f83274fbf09797f5c9925b845efc88140af67119e9c086a799bbc17ac751bcfb',
+            esPlaylist: '9bdab54ff6a3a20fb596fd669d23b7248b249b80670be15f3d8e42f0036e897e',
+            esBrowse: '27b453aa7b38de6d6bbca03d94d3078707b41450171a18c16f0c200bd68f457c',
+            esMenu: 'fa497e199c23bcd137f3689acdaf025061b23c80a084587f2f520d3e791a5049',
+            esSettings: '7454029f6d9b13a53745f7dca42003ba477ad655e73a0be02c1a559e8fc28cbb',
         },
     };
     const frames = mode === 'fallback' ? {
-        fallbackPlayer: '19586545d981fa23039fccebf30cc52bc85d6885b57b172df7083f055bf5219d',
+        fallbackPlayer: 'bb2e4a61af2b25bf6730502f7c31128d4d88cbae3f2af3b098e8d35c705e3d98',
     } : references[requestedTheme];
     await capture(mode + 'Player', frames[mode + 'Player']);
     if (mode !== 'fallback') {
@@ -1006,7 +1006,7 @@ async function checkDarkMode() {
 
 </details>
 
-### [`framebuffer_strip`](../src/lib/graphics/framebuffer.c#L1110)
+### [`framebuffer_strip`](../src/lib/graphics/framebuffer.c#L1113)
 
 Imagine a listener at volume 15. The caller requests 30 columns from a 60-column drawing, so the graphics chip reveals just the left half. The next frame still knows the original width. A missing player sheet returns zero before any draw and the caller uses an ordinary solid bar.
 
@@ -1311,7 +1311,7 @@ void settings_screen_theme_done(int success) {
 
 </details>
 
-### [`checkThemePicker`](../tests/ppsspp-navigation.mjs#L2876)
+### [`checkThemePicker`](../tests/ppsspp-navigation.mjs#L2908)
 
 Start a long tone, cancel a preview, switch during playback and hide a song icon to force a failed switch. Check that both icon margins change together, then compare the saved folder and the Spanish restart.
 
@@ -1326,17 +1326,17 @@ async function checkThemePicker() {
     // Compare the visible marker and notification as well as the GPU
     // pages. A failed switch must leave Current on Dark Mode.
     const screens = {
-        'themeRoot': '1002181c38ed50aec5f4f955e2435da120e3c7aff9fb061e4f52dfe95af08165',
-        'classicCurrent': 'a39c49d1cbbe6b05273634202be3ba09715dede9dcbb6a8bd3da859f27eb7c54',
-        'live-dark_mode': '88ffbba2824b0822c6925995fec5292b92b3bebf4b675b9d181a3622a0011512',
-        'themeFailure': '09459f788081ffc34f9f00f35706d9396f4ff60d3b04879703127ebe285a632b',
-        'live-schwarzwalder': '15450880010f80acd3bbd816e5d721b4abcd9a48bfaa15d54953de51ee3a02b4',
-        'live-schwarzwalder_black': '92f7f8791c765db34ba631d05dc9c578b2891a7b8a1e799905565c26282f7376',
-        'themeApplied': 'd9aa83e8fe13730759b0adf0664e20bf1f0e15060110a01c05e8b5305ad3cdb3',
-        'spanishRoot': '1ba82d95154deba04e6906442271890c36cfa4b0f30cfb8d166a3ae8c0e71430',
+        'themeRoot': '19d65ee0e8873342e94d4449bd82313f80ebada6616e5f8218afee96d08d2737',
+        'classicCurrent': 'bd9cacfa8a9aa265f5507d77587bfaeb14cbeb2b97724f162a809133e249bc7b',
+        'live-dark_mode': '1bf14935a23a48e3f7a96151db6c6388fb5c6f7874c3052d6aaad7cd9c931893',
+        'themeFailure': 'e8abd78bafb47e71e625a09de1f3e2ee9ac8f8612b9ce2f88ba22e2e01c0860c',
+        'live-schwarzwalder': 'c5d10af75d26aa46565d29a5fa783200de5585785efac06f3c869da2277d3191',
+        'live-schwarzwalder_black': '9b5f51eaae736b75075e6de52512d7e5c2ad6c7d7b6ef23951ba499e5be96a1c',
+        'themeApplied': '77fe16c74b5e23ee3e32102182db4b08c5b06e6ce10d4ae370162c759d64001b',
+        'spanishRoot': '5a59bb6289d592b28f13c64ca8be41f701496301a3ed8079c7c4bab38a9529fb',
         // Tema and Actual are Spanish. Classic and Dark Mode still
         // come from the same folder names used by the English picker.
-        'spanishCurrent': 'a4c5d71410d9c35fccd8be608fca3a191295112959e09c5a81f7ec75d3af70fd',
+        'spanishCurrent': 'eaef87f09594eb25e9e6de7d7c8904776c9008ca645e6d26bab476e54646a0c3',
     };
     const cache = root + 'cache/themes/' + activeTheme + '/colors.rgba8888.key';
     for (let i = 0; i < 300 && !existsSync(cache); ++i) await delay(50);

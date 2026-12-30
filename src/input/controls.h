@@ -17,6 +17,8 @@
  * Cross gives Browse a Confirm action. Hold it as an album opens and
  * the next reading has no new action. The highlighted song stays silent.
  * A held button still counts as activity so the folder stays on screen.
+ * Up and Down are the exception to the one-press rule. A short tap moves
+ * one item. Hold the same direction to scroll through a longer album.
  * Right in Browse sends Open Folder, which never selects a song. In
  * Now Playing those same buttons mean play or pause, and next track.
  *
@@ -165,10 +167,29 @@ typedef enum hold_phase {
 HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now);
 
 /**
+ * @brief Choose a neighboring list entry, wrapping at either end.
+ *
+ * Pass the actual row numbers, skipping any headings. For example a
+ * Playlist shortcut uses -1, followed by albums 0 and 1. With first
+ * set to -1 and end set to 2, Up on the shortcut selects album 1.
+ * Call only for list navigation. The player handles song changes separately.
+ *
+ * @param actions Input bits from the main thread. Only Up and Down matter.
+ * @param current Highlighted row, within the range when it is nonempty.
+ * @param first First selectable row, which can be negative.
+ * @param end One beyond the last selectable row.
+ * @return New row or current for an empty list or no single direction.
+ */
+int controls_list_row(unsigned int actions, int current, int first, int end);
+
+/**
  * @brief Read one controller sample for the screen currently in app_state.
  *
  * Call only from the main thread, including while checking for the demo.
  * This keeps a button held during startup from acting on the first screen.
+ * A navigation arrow acts immediately and again after 400 ms, then
+ * every 80 ms at most. Only a fresh press can arm this timer. Holding
+ * a key through HOLD or changing tabs cannot generate a new command.
  * Check the result before using any field. A failed read says nothing
  * about whether the listener released a button. It also cancels any
  * switch change still being checked. HOLD blocks commands immediately.

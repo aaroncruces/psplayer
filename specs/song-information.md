@@ -107,7 +107,7 @@ uses a constant-rate MP3. The removal affects only the generated test file.
 
 ## Function walkthrough
 
-### [`mp3_properties`](../src/audio/track_info.c#L631)
+### [`mp3_properties`](../src/audio/track_info.c#L636)
 
 At 48,000 Hz a packet lasts 1,152 / 48,000 seconds. Multiply by the packet count before rounding. With no frame count the reader keeps the length from the tag if present and makes no claim about the total from the first packet.
 
@@ -189,7 +189,9 @@ static void mp3_properties(FILE *file, TrackInfo *info, SongProperties *extra) {
 
 </details>
 
-### [`read_properties`](../src/audio/track_info.c#L715)
+### [`read_properties`](../src/audio/track_info.c#L721)
+
+Try a 304-byte ATRAC3 packet. The split gives 104 and 7375, allowing the panel to show 104.7375 kb/s without floating point.
 
 Look at a 24-bit FLAC. Its encoded depth is 23. The low bit of byte 20 gives 16 and the upper half of byte 21 gives 7. Adding one restores 24. A short read leaves the field absent.
 
@@ -198,7 +200,7 @@ Look at a 24-bit FLAC. Its encoded depth is 23. The low bit of byte 20 gives 16 
 
 ```c
 static void read_properties(FILE *file, TrackInfo *info, SongProperties *extra,
-                            AudioHeader header, unsigned int width) {
+                            AudioHeader header, unsigned int width, const AtracLayout *atrac) {
     /* Seeking to the end obtains the size without reading the payload. */
     long size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
     /* Preserve the size even for an unsupported or damaged sound header. */
@@ -213,11 +215,24 @@ static void read_properties(FILE *file, TrackInfo *info, SongProperties *extra,
     else if (!audio_uses_ffmpeg(info->format) ||
              info->format == AUDIO_ALAC || info->format == AUDIO_WMA1 ||
              info->format == AUDIO_WMAPRO || info->format == AUDIO_WMAVOICE ||
-             info->format == AUDIO_MP2) extra->channels = 2;
+             info->format == AUDIO_MP2 || info->format == AUDIO_WAV_FFMPEG) extra->channels = 2;
     /* MP3 has its own counters that exclude attached artwork. */
     if (info->format == AUDIO_MP3) {
         mp3_properties(file, info, extra);
         /* A file-wide average would overwrite the packet measurement. */
+        return;
+    }
+    /* Only ATRAC3 has 1,024 pairs per packet in this family. Multiply
+     * bytes by eight for bits and by ten to retain tenths of a bit/s.
+     * Even 384 × 80 × 44,100 fits in an unsigned 32-bit integer. */
+    if (atrac && atrac->pairs == 1024) {
+        unsigned int tenths = atrac->bytes * 80 * header.rate / atrac->pairs;
+        /* LP4 gives 661,500 tenths. Split into 66 whole kb/s and
+         * 1500 ten-thousandths. The details panel owns both numbers. */
+        extra->kbps = tenths / 10000;
+        extra->kbps_fraction = tenths % 10000;
+        extra->mode = RATE_CONSTANT;
+        /* The estimate below would count tags and round the duration. */
         return;
     }
     /* Only PCM packets have a fixed byte count for every instant. */
@@ -287,7 +302,7 @@ const SongDetails *file_worker_information(void) {
 
 </details>
 
-### [`add_line`](../src/screens/playlist_menu.c#L400)
+### [`add_line`](../src/screens/playlist_menu.c#L404)
 
 The title “A title that wraps past twenty six letters” breaks after “past”. Without a space near the edge it uses the full 26 cells. The next line leaves the label column blank.
 
@@ -332,7 +347,11 @@ static void add_line(const char *label, const char *value) {
 
 </details>
 
-### [`prepare_info`](../src/screens/playlist_menu.c#L443)
+### [`prepare_info`](../src/screens/playlist_menu.c#L447)
+
+For LP4, 1500 fills four places after the decimal point. Dropping the two final zeros leaves 66.15 in English and 66,15 in Spanish.
+
+Open Song information on Kotonoha at row 68. Type 3 selects the dictionary entry for AAC-SSR. Its M4A file still uses the same container as an AAC-LC song.
 
 Highlight row 63 while row 61 plays. The highlighted song reports AAC-LTP inside MP4 and a mono channel. No decoder is needed to get the label. A rejected layout falls through to the existing unsupported-file description.
 
@@ -372,15 +391,28 @@ static void prepare_info(const SongDetails *details) {
         [AUDIO_MP3] = ui.info_mp3, [AUDIO_FLAC] = ui.info_flac, [AUDIO_WAV] = ui.info_wave,
         [AUDIO_WMA] = ui.info_wma, [AUDIO_AAC] = ui.info_aac, [AUDIO_ADTS] = ui.info_aac,
         [AUDIO_AAC_MAIN] = ui.info_main,
-        [AUDIO_AAC_LTP] = ui.info_ltp,
+        [AUDIO_AAC_LTP] = ui.info_ltp, [AUDIO_AAC_LD] = ui.info_ld,
+        [AUDIO_AAC_ELD] = ui.info_eld, [AUDIO_XHE] = ui.info_xhe,
+        /* A shorter packet changes timing within the same profile. */
+        [AUDIO_AAC_LD_480] = ui.info_ld, [AUDIO_AAC_ELD_480] = ui.info_eld,
+        /* Song information has space to spell out the treble tool. */
+        [AUDIO_AAC_ELD_SBR] = ui.info_eld_sbr, [AUDIO_AAC_ELD_SBR_480] = ui.info_eld_sbr,
+        [AUDIO_AAC_ER_LTP] = ui.info_er_ltp, [AUDIO_AAC_ER_LTP_VCB] = ui.info_er_ltp,
+        [AUDIO_AAC_SSR] = ui.info_ssr,
+        [AUDIO_AAC_SCL] = ui.info_scl, [AUDIO_AAC_ER_SCL] = ui.info_er_scl,
+        [AUDIO_AAC_ER_LC] = ui.info_er, [AUDIO_AAC_ER_VCB] = ui.info_er,
         [AUDIO_HE1] = ui.info_he1, [AUDIO_HE2] = ui.info_he2, [AUDIO_AT1] = ui.info_at1,
         [AUDIO_AT3] = ui.info_at3, [AUDIO_AT3PLUS] = ui.info_plus, [AUDIO_OPUS] = ui.info_opus,
+        [AUDIO_AT3_LP4] = ui.info_lp4, [AUDIO_AT3_105] = ui.info_at3_105,
+        [AUDIO_AT3_LP2] = ui.info_lp2,
         [AUDIO_VORBIS] = ui.info_vorbis, [AUDIO_AC3] = ui.info_ac3, [AUDIO_EAC3] = ui.info_eac3,
         [AUDIO_DTS] = ui.codec_dts, [AUDIO_ALAC] = ui.codec_alac, [AUDIO_TTA] = ui.codec_tta,
         [AUDIO_WV] = ui.info_wv, [AUDIO_MPC] = ui.info_mpc, [AUDIO_APE] = ui.codec_ape,
         [AUDIO_WMAPRO] = ui.info_wmap, [AUDIO_WMAVOICE] = ui.info_wmav, [AUDIO_WMA1] = ui.info_wma1,
         [AUDIO_MP1] = ui.codec_mp1, [AUDIO_MP2] = ui.codec_mp2, [AUDIO_MLP] = ui.codec_mlp,
         [AUDIO_TRUEHD] = ui.info_thd,
+        /* Precision and decoder appear separately below the PCM label. */
+        [AUDIO_WAV_FFMPEG] = ui.info_wave,
         /* Song information also works on a row we cannot play. */
         [AUDIO_UNSUPPORTED] = ui.unsupported
     };
@@ -403,15 +435,28 @@ static void prepare_info(const SongDetails *details) {
     /* Use one wrapper per codec family, with no default guess. */
     switch (codec) {
         case AUDIO_VORBIS: case AUDIO_OPUS: container = data->matroska ? ui.info_mkv : ui.info_ogg; break;
-        case AUDIO_AAC: case AUDIO_AAC_MAIN: case AUDIO_AAC_LTP:
-        case AUDIO_HE1: case AUDIO_HE2: case AUDIO_ALAC: container = ui.info_mp4; break;
+        /* The same Main, LTP and HE profiles can travel inside a standalone
+         * ADTS file or an MP4. The profile alone cannot name the wrapper. */
+        case AUDIO_AAC_MAIN: case AUDIO_AAC_LTP: case AUDIO_HE1: case AUDIO_HE2:
+            container = audio_format(song) == AUDIO_ADTS ? ui.info_adts : ui.info_mp4;
+            break;
+        case AUDIO_AAC: case AUDIO_AAC_SSR:
+        case AUDIO_AAC_ER_LC: case AUDIO_AAC_ER_VCB:
+        case AUDIO_AAC_ER_LTP: case AUDIO_AAC_ER_LTP_VCB:
+        case AUDIO_AAC_LD: case AUDIO_AAC_ELD: case AUDIO_XHE:
+        /* FDK also handles the short packets in the same module. */
+        case AUDIO_AAC_LD_480: case AUDIO_AAC_ELD_480:
+        /* The extra instructions still live inside MPEG-4 audio. */
+        case AUDIO_AAC_ELD_SBR: case AUDIO_AAC_ELD_SBR_480:
+        case AUDIO_AAC_SCL: case AUDIO_AAC_ER_SCL: case AUDIO_ALAC: container = ui.info_mp4; break;
         case AUDIO_WMA: case AUDIO_WMAPRO: case AUDIO_WMAVOICE: case AUDIO_WMA1: container = ui.info_asf; break;
         case AUDIO_AT3: case AUDIO_AT3PLUS:
+        case AUDIO_AT3_LP4: case AUDIO_AT3_105: case AUDIO_AT3_LP2:
             /* The file keeps its original extension in a playlist. */
             container = !strcasecmp(strrchr(song, '.'), ".at3") ? ui.info_riff : ui.info_oma;
             break;
         case AUDIO_AT1: container = ui.info_aea; break;
-        case AUDIO_WAV: container = ui.info_riff; break;
+        case AUDIO_WAV: case AUDIO_WAV_FFMPEG: container = ui.info_riff; break;
         case AUDIO_ADTS: container = ui.info_adts; break;
         /* MP3 packets can live directly in a file. The codec already
          * names that stream. Unrecognized wrappers also stay blank. */
@@ -440,8 +485,22 @@ static void prepare_info(const SongDetails *details) {
     if (data->kbps) {
         const char *mode = data->mode == RATE_CONSTANT ? ui.info_constant :
                            data->mode == RATE_VARIABLE ? ui.info_variable : "";
-        snprintf(number, sizeof(number), "%s%u %s %s", data->mode == RATE_ESTIMATE ? "~" : "",
-                 data->kbps, ui.info_speed, mode);
+        /* LP4 has 66.15 kb/s. Keep the full 104.7375 for a 304-byte
+         * packet too. The dictionary supplies the decimal separator. */
+        if (data->kbps_fraction) {
+            char fraction[5]; /* Four digits and the string terminator. */
+            snprintf(fraction, sizeof(fraction), "%04u", data->kbps_fraction % 10000);
+            /* Walk left over trailing zeroes only. Stop at the first
+             * significant digit, so 1500 becomes 15 and 0001 stays 0001. */
+            for (int i = 3; i > 0 && fraction[i] == '0'; --i) fraction[i] = '\0';
+            snprintf(number, sizeof(number), "%u%s%s %s %s", data->kbps, ui.info_decimal,
+                     fraction, ui.info_speed, mode);
+        } else {
+            /* Keep the original whole-number display and estimate mark
+             * for files whose finer precision is unknown. */
+            snprintf(number, sizeof(number), "%s%u %s %s", data->mode == RATE_ESTIMATE ? "~" : "",
+                     data->kbps, ui.info_speed, mode);
+        }
         add_line(ui.info_bitrate, number);
     }
     /* Use the same dispatch as the CPU and FFmpeg badges. PCM needs no decoder. */
@@ -469,7 +528,7 @@ static void prepare_info(const SongDetails *details) {
 
 </details>
 
-### [`checkDetails`](../tests/ppsspp-navigation.mjs#L2259)
+### [`checkDetails`](../tests/ppsspp-navigation.mjs#L2289)
 
 The highlighted recording changes twice. Output from the long tone must grow without a channel release. Removing the disposable file checks that its previous title does not reappear on an unsuccessful read.
 
@@ -483,16 +542,16 @@ async function checkDetails() {
     // The private MP3 from the first run has already been removed.
     if (process.argv[3] === 'details-es') {
         for (const key of ['ltrigger', 'down', 'cross', 'down', 'down', 'start', 'down', 'cross']) await press(key);
-        await capture('datos', 'd47a463f31c43801880286bb3d3c4c57d348e784c2b3fe5ea844ff402c06154a');
+        await capture('datos', '9e6a373eb279e7eb3bb53a27e8d4d5ecd9ee1a6947ba0a01ed656d11de371b11');
         for (let row = 0; row < 6; ++row) await press('down', true);
-        await capture('sonido', '34ec810acf89b3246c63263492182145b75eaa17d481ee35f185230700b36949');
+        await capture('sonido', '3aae475c19b6844985b8d7115d19aa248cefd66ad307db662af7f031703a3dcf');
         assert.equal(outputs().length, 0);
         return;
     }
     for (const key of ['right', 'down', 'start', 'down', 'cross']) await press(key);
-    const credits = await capture('credits', 'd42a38b35d24bd715331cc482d1b89343a16f55b83d306df9dfb2c867e3d50f6');
+    const credits = await capture('credits', '8779ed297190c3bf777036b12feed38bbfe997aa28ef9ea1f321f0c29c49f6cb');
     for (let row = 0; row < 11; ++row) await press('down', true);
-    await capture('technical', '3a6e57579a027a6b574e5d52c03b03dd155320836a769e8f1ee7f7186e7c0800');
+    await capture('technical', '2b7a7dad934afce904efcd7ad3ad1b9e6fcd2972b8cddddeab4ec9b82697ddd1');
     for (let row = 0; row < 8; ++row) await press('down', true);
     await capture('filename', null);
     for (const key of ['circle', 'cross']) await press(key);
@@ -504,18 +563,18 @@ async function checkDetails() {
     const before = outputs().length;
     assert.ok(before > 0);
     for (const key of ['ltrigger', 'down', 'cross', 'start', 'down', 'down', 'cross']) await press(key);
-    await capture('mixCredits', 'f7638b2ad79c0a6abe9adabb0b1b14a2ef60e87f68122f048315860e813fdafa', true);
+    await capture('mixCredits', '6f446e02085e16ada2340bcb67a6c6b45cd3309d049c52568d4ef926ea8467f4', true);
     for (let row = 0; row < 6; ++row) await press('down', true);
-    await capture('mixAudio', '8b29f993e5e99ace4aa471bca8ff3596ea2d7e1e27a1536b1baa2a0fba9ff160', true);
+    await capture('mixAudio', '6f14421e1c6a221132460342aa99e3730ce88645b5d38e5799a1610f641d06b8', true);
     // Close and request the next entry promptly. A previous read must
     // never provide its labels to a later selection.
     for (const key of ['start', 'start', 'down', 'down', 'cross', 'start',
                        'down', 'start', 'down', 'down', 'cross']) await press(key, true);
-    await capture('nextCredits', 'd3df2aaca57e6e23e5606eb721e285b0837e0c90f1df8a250d7200f0c7529349', true);
+    await capture('nextCredits', '646925d9667d4ba82f03d53f122382833cdd1532bf98199f6269184b13a4a1ef', true);
     await press('circle');
     unlinkSync(process.argv[2] + '/.ppsspp/MUSIC/Album/Info.mp3');
     await press('cross');
-    await capture('missingInfo', '7a187c9e4e9d107605dd138e62eac342346e1f9a98cbf07c83b27d97a9e2c4a8', true);
+    await capture('missingInfo', 'e49a5cfc10379b2267eff2b0fa5e96ae1ededaf68fc737eea87e4611f9990a9c', true);
     assert.ok(outputs().length > before);
     assert.equal(releases(), 0);
 }

@@ -98,7 +98,7 @@ even before you open any FLAC song. Replace it from the matching release
 and confirm **Force rebuild cache** to repeat the check. For a service
 already started or skipped at launch, restart the player after repair.
 
-The [build list](../makefile#L442) covers all 19 PRXs, nine license notices
+The [build list](../makefile#L492) covers all 22 PRXs, nine license notices
 and eight packed Classic fallback sheets. The build runs POSIX `cksum` on
 the PC. Inspect `tmp/lib/package.sums` to see each result, byte count and
 relative filename. Both players include the corresponding C rows. A card
@@ -328,7 +328,7 @@ int language_check(int spanish) {
 
 </details>
 
-### [`read_controls`](../src/input/controls.c#L291)
+### [`read_controls`](../src/input/controls.c#L292)
 
 Read back = CROSS in two stages. Isolate the role name and then the button. The two groups are checked independently after reading all assignments so a complete swap works in either order.
 
@@ -437,7 +437,7 @@ static int read_controls(unsigned char *map, int seed) {
 
 </details>
 
-### [`controls_check`](../src/input/controls.c#L396)
+### [`controls_check`](../src/input/controls.c#L397)
 
 A private map lasts only until this call returns. Even a file claiming Circle twice cannot change the button needed to close the screen.
 
@@ -788,7 +788,7 @@ const char *file_worker_problem(void) {
 
 </details>
 
-### [`checkInstallation`](../tests/ppsspp-navigation.mjs#L2685)
+### [`checkInstallation`](../tests/ppsspp-navigation.mjs#L2717)
 
 Start with a missing Spanish word. Fix one input and damage the next, confirming each rebuild with Cross. Compare each screen and verify the cached button sheet after each attempt.
 
@@ -804,7 +804,7 @@ async function checkInstallation() {
     assert.ok(existsSync(root + 'cache/font.key'));
     assert.equal(statSync(stamp).size, 30 * 8);
     for (const key of ['ltrigger', 'down', 'down', 'down', 'down', 'down']) await press(key);
-    await capture('missingES', 'f95bbaf3d825e5957c7d6d39d1c897afb3e384bc4015c2ff41acf48afe3f5dcd');
+    await capture('missingES', 'd3604014fb43978a19d44f465641d49c205c6e9806c6f2a44af10d50064da968');
     copyFileSync('src/languages/es.ini', root + 'language/dictionary/es.ini');
     const original = readFileSync(theme + 'buttons.rgba4444');
     const icon = 'themes/classic/icons/circle.png';
@@ -818,24 +818,24 @@ async function checkInstallation() {
     badModule[badModule.length - 1] ^= 1;
     const tests = [
         ['wideEN', 'language/dictionary/en.ini', readFileSync(root + 'language/dictionary/en.ini', 'utf8')
-            .replace('settings=Settings', 'settings=This text cannot fit the tab'), 'fed5816bdd454da544a33d3118f1bd48b4603735a3feaa2050bce3c9c33d8c65'],
+            .replace('settings=Settings', 'settings=This text cannot fit the tab'), 'da6b9801efb07876fe796f8f39b358dec6253e03a8c10ef812ca11bfccf55262'],
         // Repeat a valid key. This catches malformed edits even when
         // every line has a supported character set and width.
         ['duplicateEN', 'language/dictionary/en.ini', readFileSync(root + 'language/dictionary/en.ini', 'utf8')
-            + '\nsettings=Settings\n', 'fed5816bdd454da544a33d3118f1bd48b4603735a3feaa2050bce3c9c33d8c65'],
-        ['keyConflict', 'store/controls.ini', '[navigation]\nconfirm=CIRCLE\nback=CIRCLE\n', '9a05bb85dcb7bec6da82e7218f10624214fed23a08345e672be7714542d650bd'],
-        ['invalidDelay', 'store/display.ini', '[display]\nreturn_seconds=5x\n', '9df3777354337f043fddb693b89ecf1d1cef8b011577e73e5c8469123ef4742d'],
-        ['damagedFont', font, badFont, '8512899dd9ce9b170c9f00e986453b010f9e95173f9fb93f2127f2428ec23196'],
-        ['invalidColors', 'themes/classic/theme.ini', '[colors]\nbrowse_ink=ZZZZZZ\n', 'b87d1c5aa0c813ffce54ce2dfc3ca78f3a8abf6260d5e6ce0feede91185fca43'],
-        ['invalidOpacity', 'themes/classic/theme.ini', '[colors]\nmenu_shadow=1234567\n', 'b87d1c5aa0c813ffce54ce2dfc3ca78f3a8abf6260d5e6ce0feede91185fca43'],
-        ['missingKey', icon, null, '74f655926ffa2c4ae15734fd324f3c35c916cbb2fce22a16b716b999986d981a'],
-        ['wrongSize', icon, readFileSync(theme + 'icons/song.png'), '74f655926ffa2c4ae15734fd324f3c35c916cbb2fce22a16b716b999986d981a'],
-        ['wrongType', icon, 'this is not a PNG', '74f655926ffa2c4ae15734fd324f3c35c916cbb2fce22a16b716b999986d981a'],
-        ['badModule', module, badModule, 'd400e79198d6a5d6e23270374ed95f29efe4777939937bcfc83d2abce129bec1'],
-        ['shortModule', 'codecs/ffmpeg.prx', 'partial', '7a5c1835b0418f6faa987bcd48f46b50bdb6c0e0a1858c294c27a921c5921c3e'],
-        ['missingNotice', 'licenses/libogg.txt', null, 'bc7ef4311dbcc2b61afb9a0e8dfac5abd9940cfd9fdd75ccd965f9311053a3bb'],
-        ['badFallback', 'themes/classic/colors.rgba8888', Buffer.alloc(56), '4695d1069cef3ae76a973e0eeaedd4d40356fe4951c2d4be8235025c7bda2bf0'],
-        ['validAgain', null, null, '1e644afabfe2f1bd6ff800d70109ccd8e7503bcecfaf6dfe8df59fe0cc851ad9']
+            + '\nsettings=Settings\n', 'da6b9801efb07876fe796f8f39b358dec6253e03a8c10ef812ca11bfccf55262'],
+        ['keyConflict', 'store/controls.ini', '[navigation]\nconfirm=CIRCLE\nback=CIRCLE\n', '517fd81fe0395a5aa12cf0a833ba6113c547033a46fd729e6f029f2a951f415d'],
+        ['invalidDelay', 'store/display.ini', '[display]\nreturn_seconds=5x\n', '9c1c5b63d28ff6d39919c744fe0d52086589c952adcb6a9eeee1dfbe62147146'],
+        ['damagedFont', font, badFont, '6d0d14859447c9ae991b1d1c9bcc22aed0757e22efaf14252e6c5d22a11c9d4b'],
+        ['invalidColors', 'themes/classic/theme.ini', '[colors]\nbrowse_ink=ZZZZZZ\n', 'c6f6908adce272dbde7b939dc30f3d045b78c863504ea8d23e28cc0394c16898'],
+        ['invalidOpacity', 'themes/classic/theme.ini', '[colors]\nmenu_shadow=1234567\n', 'c6f6908adce272dbde7b939dc30f3d045b78c863504ea8d23e28cc0394c16898'],
+        ['missingKey', icon, null, '0ed97d860028aae884299a2f25e53b547c4c2eac27a6c702d4a9888d66b5f052'],
+        ['wrongSize', icon, readFileSync(theme + 'icons/song.png'), '0ed97d860028aae884299a2f25e53b547c4c2eac27a6c702d4a9888d66b5f052'],
+        ['wrongType', icon, 'this is not a PNG', '0ed97d860028aae884299a2f25e53b547c4c2eac27a6c702d4a9888d66b5f052'],
+        ['badModule', module, badModule, '780fea48425a87bc3b028ece6a73b521436a72d5f39af3d3da6baf462b4c3479'],
+        ['shortModule', 'codecs/ffmpeg.prx', 'partial', '9caecffbdcfaf9f9dea11ee67b24da4ffc9c631c049f343e430e304a98947d60'],
+        ['missingNotice', 'licenses/libogg.txt', null, '401e0f9a66e752dff7a5ad80f389b31f7d98870a8da9bc6a53f3bdd9b375f320'],
+        ['badFallback', 'themes/classic/colors.rgba8888', Buffer.alloc(56), '46fad259030c11696999c1acbd840b70caa9ee0fbbe5bc9b6c9287afebcaadd4'],
+        ['validAgain', null, null, 'f74407a4d7f1641225a1ca88045b869b560d57328af401ba97a8c3b0de0bf7a9']
     ];
     for (const [name, file, data, expected] of tests) {
         const prior = log().length;
@@ -1212,7 +1212,7 @@ static void require_repair(const char *path) {
 
 </details>
 
-### [`checkRequired`](../tests/ppsspp-navigation.mjs#L2756)
+### [`checkRequired`](../tests/ppsspp-navigation.mjs#L2788)
 
 Each damaged copy has a saved session. Compare the screen before and after attempted navigation, require the exit call and compare the saved bytes on the PC. In the repaired copy, make sure the missing optional drawing really borrows the correct pixels.
 

@@ -101,6 +101,13 @@ feel. Check each reported issue on hardware yourself where possible.
 For example, compare both normal and selected badges with the real file
 extensions and confirm the playback status before timing a pause.
 Keep automated playback checks separate from the listener’s turn.
+The user listens for enjoyment. Ask whether the music sounds good or
+anything bothered them. Do the technical listening checks yourself before
+handing over a new decoder. Where possible, compare decoded music with
+a desktop reference for timing, signal level, peaks and channel layout.
+Use generated tones for specific frequency or stereo checks. Record which
+measurements cover all samples and which use excerpts. Never require the
+user to diagnose subtle changes in pitch, treble, clipping or stereo width.
 When an exit needs to save a preference, use the player's normal
 shutdown path and verify the resulting file before relaunching. Do not
 ask the user to drive these checks. Keep the listening session separate.
@@ -151,13 +158,35 @@ feature review, including any checks that remain pending.
 
 For each new format or variant, prefer verified PSP hardware decoding.
 If it cannot reproduce the recording correctly, try a dedicated on-demand
-software decoder, then the shared FFmpeg fallback. Mark the file Unsupported
-when no usable route remains. Preserve existing working playback while
+software decoder, then the shared FFmpeg fallback. Check partial support
+at the level of the file's profile and layout. When the existing readers
+lack that variant, test it in ffmpeg.prx before investing in a new decoder
+or a library extension. Keep known working variants on their existing
+paths. Reserve the fallback for verified layouts. A damaged file or a
+failed module load alone does not identify one. Track successful fallback
+routes for later optimization. Mark the file Unsupported when no usable
+route remains. Preserve existing working playback while
 testing a better decoder. Keep codec-specific resources in that codec's
 on-demand PRX. A larger stack, heap or buffer for one format must not
 increase memory use or change playback for other formats. Release private
 resources on failure and when leaving that decoder. Add new music samples
-to Format Battery and its manifest. Keep private audio out of Git.
+to Format Battery and its manifest. Update the [decoder compatibility
+table](specs/decoder-compatibility.md) when adding samples or changing a
+decoder route. Keep measured results separate from expected support.
+Keep private audio out of Git.
+
+### Check playback volume against the source
+
+For every new codec, profile or decoder change, measure playback level
+per channel in PPSSPP and on the PSP before the listener's turn. Compare
+the same passage with the original encoder input when available. Account
+for fades, mono conversion and intentional headroom. Record differences
+in dB and check peaks for clipping. Two decoders can share a default
+loudness adjustment and agree while both sound much too quiet.
+Investigate unexpected gain changes in the affected decoder. Keep player
+gain at 100% and leave the PSP system volume to the listener. If a source
+or a measurement is unavailable, document the gap. See the
+[xHE-AAC example](specs/xhe-aac.md#why-the-initial-tracks-sounded-quiet).
 
 ## Keep approved features in the standalone player
 

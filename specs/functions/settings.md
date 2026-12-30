@@ -701,6 +701,10 @@ int settings_save_display(void) {
 
 ### [`settings_screen_update`](../../src/screens/settings_screen.c#L211)
 
+Up on Display selects Exit. No confirmation opens until the listener
+presses Confirm or Right. A theme picker uses its own size, so the
+same motion reaches the last installed theme inside that picker.
+
 At the root, index 5 opens [Force rebuild cache](../cache-rebuild.md).
 It starts on Cancel. Only confirming the second row queues the work.
 The screen goes back immediately, so the listener can leave Settings.
@@ -727,15 +731,13 @@ int settings_screen_update(unsigned int action) {
     /* Rendering uses the same lengths, so Down cannot select a blank row. */
     int count = row_count();
     /* Keep a notification until the listener moves, cancels or confirms.
-     * Even a boundary press should restore the ordinary help text. */
+     * Moving to another row should restore the ordinary help text. */
     int clear_hint = changed || switch_failed;
     changed = switch_failed = 0;
-    /* Row zero has no predecessor. Never let Up produce index -1. */
-    if (action == ACTION_UP && cursor > 0) {
-        --cursor;
-    } else if (action == ACTION_DOWN && cursor + 1 < count) {
-        /* The next row exists, so advancing cannot go beyond the array. */
-        ++cursor;
+    /* Wrap inside the open category. Moving onto Exit or a different
+     * theme only changes the highlight until the listener confirms. */
+    if (action == ACTION_UP || action == ACTION_DOWN) {
+        cursor = controls_list_row(action, cursor, 0, count);
     } else if (menu == NAV_MENU || menu == PLAYER_MENU) {
         /* The input reader has already handled the next single press.
          * Closing with the old button redraws the list without a notice. */
@@ -751,7 +753,7 @@ int settings_screen_update(unsigned int action) {
             cursor = menu == NAV_MENU ? NAV_GROUP : PLAYER_GROUP;
             menu = CONTROLS_MENU;
         } else {
-            /* Up at the top or Down at the bottom has no new row. */
+            /* Other commands leave the current button assignment alone. */
             return clear_hint;
         }
     } else if (menu == DESIGN_MENU && action == ACTION_CONFIRM) {
@@ -852,7 +854,7 @@ int settings_screen_update(unsigned int action) {
         /* A changed cursor alone is a preview until Confirm arrives. */
         applied = cursor;
     } else {
-        /* At a boundary only clearing a previous message needs a frame. */
+        /* An unused command needs a frame only to clear an old message. */
         return clear_hint;
     }
     /* A move or a change of menu needs one new picture. */
@@ -862,7 +864,7 @@ int settings_screen_update(unsigned int action) {
 
 </details>
 
-### [`settings_screen_render`](../../src/screens/settings_screen.c#L400)
+### [`settings_screen_render`](../../src/screens/settings_screen.c#L398)
 
 In Navigation, row 11 is the twelfth assignment. Its visible slot is
 seven, the last on screen. Subtract seven to find the first displayed
@@ -1158,7 +1160,7 @@ int settings_save_playback(void) {
 
 </details>
 
-### [`checkStartup`](../../tests/ppsspp-navigation.mjs#L2137)
+### [`checkStartup`](../../tests/ppsspp-navigation.mjs#L2167)
 
 A saved queue names song 2 and includes seconds=118. All three startup choices ignore that clock. Visit each choice and verify the selection stays silent and changing preferences leaves the song file alone.
 
@@ -1173,18 +1175,18 @@ async function checkStartup() {
     const before = readFileSync(store + 'session.ini', 'utf8');
     assert.match(before, /seconds=118/);
     const states = {
-        'settings-begin': ['1be6c3dfade9fb9dadf8d2cc9d08ba0d7e6c7f17d8e03c9825bf3a5e62d3ee52', 'empty', ['down']],
+        'settings-begin': ['a8adfbc87d7caf022deccf384787e1604483becc007998b912a0da26307f0896', 'empty', ['down']],
         'settings-empty': [emptyPlayer, 'first', ['up', 'up']],
-        'settings-first': ['1e3d8462a49d2ce987c00e5ead6b0edace73c2073f030cfb0210560f2835282a', 'beginning', ['down']],
+        'settings-first': ['4b0b234fa8012d38dae023a33840173409095710c923004faedfc2326a91f2d9', 'beginning', ['down']],
     };
     const [expected, choice, steps] = states[mode];
     await capture(mode, expected);
     for (const key of ['ltrigger', 'down', 'cross', ...steps, 'cross']) await press(key);
     // After confirmation, the full phrase must also fit on the root row.
     const applied = {
-        first: '1d54471b087bb377bc2049c9ae9c2bd2569efd584a6fe15ff2149a352a689a95',
-        beginning: '047b5678641ab06eaaeef478e715d498bc222b77735dc4f7b846879053f3f572',
-        empty: '7932daabd1469cf2aae594ed848a77b68469850c2004e8f7aaca72e7ee7bbef4',
+        first: 'a196e965693ef36ccb069acb849deb0c5f15bf11d613deca23584dcdb0b29c7d',
+        beginning: '4f5f03b1394d93955419cabcc65724b3e38b168f5268b8497c56ad288bfa057e',
+        empty: '19ffefd180ddd047f00c43be39de992f30d7375f6ddc82c4a6750683f6a785ad',
     };
     await capture('applied-' + choice, applied[choice]);
     assert.equal(outputs().length, 0);
@@ -1294,7 +1296,7 @@ void settings_screen_reset_feedback(void) {
 
 </details>
 
-### [`draw_button_prompt`](../../src/screens/settings_screen.c#L357)
+### [`draw_button_prompt`](../../src/screens/settings_screen.c#L355)
 
 The modal has a 28-pixel title, 24-pixel question and 28-pixel footer. Its top is (272 minus 80) divided by two. The current binding in the footer is always a safe way back.
 

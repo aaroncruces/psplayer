@@ -18,3 +18,13 @@ and src/modules/codecs/ffmpeg.c to rebuild and relink the module.
 
 The FFmpeg badge follows the 2007 logo by Måns Rullgård.
 https://commons.wikimedia.org/wiki/File:FFmpeg-Logo.svg
+
+The separate scalable.prx uses numeric AAC code words and scale band
+boundaries from libavcodec/aactab.c. Thanks to Oded Shimon and Maxim
+Gavrilov, copyright 2005-2007. See ffmpeg-LGPLv2.1.txt. Rebuild the
+lookup tables with scripts/aac-tables.py and relink using the makefile.
+Sony's firmware decodes this audio without loading the FFmpeg decoder.
+
+YAPMP modification, 2026-12-30. In libavformat/utils.c the format
+probe releases its old buffer and reports an allocation failure when
+the PSP cannot grow the buffer for an unrecognized recording.

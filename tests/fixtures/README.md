@@ -35,6 +35,12 @@ for the assertions and measurements.
 
 ## Private format comparison
 
+Rotate albums and artists between listening tests. Use a different album
+from Kaizin for the next set, such as the listener's copy of YOASOBI's
+THE BOOK 4. Keep the same excerpt within a direct comparison. Preserve the
+existing numbered rows so their previous measurements stay reproducible.
+Record the source album in new recipes when mixing sources.
+
 From the project root run the [conversion script](../../scripts/prepare-formats.sh)
 with one local MP3 album you have permission to use.
 
@@ -78,16 +84,128 @@ how the encoders compare when starting from a lossless recording.
 
 ## Format Battery
 
-Use the [64-row recipe](mixed.tsv) for a single mixed album. Start with the local
+Use the [71-row recipe](mixed.tsv) for a single mixed album. Start with the local
 WAV 44100 folder above, including its cover. Install FFmpeg with libfdk_aac,
 libmp3lame and libvorbis, ffprobe, opusenc and atracdenc. From the project root run
 `python3 -B scripts/prepare-mixed.py`. Set `ATRACDENC` to the executable path if
 needed. For rows 57–60 set `AAC_MAIN_FFMPEG` to an FFmpeg executable with
 `-aac_pred` (tested with 7.1.1). A Main label without predicted bands fails the check.
 For 61–64 set `FAAC_LTP` to the [MPEG-4 LTP test encoder](../../specs/aac-ltp.md#recreate-the-encoder).
+Rows 65–69 need NumPy and the bundled FAAD2 archive. The [SSR test
+encoder](ssr_encoder.py) reads its codewords and filter values from that
+archive and encodes the local WAVs. See the [waveform checks](../../specs/aac-ssr.md#verification).
 The generator refuses to replace an existing Format Battery folder.
 
-Keep the source files, generated recordings and manifest local. Copy the 64
+Keep the source files, generated recordings and manifest local. Rows 70 and 71 are stereo and mono WAV references for Ao No Waltz. Copy the 124
 recordings and cover.jpg together to a new Format Battery folder under MUSIC
 on your own PSP. See the [comparison and function review](../../specs/format-battery.md)
 for what to expect on each platform.
+
+### AAC Scalable rows 72–75
+
+The [fixture encoder](scalable_encoder.py) uses NumPy and the existing
+FAAD2 archive for AAC code words. The player uses Sony's hardware decoder.
+Run `python3 -B tests/check-scalable.py` at the project root before building
+the album. The host verifies packet layout and waveform separately because
+ordinary desktop AAC decoders can refuse type 6. See the [walkthrough](../../specs/aac-scalable.md).
+
+### ER AAC-LC rows 76–79
+
+Use the same NumPy environment and run `python3 -B tests/check-er-lc.py`.
+The VCB rows include a five-bit book for every band. The ER rows use
+ordinary section lengths. The [review](../../specs/er-aac-lc.md) explains
+why converting the packets leaves the music samples unchanged.
+
+### ER AAC-LTP rows 80–83
+
+Use NumPy and the [FAAC 1.28 LTP encoder](../../specs/aac-ltp.md#recreate-the-encoder)
+from rows 61–64. Run `python3 -B tests/check-er-ltp.py` from the project
+root. The generator checks the final packets for actual prediction.
+The [ER AAC-LTP walkthrough](../../specs/er-aac-ltp.md) explains the
+independent channel requirement and the PC waveform comparison.
+
+### ER AAC-LTP with VCB11 on rows 84–87
+
+Set FAAC_LTP_MAP to the [instrumented encoder](../../specs/er-aac-ltp.md#recording-the-band-boundaries)
+as well. It reports where each ear stores its band information. The
+generator uses those positions to rewrite the book numbers without
+decoding the sound. Compare the resulting audio with the original LTP
+encode before using another recording.
+
+### AAC-LD rows 88–91
+
+These rows use the same local FFmpeg build with libfdk_aac as HE-AAC.
+The encoder option is `-profile:a aac_ld`. The recipe verifies LD,
+the channel count, sample rate, packet count and decoded length.
+See the [packet timing example](../../specs/aac-ld.md#function-review).
+
+### AAC-ELD rows 92–95
+
+Use the existing FFmpeg build with libfdk_aac. The builder selects
+`-profile:a aac_eld`, checks the ELD profile and counts packets for
+the 512-sample layout. The [header check](../../specs/aac-eld.md#main)
+can run without private music or the PSP SDK.
+
+### Short LD and ELD packets on rows 96–99
+
+Keep your private copies of tracks 03, 04, 08 and 09 from THE BOOK 4 in
+`tests/fixtures/formats/YOASOBI - THE BOOK 4/` with the names in
+[mixed.tsv](mixed.tsv). The recipe uses the MP3s directly. Each bitrate
+ending in `-480` asks libfdk_aac for `-frame_length 480`. At 48 kHz
+expect about 2,000 packets in 20 seconds. The ordinary 512-sample layout
+would give about 1,875. See the [playback check](../../specs/aac-eld.md#short-packets).
+
+### ELD with SBR on rows 100–103
+
+Add tracks 06 and 10 from the same album to the private folder above.
+These four rows need an FFmpeg and ffprobe build with libfdk_aac.
+The builder selects that decoder explicitly for these tracks, verifies
+the treble flag in the ELD description and checks the decoded length.
+The optional `-480` suffix still selects the shorter packet size.
+Keep the A in A100 so alphabetical sorting keeps the album in order.
+
+### Standalone AAC Main and MPEG-4 LTP on rows 104–107
+
+Use the same private THE BOOK 4 source folder as rows 96–103. The
+[recipe](mixed.tsv) picks four 20-second passages beginning at 01:00.
+Set AAC_MAIN_FFMPEG to the FFmpeg 7.1.1 executable with -aac_pred and
+FAAC_LTP to the LTP-enabled FAAC 1.28 executable used for rows 61–64.
+Keep the encoders' ADTS headers for these .aac files. The [FFmpeg trial](../../specs/ffmpeg-aac.md)
+uses the very same files as the normal FAAD2 listening test.
+
+### Implicit HE-AAC on rows 108–113
+
+Reuse the six private THE BOOK 4 songs from rows 96–103. The -implicit
+setting selects FDK signaling 0 at 01:30 for 20 seconds. Check the LC
+core rate and channels in each file, then decode the entire passage.
+Some desktop tools guess HE-AAC v2 on a mono core. For rows 112 and 113
+any duplicated output channels must match sample for sample. See the
+[opening packet checks](../../specs/implicit-he.md).
+
+### ER Scalable on rows 114–117
+
+Use the local THE BOOK 4 tracks and the same NumPy encoder as rows 72–75.
+It writes one type 20 base layer with no external protection. The recipe
+takes 20 seconds starting two minutes into each track and leaves 3 dB
+of headroom. Run `python3 -B tests/check-scalable.py` to compare with
+ordinary Scalable, including a bad flag on the right channel.
+
+### xHE-AAC on rows 118–121
+
+Thanks to Christian R. Helmrich and project ecodis for
+[exhale](https://gitlab.com/ecodis/exhale), the PC encoder used here.
+Build exhale 1.2.2 with make and set `EXHALE` to its `bin/exhale` path
+or install it on PATH. The tool and its license remain separate from
+the PSP package. Use FFprobe with xHE-AAC recognition and FFmpeg with
+libfdk_aac for the reference decode. Preset 5 writes the original MP4
+directly. Keep its chunk offsets and decoder configuration intact.
+
+### ATRAC3 comparison on rows 122–124
+
+Use the [tested atracdenc revision](../../specs/atrac-playback.md#reproduce-the-comparison)
+as ATRACDENC. Its `-e atrac3_lp4` preset writes 192-byte packets.
+Use seconds 150 to 170 of BABY and HEART BEAT from the local THE BOOK 4
+folder. Keep the 3 dB headroom in the intermediate WAV when comparing
+levels. For row 124 use the default `-e atrac3` with the same HEART BEAT
+WAV as row 123. The WAV inputs should be byte-for-byte identical.
+See the [device checks](../../specs/atrac-playback.md#lp4-in-format-battery).

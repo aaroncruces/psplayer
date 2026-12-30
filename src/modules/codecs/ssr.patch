@@ -1,0 +1,117 @@
+diff -ur a/libfaad/decoder.c b/libfaad/decoder.c
+--- a/libfaad/decoder.c
++++ b/libfaad/decoder.c
+@@ -47,6 +47,7 @@
+ #endif
+ #ifdef SSR_DEC
+ #include "ssr.h"
++#include "ssr_fb.h"
+ #endif
+ 
+ #ifdef ANALYSIS
+@@ -159,6 +160,8 @@
+         hDecoder->time_out[i] = NULL;
+         hDecoder->fb_intermed[i] = NULL;
+ #ifdef SSR_DEC
++        /* Before the first frame, all 24 previous band samples are silence. */
++        memset(hDecoder->ipqf_buffer[i], 0, sizeof(hDecoder->ipqf_buffer[i]));
+         hDecoder->ssr_overlap[i] = NULL;
+         hDecoder->prev_fmd[i] = NULL;
+ #endif
+diff -ur a/libfaad/specrec.c b/libfaad/specrec.c
+--- a/libfaad/specrec.c
++++ b/libfaad/specrec.c
+@@ -779,15 +779,19 @@
+     {
+         if (hDecoder->ssr_overlap[channel] == NULL)
+         {
+-            hDecoder->ssr_overlap[channel] = (real_t*)faad_malloc(2*hDecoder->frameLength*sizeof(real_t));
+-            memset(hDecoder->ssr_overlap[channel], 0, 2*hDecoder->frameLength*sizeof(real_t));
++            hDecoder->ssr_overlap[channel] = (real_t*)faad_malloc(hDecoder->frameLength*sizeof(real_t));
++            /* Stop before touching an unavailable channel buffer. Close frees its peers. */
++            if (!hDecoder->ssr_overlap[channel]) return 15;
++            memset(hDecoder->ssr_overlap[channel], 0, hDecoder->frameLength*sizeof(real_t));
+         }
+         if (hDecoder->prev_fmd[channel] == NULL)
+         {
+             uint16_t k;
+-            hDecoder->prev_fmd[channel] = (real_t*)faad_malloc(2*hDecoder->frameLength*sizeof(real_t));
+-            for (k = 0; k < 2*hDecoder->frameLength; k++)
+-                hDecoder->prev_fmd[channel][k] = REAL_CONST(-1);
++            hDecoder->prev_fmd[channel] = (real_t*)faad_malloc(hDecoder->frameLength*sizeof(real_t));
++            /* Stop before touching an unavailable channel buffer. Close frees its peers. */
++            if (!hDecoder->prev_fmd[channel]) return 15;
++            for (k = 0; k < hDecoder->frameLength; k++)
++                hDecoder->prev_fmd[channel][k] = REAL_CONST(1);
+         }
+     }
+ #endif
+@@ -872,29 +876,37 @@
+ #ifdef SSR_DEC
+     if (hDecoder->object_type == SSR)
+     {
+-        if (hDecoder->ssr_overlap[cpe->channel] == NULL)
+-        {
+-            hDecoder->ssr_overlap[cpe->channel] = (real_t*)faad_malloc(2*hDecoder->frameLength*sizeof(real_t));
+-            memset(hDecoder->ssr_overlap[cpe->channel], 0, 2*hDecoder->frameLength*sizeof(real_t));
+-        }
+-        if (hDecoder->ssr_overlap[cpe->paired_channel] == NULL)
++        if (hDecoder->ssr_overlap[channel] == NULL)
+         {
+-            hDecoder->ssr_overlap[cpe->paired_channel] = (real_t*)faad_malloc(2*hDecoder->frameLength*sizeof(real_t));
+-            memset(hDecoder->ssr_overlap[cpe->paired_channel], 0, 2*hDecoder->frameLength*sizeof(real_t));
++            hDecoder->ssr_overlap[channel] = (real_t*)faad_malloc(hDecoder->frameLength*sizeof(real_t));
++            /* Stop before touching an unavailable channel buffer. Close frees its peers. */
++            if (!hDecoder->ssr_overlap[channel]) return 15;
++            memset(hDecoder->ssr_overlap[channel], 0, hDecoder->frameLength*sizeof(real_t));
++        }
++        if (hDecoder->ssr_overlap[paired_channel] == NULL)
++        {
++            hDecoder->ssr_overlap[paired_channel] = (real_t*)faad_malloc(hDecoder->frameLength*sizeof(real_t));
++            /* Stop before touching an unavailable channel buffer. Close frees its peers. */
++            if (!hDecoder->ssr_overlap[paired_channel]) return 15;
++            memset(hDecoder->ssr_overlap[paired_channel], 0, hDecoder->frameLength*sizeof(real_t));
+         }
+-        if (hDecoder->prev_fmd[cpe->channel] == NULL)
++        if (hDecoder->prev_fmd[channel] == NULL)
+         {
+             uint16_t k;
+-            hDecoder->prev_fmd[cpe->channel] = (real_t*)faad_malloc(2*hDecoder->frameLength*sizeof(real_t));
+-            for (k = 0; k < 2*hDecoder->frameLength; k++)
+-                hDecoder->prev_fmd[cpe->channel][k] = REAL_CONST(-1);
++            hDecoder->prev_fmd[channel] = (real_t*)faad_malloc(hDecoder->frameLength*sizeof(real_t));
++            /* Stop before touching an unavailable channel buffer. Close frees its peers. */
++            if (!hDecoder->prev_fmd[channel]) return 15;
++            for (k = 0; k < hDecoder->frameLength; k++)
++                hDecoder->prev_fmd[channel][k] = REAL_CONST(1);
+         }
+-        if (hDecoder->prev_fmd[cpe->paired_channel] == NULL)
++        if (hDecoder->prev_fmd[paired_channel] == NULL)
+         {
+             uint16_t k;
+-            hDecoder->prev_fmd[cpe->paired_channel] = (real_t*)faad_malloc(2*hDecoder->frameLength*sizeof(real_t));
+-            for (k = 0; k < 2*hDecoder->frameLength; k++)
+-                hDecoder->prev_fmd[cpe->paired_channel][k] = REAL_CONST(-1);
++            hDecoder->prev_fmd[paired_channel] = (real_t*)faad_malloc(hDecoder->frameLength*sizeof(real_t));
++            /* Stop before touching an unavailable channel buffer. Close frees its peers. */
++            if (!hDecoder->prev_fmd[paired_channel]) return 15;
++            for (k = 0; k < hDecoder->frameLength; k++)
++                hDecoder->prev_fmd[paired_channel][k] = REAL_CONST(1);
+         }
+     }
+ #endif
+diff -ur a/libfaad/syntax.c b/libfaad/syntax.c
+--- a/libfaad/syntax.c
++++ b/libfaad/syntax.c
+@@ -841,6 +841,11 @@
+     ics->window_shape = faad_get1bit(ld
+         DEBUGVAR(1,45,"ics_info(): window_shape"));
+ 
++    /* The YAPMP synthesis routine needs four long groups of 256 values. */
++    if (hDecoder->object_type == SSR &&
++        (ics->window_sequence != ONLY_LONG_SEQUENCE || hDecoder->frameLength != 1024))
++        return 32;
++
+ #ifdef LD_DEC
+     /* No block switching in LD */
+     if ((hDecoder->object_type == LD) && (ics->window_sequence != ONLY_LONG_SEQUENCE))

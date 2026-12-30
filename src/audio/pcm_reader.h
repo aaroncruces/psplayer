@@ -66,6 +66,9 @@ int pcm_shutdown(void);
  * Open only on the audio thread after closing the previous reader. A
  * bookmark of two seconds skips 96,000 pairs in a 48 kHz song. An invalid
  * position fails so the caller can apply its normal recovery policy.
+ * Pass AUDIO_WAV for a WAV filename. The worker checks the sample type,
+ * opens ffmpeg.prx for unsigned bytes or floats and keeps ordinary
+ * 16- and 24-bit samples on the direct path. Close both with pcm_close().
  *
  * @param path Borrowed PSP filename, needed only during setup.
  * @param format Reader chosen by decoder_open, including the shared FFmpeg group.

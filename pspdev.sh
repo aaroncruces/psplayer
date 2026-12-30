@@ -27,6 +27,15 @@ elif [[ "$1" == make ]]; then
                 break ;;
         esac
     done
+    # Prepare the small lookup table on the host too. Keep it separate
+    # from the theme so a direct scalable.prx build works without PNGs.
+    tables="$build/codecs/aac_tables.inc"
+    if [[ "${goals[*]}" != clean && ( scripts/aac-tables.py -nt "$tables" ||
+          src/third_party/ffmpeg-0.8.2/libavcodec/aactab.c -nt "$tables" ) ]]; then
+        mkdir -p "$build/codecs"
+        python3 -B scripts/aac-tables.py > "$tables.new"
+        mv "$tables.new" "$tables"
+    fi
     options+=(-e PSPLAYER_ASSETS_READY=1)
 fi
 exec docker run "${options[@]}" "$PSPDEV_DOCKER_IMAGE" "$@"

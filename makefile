@@ -168,6 +168,26 @@ $(BUILD_DIR)/psplayer.prx usb-input volume-test volume-preview: | $(CODEC_DIR)/a
 EXTRA_CLEAN += $(addprefix $(CODEC_DIR)/aac_main.,o d elf prx) $(RELEASE_DIR)/codecs/aac_main.prx \
     $(RELEASE_DIR)/licenses/faad2.txt $(RELEASE_DIR)/licenses/faad2-GPLv2.txt $(RELEASE_DIR)/$(FAAD_COPY) $(BUILD_DIR)/$(FAAD_COPY)
 
+# Build SSR from the same pinned archive in a different directory.
+# This keeps its channel histories and patched parser out of Main and LTP.
+SSR_DIR := .build/faad2-ssr
+SSR_PATCH := $(MODULE_DIR)/codecs/ssr.patch
+$(SSR_DIR)/decoder.a: $(FAAD_SRC) $(FAAD_MK) $(SSR_PATCH) $(MODULE_DIR)/codecs/ssr_synthesis.c
+	mkdir -p $(SSR_DIR)
+	tar -xzf $(FAAD_SRC) -C $(SSR_DIR) --strip-components=1
+	git apply --no-index --directory=$(SSR_DIR) $(SSR_PATCH)
+	cp $(MODULE_DIR)/codecs/ssr_synthesis.c $(SSR_DIR)/
+	$(MAKE) -B -C $(SSR_DIR) -f $(abspath $(FAAD_MK)) YAPMP_SSR=1 decoder.a
+$(CODEC_DIR)/ssr.o: $(MODULE_DIR)/codecs/aac_main.c $(SSR_DIR)/decoder.a makefile | $(CODEC_DIR)
+	$(CC) $(CFLAGS) -G0 -O2 -DYAPMP_SSR -I$(SSR_DIR)/include -MMD -MP -c $< -o $@
+$(CODEC_DIR)/ssr.elf: $(CODEC_DIR)/ssr.o $(CODEC_DIR)/aac_worker.o $(CODEC_DIR)/exports.o $(SSR_DIR)/decoder.a
+	$(LINK.c) -nostartfiles -Wl,-u,sceKernelExitGame,--defsym=_exit=sceKernelExitGame $^ -lm -lpspmodinfo -o $@
+	$(FIXUP) $@
+-include $(CODEC_DIR)/ssr.d
+$(PSP_EBOOT): | $(RELEASE_DIR)/codecs/ssr.prx
+$(BUILD_DIR)/psplayer.prx usb-input volume-test volume-preview: | $(CODEC_DIR)/ssr.prx
+EXTRA_CLEAN += $(addprefix $(CODEC_DIR)/ssr.,o d elf prx) $(RELEASE_DIR)/codecs/ssr.prx
+
 # Keep Sony MP3 imports and both stream buffers inside the on-demand PRX.
 EXTRA_CLEAN += $(addprefix $(CODEC_DIR)/mp3.,o d elf prx) $(RELEASE_DIR)/codecs/mp3.prx
 -include $(CODEC_DIR)/mp3.d
@@ -177,6 +197,36 @@ $(CODEC_DIR)/mp3.elf: $(CODEC_DIR)/mp3.o $(CODEC_DIR)/exports.o
 	$(FIXUP) $@
 $(PSP_EBOOT): | $(RELEASE_DIR)/codecs/mp3.prx
 $(BUILD_DIR)/psplayer.prx usb-input volume-test volume-preview: | $(CODEC_DIR)/mp3.prx
+
+# Scalable and ER LC share the compressed packet translation tables.
+$(CODEC_DIR)/aac_tables.inc: scripts/aac-tables.py src/third_party/ffmpeg-0.8.2/libavcodec/aactab.c | $(CODEC_DIR)
+	python3 $< > $@.new && mv $@.new $@
+$(CODEC_DIR)/scalable.o: $(CODEC_DIR)/aac_tables.inc
+$(CODEC_DIR)/scalable.o: CFLAGS += -O2 -G0 -I$(CODEC_DIR)
+$(CODEC_DIR)/scalable_adapter.o: $(MODULE_DIR)/codecs/aac.c makefile | $(CODEC_DIR)
+	$(CC) $(CFLAGS) -G0 -O2 -DYAPMP_SCALABLE -MMD -MP -c $< -o $@
+$(CODEC_DIR)/scalable.elf: $(CODEC_DIR)/scalable_adapter.o $(CODEC_DIR)/scalable.o $(CODEC_DIR)/exports.o
+	$(LINK.c) -nostartfiles $^ -lpspaudiocodec -lpspmodinfo -o $@
+	$(FIXUP) $@
+-include $(CODEC_DIR)/scalable.d $(CODEC_DIR)/scalable_adapter.d
+$(PSP_EBOOT): | $(RELEASE_DIR)/codecs/scalable.prx
+$(BUILD_DIR)/psplayer.prx usb-input volume-test volume-preview: | $(CODEC_DIR)/scalable.prx
+EXTRA_CLEAN += $(addprefix $(CODEC_DIR)/scalable.,o d elf prx) $(RELEASE_DIR)/codecs/scalable.prx \
+    $(CODEC_DIR)/scalable_adapter.o $(CODEC_DIR)/scalable_adapter.d $(CODEC_DIR)/aac_tables.inc
+
+# Compile the ER entry point separately so ordinary AAC pays no extra RAM.
+$(CODEC_DIR)/er_lc.o: $(MODULE_DIR)/codecs/scalable.c $(CODEC_DIR)/aac_tables.inc makefile | $(CODEC_DIR)
+	$(CC) $(CFLAGS) -G0 -O2 -DYAPMP_ER_LC -I$(CODEC_DIR) -MMD -MP -c $< -o $@
+$(CODEC_DIR)/er_lc_adapter.o: $(MODULE_DIR)/codecs/aac.c makefile | $(CODEC_DIR)
+	$(CC) $(CFLAGS) -G0 -O2 -DYAPMP_ER_LC -MMD -MP -c $< -o $@
+$(CODEC_DIR)/er_lc.elf: $(CODEC_DIR)/er_lc_adapter.o $(CODEC_DIR)/er_lc.o $(CODEC_DIR)/exports.o
+	$(LINK.c) -nostartfiles $^ -lpspaudiocodec -lpspmodinfo -o $@
+	$(FIXUP) $@
+-include $(CODEC_DIR)/er_lc.d $(CODEC_DIR)/er_lc_adapter.d
+$(PSP_EBOOT): | $(RELEASE_DIR)/codecs/er_lc.prx
+$(BUILD_DIR)/psplayer.prx usb-input volume-test volume-preview: | $(CODEC_DIR)/er_lc.prx
+EXTRA_CLEAN += $(addprefix $(CODEC_DIR)/er_lc.,o d elf prx) $(RELEASE_DIR)/codecs/er_lc.prx \
+    $(CODEC_DIR)/er_lc_adapter.o $(CODEC_DIR)/er_lc_adapter.d
 
 # AAC-LC and HE v1 use the PSP audio codec library.
 EXTRA_CLEAN += $(CODEC_DIR)/aac.o $(CODEC_DIR)/aac.d $(CODEC_DIR)/aac.elf $(AAC_PRX) $(RELEASE_DIR)/codecs/aac.prx
@@ -439,7 +489,7 @@ $(BUILD_DIR)/licenses/ffmpeg-LGPLv2.1.txt: $(FFSRC)/COPYING.LGPLv2.1
 
 # List only distributed files. Stale test PRXs in tmp must never become
 # requirements. The editable PNGs, dictionaries and INIs have format readers.
-package_modules := mp3 aac he2 aac_main artwork at1 at3 ffmpeg flac guard ogg opus power-guard theme volume-reader volume wma wmb wml
+package_modules := mp3 aac he2 aac_main ssr scalable er_lc artwork at1 at3 ffmpeg flac guard ogg opus power-guard theme volume-reader volume wma wmb wml
 package_notices := faad2 faad2-GPLv2 fdk-aac ffmpeg-LGPLv2.1 ffmpeg libogg libopus libopusfile libvorbis
 package_pages := $(addprefix themes/classic/,buttons.rgba4444 symbols.rgba4444 formats.rgba4444 colors.rgba8888 \
     browse_a.rgb565 now_playing_a.rgb565 now_playing_b.rgb565 menu_a.rgb565)

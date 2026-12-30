@@ -3,7 +3,7 @@ source	codec	ext	hz	channels	setting	expected
 05	flac	flac	44100	2	24bit	play
 09	opus	opus	48000	2	128k	play
 12	flac	flac	48000	1	16bit	play
-14	pcm	wav	44100	2	float32	unsupported
+14	pcm	wav	44100	2	float32	play
 05	flac	flac	96000	2	24bit	unsupported
 09	pcm	aiff	44100	2	16bit	unsupported
 06	pcm	caf	48000	1	16bit	unsupported
@@ -43,7 +43,7 @@ source	codec	ext	hz	channels	setting	expected
 08	vorbis	webm	48000	2	q4	play
 04	eac3	eac3	48000	2	256k	play
 07	mp3	mp3	22050	1	48k	unsupported
-11	pcm	wav	48000	1	8bit	unsupported
+11	pcm	wav	48000	1	8bit	play
 12	pcm	wav	96000	2	24bit	unsupported
 04	flac	flac	32000	2	16bit	unsupported
 11	mp3	mp3	44100	2	320k	play
@@ -63,3 +63,63 @@ source	codec	ext	hz	channels	setting	expected
 03	aac_ltp	mp4	48000	2	160k	play
 06	aac_ltp	mp4	44100	1	72k	play
 12	aac_ltp	m4a	48000	1	80k	play
+05	aac_ssr	m4a	44100	2	SSR	play
+07	aac_ssr	mp4	48000	2	SSR	play
+08	aac_ssr	mp4	44100	1	SSR	play
+11	aac_ssr	m4a	48000	1	SSR	play
+08	aac_ssr	m4a	44100	2	SSR	play
+08	pcm	wav	44100	2	16bit	play
+08	pcm	wav	44100	1	16bit	play
+13	aac_scalable	m4a	44100	2	SCL	play
+03	aac_scalable	mp4	48000	2	SCL	play
+04	aac_scalable	mp4	44100	1	SCL	play
+09	aac_scalable	m4a	48000	1	SCL	play
+02	aac_er_lc	m4a	44100	2	VCB	play
+10	aac_er_lc	mp4	48000	2	ER	play
+12	aac_er_lc	mp4	44100	1	ER	play
+14	aac_er_lc	m4a	48000	1	VCB	play
+05	aac_er_ltp	m4a	44100	2	128k	play
+09	aac_er_ltp	mp4	48000	2	160k	play
+04	aac_er_ltp	mp4	44100	1	72k	play
+11	aac_er_ltp	m4a	48000	1	80k	play
+13	aac_er_ltp_vcb	m4a	44100	2	192k	play
+03	aac_er_ltp_vcb	mp4	48000	2	192k	play
+06	aac_er_ltp_vcb	mp4	44100	1	96k	play
+08	aac_er_ltp_vcb	m4a	48000	1	96k	play
+10	aac_ld	m4a	44100	2	128k	play
+04	aac_ld	mp4	48000	2	160k	play
+09	aac_ld	mp4	44100	1	72k	play
+14	aac_ld	m4a	48000	1	80k	play
+07	aac_eld	m4a	44100	2	128k	play
+13	aac_eld	mp4	48000	2	160k	play
+03	aac_eld	mp4	44100	1	72k	play
+11	aac_eld	m4a	48000	1	80k	play
+YOASOBI - THE BOOK 4/03 - UNDEAD.mp3	aac_ld	m4a	44100	2	128k-480	play
+YOASOBI - THE BOOK 4/04 - PLAYERS.mp3	aac_ld	mp4	48000	1	80k-480	play
+YOASOBI - THE BOOK 4/08 - Biri-Biri.mp3	aac_eld	mp4	44100	1	72k-480	play
+YOASOBI - THE BOOK 4/09 - New me.mp3	aac_eld	m4a	48000	2	160k-480	play
+YOASOBI - THE BOOK 4/06 - BABY.mp3	aac_eld	m4a	44100	2	64k-sbr	play
+YOASOBI - THE BOOK 4/10 - HEART BEAT.mp3	aac_eld	mp4	48000	2	64k-sbr-480	play
+YOASOBI - THE BOOK 4/06 - BABY.mp3	aac_eld	mp4	44100	1	32k-sbr-480	play
+YOASOBI - THE BOOK 4/10 - HEART BEAT.mp3	aac_eld	m4a	48000	1	32k-sbr	play
+YOASOBI - THE BOOK 4/04 - PLAYERS.mp3	aac_main	aac	44100	2	128k	play
+YOASOBI - THE BOOK 4/08 - Biri-Biri.mp3	aac_ltp	aac	48000	2	160k	play
+YOASOBI - THE BOOK 4/09 - New me.mp3	aac_main	aac	48000	1	80k	play
+YOASOBI - THE BOOK 4/03 - UNDEAD.mp3	aac_ltp	aac	44100	1	72k	play
+YOASOBI - THE BOOK 4/10 - HEART BEAT.mp3	heaac	aac	44100	2	64k-implicit	play
+YOASOBI - THE BOOK 4/06 - BABY.mp3	heaac	m4a	48000	2	80k-implicit	play
+YOASOBI - THE BOOK 4/09 - New me.mp3	heaac2	m4a	44100	2	40k-implicit	play
+YOASOBI - THE BOOK 4/08 - Biri-Biri.mp3	heaac2	aac	48000	2	48k-implicit	play
+YOASOBI - THE BOOK 4/04 - PLAYERS.mp3	heaac	aac	44100	1	40k-implicit	play
+YOASOBI - THE BOOK 4/03 - UNDEAD.mp3	heaac	m4a	48000	1	48k-implicit	play
+YOASOBI - THE BOOK 4/03 - UNDEAD.mp3	aac_er_scl	m4a	44100	2	ER-SCL	play
+YOASOBI - THE BOOK 4/04 - PLAYERS.mp3	aac_er_scl	mp4	48000	2	ER-SCL	play
+YOASOBI - THE BOOK 4/06 - BABY.mp3	aac_er_scl	mp4	44100	1	ER-SCL	play
+YOASOBI - THE BOOK 4/10 - HEART BEAT.mp3	aac_er_scl	m4a	48000	1	ER-SCL	play
+YOASOBI - THE BOOK 4/09 - New me.mp3	xhe	m4a	44100	2	xHE5	play
+YOASOBI - THE BOOK 4/08 - Biri-Biri.mp3	xhe	mp4	48000	2	xHE5	play
+YOASOBI - THE BOOK 4/04 - PLAYERS.mp3	xhe	mp4	44100	1	xHE5	play
+YOASOBI - THE BOOK 4/03 - UNDEAD.mp3	xhe	m4a	48000	1	xHE5	play
+YOASOBI - THE BOOK 4/06 - BABY.mp3	atrac3	oma	44100	2	LP4	play
+YOASOBI - THE BOOK 4/10 - HEART BEAT.mp3	atrac3	at3	44100	2	LP4	play
+YOASOBI - THE BOOK 4/10 - HEART BEAT.mp3	atrac3	at3	44100	2	132k	play

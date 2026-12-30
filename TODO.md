@@ -337,7 +337,7 @@ verify the ending. Test in PPSSPP, then PSPLink, then with the listener.
 - [x] [Probe HE-AAC v1 and v2 on the PSP-3000](specs/he-aac.md). The native decoder recovered full-rate treble for both. Only v1 preserved stereo in these trials.
 - [x] Confirm [native HE-AAC v1 stereo and v2 mono music](specs/aac-playback.md#he-aac-music) on the PSP-3000. The listener liked the sound. Both builds use the same AAC module.
 - [x] Check the [MONO and AAC-LC badges](specs/007-formats.md#mono-badges) on the PSP-3000. The listener confirmed the badges work.
-- [ ] Test ATRAC3 LP4 with a real recording and check channel balance and playback speed.
+- [x] Test [ATRAC3 LP4 in OMA and RIFF](specs/atrac-playback.md#lp4-in-format-battery) on PSP-3000. Stereo tones, speed, level and resume passed. The listener noticed reduced quality on HEART BEAT. The PC copy also lost treble.
 - [ ] Test other ATRAC3plus bitrates in OMA and AT3 files. Check packet sizes and resume timing for each.
 - [ ] Investigate remaining ATRAC variants, including [ATRAC Advanced Lossless](https://helpguide.sony.net/ha/hapz1es/v1/en/print.pdf#page=94). Verify lossless output before claiming support.
 - [x] Play [mono and stereo WAV at 16 and 24 bits](specs/007-formats.md#wav-recordings). PPSSPP verified levels and channel mapping. The PSP-3000 listening check passed.
@@ -358,31 +358,53 @@ A successful start alone cannot establish support.
 - [x] [HE-AAC v2 stereo](specs/he-aac-stereo.md) with explicit stereo signaling at 44.1 and 48 kHz. Format Battery rows 53–56.
 - [ ] HE-AAC v1 and v2. Verify playback and a saved position from the PSP Game menu.
 - [x] [AAC Main (1)](specs/aac-main.md) with prediction in audio MP4 and M4A, rows 57–60.
-- [ ] Check standalone AAC Main in ADTS.
+- [x] [Standalone AAC Main in ADTS](specs/ffmpeg-aac.md), rows 104 and 106 on PPSSPP and PSPLink.
 - [ ] Before sharing binaries, [review GPL distribution](specs/aac-main.md#distribution-review-required) for FAAD2, its PRX adapter and the combined player with FDK. Keep the full corresponding source and build instructions available. If incompatible, replace or relicense the decoder before release.
 - [x] [AAC-LTP (4)](specs/aac-ltp.md) in M4A and audio MP4, rows 61–64.
-- [ ] Verify standalone LTP in ADTS separately. Check LTP resume and sleep in the installed player.
-- [ ] AAC-SSR (3). Check scalable sample rate decoding.
-- [ ] AAC Scalable (6). Check base and enhancement layers.
-- [ ] ER AAC-LC (17). Test error-resilient LC.
-- [ ] ER AAC-LTP (19). Test error-resilient long-term prediction.
-- [ ] ER AAC Scalable (20). Test error-resilient layers.
-- [ ] AAC-LD (23). Check low-delay packet lengths and the speaker clock.
-- [ ] AAC-ELD (39). Check enhanced low-delay decoding.
-- [ ] xHE-AAC (USAC). Assess native support and the cost of an on-demand decoder if needed.
+- [x] [Standalone MPEG-4 LTP in ADTS](specs/ffmpeg-aac.md), rows 105 and 107 on PPSSPP and PSPLink.
+- [ ] Verify installed Main and LTP ADTS playback, resume and sleep.
+- [x] [Experimental AAC-SSR (3)](specs/aac-ssr.md). Rows 65–69 exercise long windows in M4A and audio MP4.
+- [ ] Compare SSR against an independent recording. Check other gain patterns and window shapes, standalone playback and resume.
+- [x] [AAC Scalable (6) independent base layer](specs/aac-scalable.md). Rows 72–75 exercise the hardware adapter in M4A and audio MP4 at 44.1 and 48 kHz.
+- [ ] Verify Scalable with independent files, short windows and transitions. Check resume and standalone playback.
+- [x] [ER AAC-LC (17) first subset](specs/er-aac-lc.md). Test ordinary and VCB11 section layouts, rows 76–79.
+- [ ] Verify ER AAC-LC with independent recordings and short windows. Check standalone playback and resume.
+- [x] [ER AAC-LTP (19)](specs/er-aac-ltp.md) in M4A and audio MP4. Rows 80–83 exercise prediction with ordinary sections.
+- [x] Add the VCB11 section layout to ER AAC-LTP using the existing FAAD2 module. Rows 84–87 cover mono and stereo at both rates.
+- [ ] Check ER AAC-LTP shared stereo windows and independently encoded files. Verify installed playback and resume.
+- [x] [AAC-LD (23)](specs/aac-ld.md). Use the FDK module for 512-sample mono and stereo in M4A and MP4. Format Battery rows 88–91.
+- [ ] Check LD from another encoder and standalone playback at both packet lengths.
+- [x] [AAC-ELD (39)](specs/aac-eld.md). Reuse the FDK module for 512-sample mono and stereo in M4A and audio MP4. Format Battery rows 92–95.
+- [ ] Check installed AAC-ELD playback and independently encoded examples.
+- [x] [Single-rate ELD with SBR](specs/aac-eld.md#eld-with-sbr) on rows 100–103. Verified stereo, mono and ten-second resume.
+- [ ] Leave dual-rate ELD with SBR, ELDv2 spatial audio and additional protection layouts for separate evaluation.
+- [x] [480-sample LD and ELD](specs/aac-eld.md#short-packets) on YOASOBI rows 96–99. Verified ten-second resume on row 96 and both speaker layouts.
 
 #### AAC transport, channels and encoding
 
-- [ ] ADTS. Distinguish implicit HE-AAC from ordinary half-rate LC.
-- [ ] M4A and MP4. Detect implicit HE-AAC with no profile extension in the description.
-- [ ] ADIF. Read the file header and locate packet boundaries.
-- [ ] LATM. Identify the audio stream and its configuration.
-- [ ] LOAS. Locate the synchronization headers around LATM payloads.
-- [ ] Test 5.1 surround recordings and verify the stereo mix.
-- [ ] Test 7.1 surround recordings and verify the stereo mix.
+- [x] [Try FFmpeg 0.8.2 on 21 inputs](specs/ffmpeg-aac.md). Both platforms returned audio for 13, including implicit HE tones. Seven profile examples and the LOAS file failed cleanly.
+- [x] [xHE-AAC in audio MP4 and M4A](specs/xhe-aac.md). Rows 118–121 use FDK in he2.prx, 1,024 samples per channel.
+- [x] [ER AAC Scalable base layer](specs/aac-scalable.md#er-scalable). Rows 114–117 use scalable.prx and hardware for independent type 20 mono and stereo.
+- [x] [Recognize implicit HE v1/v2 with a silent FDK opening](specs/implicit-he.md). Rows 108–113 play in PPSSPP and on PSP-3000. Keep v1 on hardware and v2 on FDK.
+- [ ] Extend detection to additional frequency grids and first packets containing music. Check delayed SBR separately. Verify installed playback and resume.
+
+- [x] ADTS. Check a verified silent HE opening and reject plain 22.05 kHz LC.
+- [x] M4A and MP4. Check the first packet when a two-byte LC description names half the output rate.
 - [ ] Verify constant bitrate (CBR) timing and resume across the supported profiles.
 - [ ] Verify variable bitrate (VBR) timing and resume with varying packet sizes.
 - [ ] Verify average bitrate (ABR) timing and resume against a reference.
+
+#### Deferred AAC work
+
+Leave high difficulty, complexity or CPU demand here. These are estimates.
+An existing decoder that passes a small test on the PSP could lower the cost.
+
+- [ ] SSR short and transition windows require new synthesis and comparisons at each window change.
+- [ ] Scalable noise shaping, prediction, extension payloads and separate enhancement streams require more packet handling. For ER Scalable, additional protection and resilience tools remain untested.
+- [ ] ER AAC-LC and ER AAC-LTP with reversible scale factors (RVLC), reordered spectral data (HCR) or external protection. Verify damaged packets as well as valid ones before enabling recovery.
+- [ ] Custom decoding for low-delay variants outside the FDK module’s capabilities. Defer other xHE-AAC layouts, including SBR, speech transitions, other packet lengths and configurations, and any new decoder with a substantial CPU or memory cost.
+- [ ] ADIF packet boundary discovery and LATM stream configuration with LOAS synchronization. Revisit when we have representative recordings and a small parser.
+- [ ] Test 5.1 and 7.1 separately. Decoding extra channels and mixing down to stereo needs timing and memory measurements on hardware.
 
 #### More containers for the current decoders
 
@@ -418,10 +440,22 @@ containers, play the audio only. Keep video decoding on its own roadmap.
 
 - [x] Replace the AC-3 experiment with [one shared FFmpeg module](specs/ffmpeg-08.md).
   Keep the source, attribution and build rules under src. Measure RAM on PSP-3000.
-- [x] Exercise [all 16 registered fallback entries](specs/ffmpeg-08.md#individual-file-checks)
+- [x] Exercise [the original 16 fallback entries](specs/ffmpeg-08.md#individual-file-checks)
   in the packaged player, including rate rejection and the final screen.
 - [x] Record [FFmpeg fallback compatibility](specs/ffmpeg-08.md#ffmpeg-fallback-compatibility)
   separately from hardware and dedicated decoder support.
+
+- [x] Extend the [shared WAV fallback](specs/ffmpeg-08.md#wav-fallback)
+  to 32-bit float and unsigned 8-bit PCM. Check rows 05 and 45.
+- [ ] Bring MPEG-2 and 2.5 MP3 into the player using the [native test results](specs/ffmpeg-08.md#lower-rate-mp3-check).
+  Verify long music, duration, 576-pair packets, resume and sample-rate badges.
+- [ ] Audit unsupported and partial variants against the shared FFmpeg port,
+  including AIFF and CAF PCM and the remaining AAC layouts. Separate decoder
+  limits from container, sample rate and channel limits. Test real output
+  before enabling each route. Keep damaged files out of fallback retries.
+- [ ] Compare the cost of direct WAV conversion for float and unsigned
+  samples against FFmpeg. Promote verified variants to dedicated readers
+  as appropriate, including FDK or FAAD2 for AAC, then remove duplicates.
 
 #### Deferred fallback issues
 

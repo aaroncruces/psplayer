@@ -148,7 +148,7 @@ void framebuffer_button(ControlRole role, int x, int y);
  * @brief Draw a live assignment with room for the widest key.
  *
  * Use inside Settings between beginning and presenting the frame. Allow
- * eight text cells for START and use the current row color for fallback
+ * 32 pixels for the START picture and up to eight text cells for fallback
  * text. The binding and its picture stay owned by the player.
  * @param role Action to look up on the main thread.
  * @param x Center column in pixels.

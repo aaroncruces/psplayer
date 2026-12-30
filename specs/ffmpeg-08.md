@@ -5,6 +5,10 @@ One module stays in memory. It closes the previous song before opening
 the next. Heikousen.mp3 returns to the PSP decoder and releases the
 module. Opening the folder alone never loads FFmpeg.
 
+The [AAC experiment](ffmpeg-aac.md) adds readers only to a separate trial
+PRX. Both builds keep its allocation fix. If the search for a file format
+runs out of memory, the module frees its buffer and reports an error.
+
 ## What the player builds
 
 Thanks to **RNB_PSP** for PSP Music Center and its 2011 FFmpeg port,
@@ -20,8 +24,8 @@ PRX bytes. No separate download or trial flag is required.
 ## FFmpeg fallback compatibility
 
 YAPMP uses FFmpeg 0.8.2 as a temporary fallback for formats without a
-hardware or dedicated decoder. These results describe the files tested
-on 2026-12-28. Keep the limitations on record and revisit them when
+hardware or dedicated reader for the particular sample layout. The original
+checks were on 2026-12-28. The two WAV checks followed on 2026-12-30. Keep the limitations on record and revisit them when
 choosing a dedicated decoder. Other feature work can proceed.
 
 **Avoid APE playback.** The PSP produced loud noise even though the
@@ -29,6 +33,8 @@ player reported a normal finish. The decoder is still enabled.
 
 | Format | Decoder | Compatibility with this fallback |
 | --- | --- | --- |
+| Float WAV | pcm_f32le | 32-bit stereo at 44.1 kHz completed |
+| Unsigned WAV | pcm_u8 | 8-bit mono at 48 kHz completed |
 | AC-3 (.ac3) | ac3 | Music played and finished |
 | E-AC-3 (.eac3, .ec3) | eac3 | Music played and finished with .eac3 |
 | DTS (.dts) | dca | Stereo music played and finished |
@@ -50,11 +56,11 @@ See the [per-file results](#individual-file-checks) for the tested layouts
 and the separate PSP checks. A name in the historical port's list below
 does not enable that decoder in YAPMP.
 
-These **16 decoder entries** share 13 readers. The reader named mp3
+These **18 decoder entries** share 14 readers. The reader named mp3
 handles MPEG Layers I and II. Layer III stays on Sony's existing path.
 The mov reader handles Apple Lossless, including the single-track music
 MP4 layout. The asf reader handles the additional WMA variants. WMA v2
-and AAC still use the Media Engine. An error in a dedicated reader
+and AAC-LC still use the Media Engine. An error in a dedicated reader
 remains a playback error. Retrying broken files as other codecs could
 mask damage. The only compiled input protocol is local file access.
 
@@ -87,6 +93,70 @@ flowchart TD
     D --> J
     E --> J
 ```
+
+## WAV fallback
+
+Play Format Battery row 05. The chip and zigzag indicate a temporary
+software route for this WAV. On row 09 the same WAV picture remains and
+the two extra symbols disappear. The ordinary 24-bit reader needs no PRX.
+
+1. [wave_frame_bytes](playback-review.md#wave_frame_bytes) checks the type,
+   precision, channel count and spacing. Four bytes could mean stereo 16-bit
+   integers or a mono float. A mismatched spacing fails here.
+2. [audio_wave](playback-review.md#audio_wave) remembers the original channel
+   count across the following sections. It marks only unsigned bytes and
+   32-bit floats for [the shared decoder](#audio_uses_ffmpeg).
+3. [pcm_open](playback-review.md#pcm_open) checks the file on Play even if
+   Browse has no badge yet. It gives up the direct file before asking
+   [ffmpeg_open](#ffmpeg_open) to open it. Missing modules, damaged headers
+   and unsupported clocks never trigger a series of speculative retries.
+4. [ffmpeg_next](#ffmpeg_next) counts samples using their actual byte width.
+   [ffmpeg_sample](#ffmpeg_sample) maps the unsigned midpoint 128 to zero.
+   A stored 160 becomes (160 − 128) × 256 = 8,192 in both ears for mono.
+   The module reuses its conversion buffer and private 2 MiB heap. The PRX
+   file grew from 1,663,690 to 1,677,050 bytes. This measures storage only.
+5. [Song badges](003-now-playing.md#song_badges) draw the shared symbols
+   before choosing the normal or selected WAV picture. [Song information](song-information.md#prepare_info)
+   uses [read_properties](song-information.md#read_properties) to show the
+   file precision. [track_info_load](003-now-playing.md#track_info_load),
+   [find_credits](003-now-playing.md#find_credits) and
+   [read_credits](003-now-playing.md#read_credits) keep the RIFF tags.
+
+### Measured on 2026-12-30
+
+| Twenty-second recording | Output pairs, PPSSPP and PSP | PSP submission interval for the clip | Peak magnitude, left and right |
+| --- | --- | --- | --- |
+| 05 Avant, stereo float | 882,000 | 20.005 s | 31,599 and 31,355 |
+| 45 Kotonoha, unsigned mono | 960,000 | 20.004 s | 30,208 and 30,208 |
+
+The muted worker counted every submitted pair. For each ear, the sum of
+squared levels and absolute peak agreed with a desktop FFmpeg decode of
+the entire clip. All pairs on 45 had identical channels. These checks cover
+duration, levels and layout. They do not prove every sample is identical.
+Both runs advanced past the blocked rows to 09 and 48 respectively. The
+PSP showed 32 bits, 44,100 Hz and two channels on 05. PPSSPP also checked
+one full bank per playable synthetic WAV and the existing AC-3, ALAC and
+MP2 regression. See [WAV layouts](003-playback-tests.md#wav-layouts).
+Both packages use the same module, English and Spanish dictionaries and
+existing theme assets. An installed launch of this build, new WAV bookmarks,
+8-bit stereo and mono float playback remain unverified.
+
+## Lower-rate MP3 check
+
+Two-second synthetic MP3 files carried 440 Hz on the left and 880 Hz on
+the right. At 8, 11.025, 12, 16, 22.05 and 24 kHz the PSP-3000 returned
+the full encoded pair counts through both Sony's service and an experimental
+FFmpeg build with Layer III enabled. Both reached EOF. Each rate also
+passed speaker reservation. A 512-pair excerpt per run showed the expected
+tone dominant on each side. This was a silent decoder check. No music was
+played through the lower-rate player path. PPSSPP decoded the FFmpeg cases
+but its repeated native setup also failed on a 48 kHz control.
+
+The longer 32, 44.1 and 48 kHz native control streams ended early over the
+bridge. The 44.1 kHz music transition on the card succeeded. Keep those
+observations separate. Row 44 stays blocked until the player handles the
+shorter packets, duration, bookmarks and rate labels. Prefer Sony for that
+work. The shipped fallback omits the redundant experimental MP3 decoder.
 
 ## What the old port offers
 
@@ -397,7 +467,7 @@ the same choice as [decoder_open](playback-review.md#decoder_open).
 [load_software](playback-review.md#load_software) compares the module names.
 [pcm_open](playback-review.md#pcm_open) sends Open and closes any failed attempt.
 
-### [`audio_uses_ffmpeg`](../src/audio/audio_format.c#L57)
+### [`audio_uses_ffmpeg`](../src/audio/audio_format.c#L61)
 
 Compare AAC and ALAC in files ending with .m4a. Only the verified ALAC identifier belongs to the fallback group. Both the chip and the zigzag follow this answer.
 
@@ -407,13 +477,13 @@ Compare AAC and ALAC in files ending with .m4a. Only the verified ALAC identifie
 ```c
 int audio_uses_ffmpeg(AudioFormat format) {
     /* Check both ends so an invalid number cannot request a module. */
-    return format >= AUDIO_AC3 && format <= AUDIO_TRUEHD;
+    return (format >= AUDIO_AC3 && format <= AUDIO_TRUEHD) || format == AUDIO_WAV_FFMPEG;
 }
 ```
 
 </details>
 
-### [`module_start`](../src/modules/codecs/ffmpeg.c#L273)
+### [`module_start`](../src/modules/codecs/ffmpeg.c#L282)
 
 The worker passes a slot for a function address. Register the compiled file readers and decoders once, even when the next song uses a different decoder. A wrong interface version leaves the slot untouched.
 
@@ -436,7 +506,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`ffmpeg_command`](../src/modules/codecs/ffmpeg.c#L237)
+### [`ffmpeg_command`](../src/modules/codecs/ffmpeg.c#L246)
 
 Save the caller’s PSP global pointer before touching the module’s variables. When Open fails partway, Close still returns the packet and file. The player regains its own pointer on every return.
 
@@ -472,7 +542,7 @@ static int ffmpeg_command(CodecCommand command, const char *path, unsigned int s
 
 </details>
 
-### [`ffmpeg_open`](../src/modules/codecs/ffmpeg.c#L123)
+### [`ffmpeg_open`](../src/modules/codecs/ffmpeg.c#L128)
 
 Open file:ms0:/ as a local path, require one audio stream and check its clock. If a recording needs a decoder left out of this build, fail before opening a speaker channel.
 
@@ -493,7 +563,7 @@ static int ffmpeg_open(const char *path, unsigned int second) {
     if (av_find_stream_info(song) < 0 || song->nb_streams != 1) return -1;
     context = song->streams[0]->codec;
     rate = context->sample_rate;
-    /* Leave unsupported rates to a future resampler. Playing them at 48k changes pitch. */
+    /* These two clocks match the player's output and header checks. */
     if (context->codec_type != AVMEDIA_TYPE_AUDIO || (rate != 44100 && rate != 48000)) return -1;
     AVCodec *codec = avcodec_find_decoder(context->codec_id);
     /* The file reader can recognize codecs outside this module's compiled list. */
@@ -515,7 +585,7 @@ static int ffmpeg_open(const char *path, unsigned int second) {
 
 </details>
 
-### [`ffmpeg_next`](../src/modules/codecs/ffmpeg.c#L61)
+### [`ffmpeg_next`](../src/modules/codecs/ffmpeg.c#L63)
 
 A packet and a decoder frame can have different lengths. Save the byte offset after each frame. The MPEG reader can report an I/O error at the last byte. Only advance if the file position and device status confirm a clean end.
 
@@ -562,9 +632,12 @@ static int ffmpeg_next(void) {
         /* An open channel cannot follow a new clock or surround layout mid-song. */
         if (context->sample_rate != rate || context->channels < 1 || context->channels > 2) return -1;
         enum AVSampleFormat type = context->sample_fmt;
-        /* Only the three packed representations below have matching conversions. */
-        if (type != AV_SAMPLE_FMT_S16 && type != AV_SAMPLE_FMT_S32 && type != AV_SAMPLE_FMT_FLT) return -1;
-        int width = context->channels * (type == AV_SAMPLE_FMT_S16 ? 2 : 4);
+        /* A packet of 4096 unsigned bytes is 4096 mono instants or 2048
+         * stereo instants. Ask the library for the width of each sample
+         * only after confirming that ffmpeg_sample knows its layout. */
+        if (type != AV_SAMPLE_FMT_U8 && type != AV_SAMPLE_FMT_S16 &&
+            type != AV_SAMPLE_FMT_S32 && type != AV_SAMPLE_FMT_FLT) return -1;
+        int width = context->channels * av_get_bytes_per_sample(type);
         /* Never supply half of a stereo pair to the output thread. */
         if (bytes % width) return -1;
         first = 0;
@@ -576,7 +649,7 @@ static int ffmpeg_next(void) {
 
 </details>
 
-### [`ffmpeg_sample`](../src/modules/codecs/ffmpeg.c#L165)
+### [`ffmpeg_sample`](../src/modules/codecs/ffmpeg.c#L170)
 
 A 32-bit integer needs its high half. Floating point 0.5 gives 16,384. Clamp positive full scale to 32,767 to prevent a loud positive sample wrapping into a negative one.
 
@@ -585,6 +658,10 @@ A 32-bit integer needs its high half. Floating point 0.5 gives 16,384. Clamp pos
 
 ```c
 static int16_t ffmpeg_sample(unsigned int index) {
+    /* In unsigned WAV, 128 means silence. Subtract it before scaling.
+     * The endpoints become -32768 and 32512 without wrapping or
+     * shifting a negative number. Mono duplication happens in Read. */
+    if (context->sample_fmt == AV_SAMPLE_FMT_U8) return ((int)decoded.bytes[index] - 128) * 256;
     /* Native 16-bit samples keep their original bits. */
     if (context->sample_fmt == AV_SAMPLE_FMT_S16) return decoded.pcm[index];
     /* The PSP shifts signed integers with sign extension, preserving quiet negatives. */
@@ -601,7 +678,7 @@ static int16_t ffmpeg_sample(unsigned int index) {
 
 </details>
 
-### [`ffmpeg_read`](../src/modules/codecs/ffmpeg.c#L189)
+### [`ffmpeg_read`](../src/modules/codecs/ffmpeg.c#L198)
 
 Two AC-3 frames supply three speaker banks. The middle bank joins 512 pairs from each frame. A shorter final bank passes its true count back to the output worker.
 
@@ -647,7 +724,7 @@ static int ffmpeg_read(int16_t *out) {
 
 </details>
 
-### [`module_stop`](../src/modules/codecs/ffmpeg.c#L295)
+### [`module_stop`](../src/modules/codecs/ffmpeg.c#L304)
 
 A live song still needs its heap. Refuse to stop until Close has returned the file and decoder, then let PSPLink or the normal loader reclaim the module.
 
@@ -667,7 +744,7 @@ int module_stop(SceSize args, void *argp) {
 
 </details>
 
-### [`checkFallbackFile`](../tests/ppsspp-navigation.mjs#L1564)
+### [`checkFallbackFile`](../tests/ppsspp-navigation.mjs#L1594)
 
 Press Cross on a 12-second track in Browse. The [test launcher](../scripts/ppsspp-test.sh)
 puts that file alone on a private emulator card and decodes it on the host

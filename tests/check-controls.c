@@ -9,6 +9,10 @@
  * loose contact. After 59 ms open the picture must still be dark. At
  * 60 ms it can wake. A new Cross press can then pause the song.
  *
+ * The same clock checks list movement. A 399 ms press moves one row.
+ * After 400 ms it moves again, even if the clock passed zero between
+ * those readings. A second button cancels the repeat timer.
+ *
  * The same private folder lets us save a swapped mapping and reopen it.
  * For a failed replacement, simulate a card that accepts the backup
  * move but rejects the new file. The old controls should still work.
@@ -164,6 +168,46 @@ int main(void) {
     assert(controls_read(&menu, 1) && menu.actions == ACTION_CONFIRM);
     expect_input(PSP_CTRL_SELECT, 0, 0);
     expect_input(0, 0, 0);
+
+    /* Start just before the clock rolls over. Check the first wait
+     * and the shorter interval separately, down to the microsecond. */
+    clock_us = 0u - 200000u;
+    expect_input(PSP_CTRL_DOWN, ACTION_DOWN, 0);
+    clock_us += 399999;
+    expect_input(PSP_CTRL_DOWN, 0, 0);
+    ++clock_us;
+    expect_input(PSP_CTRL_DOWN, ACTION_DOWN, 0);
+    clock_us += 79999;
+    expect_input(PSP_CTRL_DOWN, 0, 0);
+    ++clock_us;
+    expect_input(PSP_CTRL_DOWN, ACTION_DOWN, 0);
+    /* A long frame moves once. Releasing an extra button cannot
+     * restart Down inside the newly opened list. */
+    clock_us += 900000;
+    expect_input(PSP_CTRL_DOWN, ACTION_DOWN, 0);
+    expect_input(PSP_CTRL_DOWN, 0, 0);
+    expect_input(PSP_CTRL_DOWN | PSP_CTRL_CROSS, ACTION_CONFIRM, 0);
+    clock_us += 500000;
+    expect_input(PSP_CTRL_DOWN, 0, 0);
+    expect_input(0, 0, 0);
+    /* The first hint of HOLD disarms Up even when the brief touch
+     * does not last long enough to put the padlock on screen. */
+    expect_input(PSP_CTRL_UP, ACTION_UP, 0);
+    expect_input(PSP_CTRL_UP | PSP_CTRL_HOLD, 0, 0);
+    expect_input(PSP_CTRL_UP, 0, 0);
+    clock_us += 500000;
+    expect_input(PSP_CTRL_UP, 0, 0);
+    expect_input(0, 0, 0);
+    clock_us = 0;
+    /* The end is exclusive. Check an album, a queue shortcut, hidden
+     * folders, an empty page, a single choice and opposing arrows. */
+    assert(controls_list_row(ACTION_UP, 0, 0, 71) == 70);
+    assert(controls_list_row(ACTION_DOWN, 3, -1, 4) == -1);
+    assert(controls_list_row(ACTION_UP, -1, -1, 4) == 3);
+    assert(controls_list_row(ACTION_DOWN, 70, 2, 71) == 2);
+    assert(controls_list_row(ACTION_UP, 0, 0, 0) == 0);
+    assert(controls_list_row(ACTION_DOWN, 0, 0, 1) == 0);
+    assert(controls_list_row(ACTION_DOWN | ACTION_UP, 2, 0, 4) == 2);
 
     /* Even before choosing a song, L moves to Playlist.
      * Cross pressed with it must never start the highlighted song. */

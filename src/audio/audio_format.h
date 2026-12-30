@@ -20,15 +20,16 @@
 
 /** Zero describes a cleared folder row. AUDIO_AAC checks the packet
  * table shared by M4A and music-only MP4 before accepting the song.
- * AUDIO_ADTS reads inline headers. ADTS accepts LC only.
+ * AUDIO_ADTS reads inline headers. LC keeps that identifier. A verified
+ * Main, LTP or HE stream gets the same badge as its M4A counterpart.
  * AUDIO_AT3 marks a candidate filename. A successful probe distinguishes
- * ATRAC3 from AUDIO_AT3PLUS before either tab paints the row.
+ * LP4, 105 kb/s and LP2 from ATRAC3plus before either tab paints the row.
  * AUDIO_CONTAINER admits Ogg, Matroska and WebM names to Browse.
  * Only a successful header check chooses AUDIO_OPUS or AUDIO_VORBIS.
  * HE1 and HE2 describe the profile found inside an AAC file. The
  * reader selects aac.prx for HE1 and he2.prx for HE2 stereo.
- * Main and LTP both use the on-demand FAAD2 module. Keep their IDs
- * distinct so it knows which prediction instructions to read.
+ * Main and LTP share a module but need different prediction instructions.
+ * SSR loads its own module to combine four bands into one signal.
  * The group from AC3 through TRUEHD shares ffmpeg.prx. Keep its two endpoints in sync
  * with audio_uses_ffmpeg when adding a new fallback. */
 typedef enum audio_format {
@@ -39,7 +40,30 @@ typedef enum audio_format {
     AUDIO_MPC, AUDIO_APE, AUDIO_WMAPRO, AUDIO_WMAVOICE, AUDIO_WMA1,
     AUDIO_MP1, AUDIO_MP2, AUDIO_MLP, AUDIO_TRUEHD,
     AUDIO_AAC_LTP, /**< A type 4 song predicts sound using a delay into earlier samples. */
-    AUDIO_UNSUPPORTED /**< Known music with no playback route. Keep outside the FFmpeg range. */
+    AUDIO_AAC_SSR, /**< Four quarter-rate bands reassembled by ssr.prx. */
+    AUDIO_AAC_SCL, /**< Independent AAC Scalable base layer, repacked for Sony AAC. */
+    AUDIO_AAC_ER_LC, /**< Type 17 with ordinary section descriptions. */
+    AUDIO_AAC_ER_VCB, /**< Same audio with bounded escape values in five-bit sections. */
+    AUDIO_AAC_ER_LTP, /**< Type 19 keeps prediction history and uses ER packet boundaries. */
+    AUDIO_AAC_ER_LTP_VCB, /**< Type 19 with five-bit section books. FAAD2 needs this flag for every ear. */
+    AUDIO_AAC_LD, /**< Low-delay AAC carries 512 samples per channel in each accepted packet. */
+    AUDIO_AAC_ELD, /**< Enhanced low delay uses a longer description than LD, even at the same clock. */
+    /* Keep the packet length in the existing format field. For
+     * example, row 96 needs the LD picture but a different bookmark
+     * divisor. No extra field is needed for every song in the list. */
+    AUDIO_AAC_LD_480, /**< Type 23 with 480 samples per channel. */
+    AUDIO_AAC_ELD_480, /**< Type 39 with 480 samples per channel. */
+    AUDIO_AAC_ELD_SBR, /**< Same-rate treble reconstruction with 512 pairs per packet. */
+    AUDIO_AAC_ELD_SBR_480, /**< Same treble tool, 480 pairs per packet for a shorter delay. */
+    AUDIO_WAV_FFMPEG, /**< Verified unsigned 8-bit or floating 32-bit WAV. Keep the WAV picture. */
+    AUDIO_AAC_ER_SCL, /**< Type 20 base layer. Each ear carries its own tool flags before its gain. */
+    AUDIO_XHE, /**< Extended HE-AAC. FDK reads the original USAC settings and produces 1,024 pairs. */
+    AUDIO_UNSUPPORTED, /**< Known music with no playback route. Keep outside the FFmpeg range. */
+    /* Keep these three in packet-size order for the three pairs of
+     * theme images. They replace the candidate in the same row field. */
+    AUDIO_AT3_LP4, /**< ATRAC3 with 192 bytes per 1,024 stereo pairs. */
+    AUDIO_AT3_105, /**< ATRAC3 with 304 bytes per 1,024 stereo pairs. */
+    AUDIO_AT3_LP2  /**< ATRAC3 with 384 bytes per 1,024 stereo pairs. */
 } AudioFormat;
 
 /**
@@ -81,6 +105,10 @@ unsigned int audio_badge_rate(AudioHeader header);
  * seeking. A 24-bit mono source takes three bytes per frame on disk
  * even though the PSP will play each frame through two speakers.
  * Both standard and extended integer PCM can use 16 or 24 bits.
+ * Check codec before using the direct reader. AUDIO_WAV_FFMPEG tells
+ * the worker to close this stream and let ffmpeg.prx convert the song.
+ * For example, four bytes can hold one float or two 16-bit integers.
+ * The channel count and sample type in the header settle which it is.
  *
  * @param file Caller-owned binary stream at byte zero. Close it on failure.
  * @param frame_bytes Optional output for stored bytes per frame, set only on success.
@@ -92,7 +120,7 @@ AudioHeader audio_wave(FILE *file, unsigned int *frame_bytes);
 /** All three Sony formats use constant-size packets. A row is only a
  * candidate until the header tells us which decoder to request. */
 typedef struct atrac_layout {
-    AudioFormat format;   /**< AUDIO_AT1, AUDIO_AT3 or AUDIO_AT3PLUS after validation. */
+    AudioFormat format;   /**< ATRAC1, a verified ATRAC3 variant or ATRAC3plus. */
     unsigned int bytes;   /**< Compressed bytes to read in one call. */
     unsigned int pairs;   /**< 512 pairs for AT1, 1,024 for AT3 or 2,048 for AT3+. */
     unsigned int packets; /**< Complete packets left from the first byte of music. */
@@ -103,7 +131,8 @@ typedef struct atrac_layout {
  *
  * Pass an open file at byte zero. Browse reads layout.format only on
  * success. Playback can then read layout.bytes at a time from that same
- * stream. For example a 384-byte LP2 packet gives 1,024 stereo pairs.
+ * stream. For example a 384-byte packet gives AUDIO_AT3_LP2 and 1,024
+ * stereo pairs. An incomplete last packet leaves layout untouched.
  *
  * @param file Caller-owned binary stream. Rewind before retrying a failure.
  * @param layout Receives the packet sizes and count only on success.
@@ -121,16 +150,19 @@ enum { AAC_PACKET_BYTES = 1536 };
  *
  * First call audio_probe with AUDIO_ADTS. A successful probe positions
  * the file just before the first audio header, past any ID3 credits.
- * Each packet describes 1,024 instants of mono or stereo AAC-LC.
- * Pass that same rate on every read. A different speed halfway through a
- * song would make the speaker play the remaining notes at the wrong pitch.
+ * Each packet describes 1,024 instants of LC, Main or LTP audio.
+ * Confirmed HE doubles this to 2,048. Its header still carries the
+ * half-rate core and, for v2, a single channel even though playback is stereo.
+ * Pass the first probe result unchanged while playing or skipping packets.
+ * For example, an LTP frame after an LC frame would ask a running
+ * hardware decoder to handle prediction it was never set up to decode.
  *
  * @param file Borrowed stream at the next seven-byte header.
- * @param rate Expected stereo pairs per second.
+ * @param expected Borrowed first header with the rate, profile and mono flag.
  * @param packet Writable AAC_PACKET_BYTES row, or NULL to skip one packet.
  * @return Positive payload size, zero between frames at end, -1 on damage.
  */
-int adts_packet(FILE *file, unsigned int rate, unsigned char *packet);
+int adts_packet(FILE *file, const AudioHeader *expected, unsigned char *packet);
 
 /** The details panel can show the album artist separately from the
  * performer. Each field uses 95 font cells and a final zero. A missing

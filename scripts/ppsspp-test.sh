@@ -207,8 +207,8 @@ elif [[ "$mode" == flac || "$mode" == wav ]]; then
             '6 Rate96') hz=96000 ;;
             '7 Stereo16') hz=48000 ;;
         esac
-        # Match the playable layouts across both readers. WAV row five
-        # uses floating point to exercise rejection of a non-PCM subtype.
+        # FLAC rejects a block larger than the decoder can hold.
+        # WAV row five instead checks the shared floating-point reader.
         options=(-sample_fmt "$precision" -frame_size "$size")
         if [[ "$mode" == wav ]]; then
             options=(-c:a pcm_s16le)
@@ -218,6 +218,12 @@ elif [[ "$mode" == flac || "$mode" == wav ]]; then
         ffmpeg -v error -nostdin -f lavfi -i "aevalsrc=$source:s=$hz:d=120" \
             "${options[@]}" "$music/$row.$mode"
     done
+    # A positive mono level catches a missing unsigned midpoint offset.
+    # Use the other clock to catch a leaked channel reservation as well.
+    if [[ "$mode" == wav ]]; then
+        ffmpeg -v error -nostdin -f lavfi -i 'aevalsrc=0.25:s=48000:d=120' \
+            -c:a pcm_u8 "$music/8 Unsigned.wav"
+    fi
 elif [[ "$mode" == mono ]]; then
     # Use the same tone for all rows. A stereo file with identical ears
     # still has two channels, so only the source header should decide.
@@ -405,7 +411,7 @@ elif [[ $mode == he-aac ]]; then
     music="$out/.ppsspp/$music_path"
     cp tests/fixtures/demo/cover.jpg "$music/"
     # Two stereo profiles, then explicit mono v1 at each rate.
-    # The seventh file omits the extension and must stay silent.
+    # Row 7 announces HE through the first packet of a bare LC track.
     for row in 1 2 3 4 5 6 7; do
         hz=44100; sign=2; suffix=m4a; profile=aac_he; bitrate=64k
         if ((row > 2)); then hz=48000; sign=1; suffix=mp4; fi
@@ -423,7 +429,11 @@ elif [[ $mode == he-aac ]]; then
             -metadata title="Test $row" -metadata artist="YAPMP" -metadata album="HE test" \
             "$music/$row Test.$suffix"
     done
-    cp tests/fixtures/demo/track.mp3 "$music/8 Recovery.mp3"
+    # This genuine low-rate LC file has no treble layer. A player
+    # guessing from the rate would double its pitch and play it anyway.
+    ffmpeg -nostdin -v error -f lavfi -i 'sine=frequency=440:sample_rate=22050:duration=10' \
+        -c:a libfdk_aac -profile:a aac_low -b:a 32k "$music/8 LC.aac"
+    cp tests/fixtures/demo/track.mp3 "$music/9 Recovery.mp3"
 elif [[ ${mode%-mono} == aac || ${mode%-mono} == adts || ${mode%-mono} == mp4 ]]; then
     # Let FFmpeg choose its MP4 writer from the extension. Only a
     # generated sound track goes into either type of file.

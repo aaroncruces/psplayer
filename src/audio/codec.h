@@ -81,7 +81,9 @@ typedef struct wma_link {
 
 /* Version 3 passes the core channel count so a stereo-only v1 module
  * cannot misread mono packets. An HE packet still takes two LC blocks. */
-enum { AAC_LINK_VERSION = 3, AAC_HE_PAIRS = 2 * CODEC_PAIRS };
+enum { AAC_LINK_VERSION = 3, AAC_HE_PAIRS = 2 * CODEC_PAIRS,
+       AAC_LD_SHORT_PAIRS = 480, /**< At 48 kHz, exactly 100 short LD or ELD packets last one second. */
+       AAC_LD_PAIRS = 512 /**< LD and ELD with frameLengthFlag clear. Two packets last as long as one LC packet. */ };
 
 /**
  * @brief Decode one AAC packet already placed in the borrowed input row.
@@ -115,9 +117,28 @@ typedef struct aac_link {
     unsigned int version; /**< Both modules agree about the layout. */
     unsigned int rate;    /**< Verified stereo pairs per second. */
     AacDecoder *decoder;  /**< Player-owned result, borrowed during startup. */
-    unsigned int profile; /**< Verified LC, Main, HE v1 or HE v2 profile for this packet stream. */
+    unsigned int profile; /**< Verified AudioFormat including the section layout for ER profiles. */
     unsigned int channels; /**< One or two in the compressed core. Output always has two slots. */
 } AacLink;
+
+/** Some songs need settings beyond the rate and channel count.
+ * Keep all six or seven bytes for ELD with SBR and all 17 for the
+ * supported xHE layout. The reader checks each length before copying. */
+typedef struct aac_file_config {
+    unsigned char size;      /**< Valid prefix of bytes. Zero means no extra settings. */
+    unsigned char bytes[17]; /**< Full description borrowed by FDK during startup. */
+} AacFileConfig;
+
+/** Pass this longer message only when FDK needs the original description.
+ * For example, New me on row 118 carries instructions for grouping its
+ * left and right channels. Reconstructing them from the file rate alone
+ * could change the sound. The audio worker fills one message on its
+ * stack. The kernel copies it and module_start consumes it before
+ * returning. Neither Browse nor any playlist row keeps a copy. */
+typedef struct aac_file_link {
+    AacLink base;              /**< First so the module can check the common fields. */
+    AacFileConfig file_config; /**< Exact settings from the song's MPEG-4 description. */
+} AacFileLink;
 
 /**
  * @brief Turn the current ATRAC packet into one speaker block.

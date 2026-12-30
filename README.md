@@ -4,6 +4,10 @@ Look for **Yet Another PSP Media Player** in the PSP Game menu. On the
 smaller Now Playing cover panel, **YAPMP** appears when artwork is missing.
 The development tools still use `psplayer` for the module and build filenames.
 
+See the [audio format and decoder table](specs/decoder-compatibility.md)
+for hardware support, software libraries, FFmpeg limitations and
+[individual Format Battery results](specs/decoder-compatibility.md#format-battery-by-track).
+
 A PSP music player written in C. Browse folders and play MP3, FLAC, WAV
 and [AAC-LC in .m4a, music-only .mp4 and .aac files](specs/aac-playback.md) in order. Include
 `codecs/aac.prx` for hardware AAC playback in mono or stereo at 44.1 and 48 kHz. An M4A
@@ -19,10 +23,19 @@ and music-only MP4 at those rates. The PSP decodes v1 mono and stereo in hardwar
 demand. Keep the bundled FDK AAC source archive and notice in `licenses/`
 with the player. Both tabs mark CPU decoding with the chip.
 
+[AAC Scalable](specs/aac-scalable.md) uses the PSP hardware decoder after a packet conversion in `codecs/scalable.prx`. Only independent base layers with the supported coding tools play.
+[ER AAC-LC](specs/er-aac-lc.md) uses the same hardware via its own on-demand module, `codecs/er_lc.prx`. Both ordinary and section-resilient layouts are experimental.
+[AAC-LD](specs/aac-ld.md) and [AAC-ELD](specs/aac-eld.md) play 480- and 512-sample packets through the same on-demand FDK decoder as HE-AAC v2. ELD includes [single-rate treble reconstruction](specs/aac-eld.md#eld-with-sbr).
+[ER AAC-LTP](specs/er-aac-ltp.md) uses FAAD2 in `codecs/aac_main.prx` for predicted sound with ordinary or VCB11 sections in single-track M4A and MP4 files.
+
 [AAC Main](specs/aac-main.md) and [AAC-LTP](specs/aac-ltp.md) in M4A and audio MP4 share the on-demand
 `codecs/aac_main.prx` with FAAD2. **Before sharing builds**, review the
 [GPL and FDK distribution questions](specs/aac-main.md#distribution-review-required).
 Private testing does not resolve them.
+
+[Experimental AAC-SSR](specs/aac-ssr.md) uses a separate `codecs/ssr.prx`.
+The current test covers long windows in mono and stereo M4A and audio
+MP4 at 44.1 and 48 kHz. The same distribution review applies.
 
 [Ogg Vorbis](specs/vorbis-playback.md) uses the on-demand `codecs/ogg.prx`
 reader for stereo Vorbis at 44.1 and 48 kHz in `.ogg`, `.oga`, `.ogv` and
@@ -263,7 +276,7 @@ Keep EBOOT, `licenses/`, `codecs/`, `language/`, `store/` and `themes/`
 together in `YAPMP03/`. When updating that copy,
 keep your existing install folder and its `store/` directory so your
 bookmark and controls stay in place. Every launch requires English,
-Classic and all 19 modules, including [on-demand decoders](specs/007-formats.md#what-stays-in-ram-during-an-mp3).
+Classic and all 22 modules, including [on-demand decoders](specs/007-formats.md#what-stays-in-ram-during-an-mp3).
 If you see [Incomplete installation](specs/integrity.md#required-at-launch),
 exit, restore the named file from the matching release and reopen YAPMP.
 The [thumbnail cache](specs/006-artwork.md) lives under

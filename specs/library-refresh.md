@@ -504,7 +504,7 @@ int file_worker_indexing(void) {
 
 </details>
 
-### [`file_browser_refresh`](../src/screens/file_browser_screen.c#L386)
+### [`file_browser_refresh`](../src/screens/file_browser_screen.c#L385)
 
 If a menu is about to delete Mix A, its path must remain valid until confirmation or cancellation. On a later frame the browser can switch lists and refit the scrolling window.
 
@@ -535,7 +535,7 @@ int file_browser_refresh(void) {
 
 </details>
 
-### [`checkLibrary`](../tests/ppsspp-navigation.mjs#L2308)
+### [`checkLibrary`](../tests/ppsspp-navigation.mjs#L2338)
 
 The same private card survives six launches. Compare the actual Playlist pixels, exported paths and a deliberately old file timestamp. The overflow case also opens the saved mix and checks the audio channel.
 
@@ -549,9 +549,9 @@ async function checkLibrary() {
     const original = mode === 'library';
     const repair = mode === 'library-repair';
     await press('rtrigger');
-    const expected = original ? '6b29518228448a7b0a2b1e3552494bc53919e265ba001e373f59307f97865b13'
-        : repair ? 'a19d2ce1d4299c8114bf1b7656f6f53157b3df30820f5ad74c1168c819b98095'
-        : '6bddd6057022bce2e3d074a4725accfc17d68eb0ceb69f317d9a593db0b868fa';
+    const expected = original ? 'ba8c518705628c0117ddd02aa6737548710898c68623e154ddf52bf1f274d8d5'
+        : repair ? '57ade4b8a9993a59f8e57a01934df6aaa0edf6c37e358ee90c5e28350789ff7d'
+        : 'd73b5d30fb26e4d0cdb57647bceecfbee1b89eeba3ec3869147e620db443bd1b';
     await capture(mode, expected);
     const index = JSON.parse(execFileSync('python3', ['-B', 'scripts/inspect-library.py', cache]));
     // FAT short names can come back in uppercase even when the host
@@ -570,7 +570,7 @@ async function checkLibrary() {
         // A partial replacement would have inserted hundreds of empty mixes.
         // Open the first saved entry and play its song from the cached list.
         await press('cross');
-        await capture('cachedSongs', 'e8d5fa3f873f7466a929cdef7ff7c9312f5f00ff6a62be50856fb0216bf6f3bd');
+        await capture('cachedSongs', '46c49e81b370ffe4a30abbc2ef2cab6ee20994bf1318e81b69743a29f43b0642');
         await press('cross');
         assert.ok(outputs().length > 0);
     }

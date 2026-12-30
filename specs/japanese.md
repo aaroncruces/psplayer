@@ -354,7 +354,7 @@ const unsigned short *music_bitmap(unsigned int code) {
 
 </details>
 
-### [`music_region`](../src/lib/graphics/framebuffer.c#L1347)
+### [`music_region`](../src/lib/graphics/framebuffer.c#L1350)
 
 The first loaded character goes to (128, 0). Slot 81 starts the lower left at (0, 128). Both avoid the original small letters at the top left.
 
@@ -394,7 +394,7 @@ static TextureRegion music_region(unsigned int code, const unsigned short *rows)
 
 </details>
 
-### [`framebuffer_music`](../src/lib/graphics/framebuffer.c#L1391)
+### [`framebuffer_music`](../src/lib/graphics/framebuffer.c#L1394)
 
 At screen x = 60, the five letters in "07 - " take 35 pixels. The first kana starts at x = 95 and the next at x = 109. If the atlas might run out, wait for earlier graphics reads before using slot zero again.
 
@@ -466,7 +466,7 @@ void framebuffer_music(int x, int y, const char *text, int cells, unsigned int c
 
 </details>
 
-### [`checkJapanese`](../tests/ppsspp-navigation.mjs#L2441)
+### [`checkJapanese`](../tests/ppsspp-navigation.mjs#L2471)
 
 A screenshot can contain a perfectly visible but incorrect character. Compare each of the 196 dots against the expected drawing, allowing the selected row to reverse the colors.
 

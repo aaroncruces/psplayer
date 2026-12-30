@@ -1,6 +1,11 @@
 # Comparing MP3, FLAC, WAV, WMA, AAC, Opus, Vorbis and ATRAC
 
-[AAC Main with prediction](aac-main.md) uses a private FAAD2 module for mono and stereo M4A or audio MP4. AAC-LC and HE v1 stay on the Media Engine.
+Use the [decoder compatibility table](decoder-compatibility.md) to look up
+a profile, channel count, sample rate, bit depth or tested bitrate.
+
+[AAC Main with prediction](aac-main.md) uses a private FAAD2 module for mono and stereo M4A, audio MP4 and ADTS recordings. AAC-LC and HE v1 stay on the Media Engine.
+[Long-window AAC-SSR](aac-ssr.md) uses a separate FAAD2 build. Its 512 KiB
+heap and worker are reserved only while its own PRX is loaded.
 
 For the mixed album, open [Format Battery](format-battery.md). Known unsupported songs stay visible. The player skips them once their badges are ready.
 
@@ -32,9 +37,17 @@ name alone does not guarantee that every file with that name can play.
 | Current reader | Rates in kHz | Limits and checks |
 | --- | --- | --- |
 | MPEG-1 Layer III | 44.1 and 48 tested on PSP | The header reader also recognizes 32. No 32k drawing or confirmed listening result. |
-| [WAV](#wav-recordings) | 44.1 and 48 | Mono or stereo integer PCM, 16 or packed 24 bits per sample. |
+| [WAV](#wav-recordings) | 44.1 and 48 | Direct 16-bit or packed 24-bit integer PCM. [FFmpeg](ffmpeg-08.md#wav-fallback) handles unsigned 8-bit and floating 32-bit samples. Mono or stereo. |
 | Native FLAC | 44.1 and 48 | Mono or stereo, 16 or 24 bits per sample. Maximum block of 4,608 samples per channel. |
-| HE-AAC v1 and v2 | 44.1 and 48 | [Explicit M4A and music-only MP4](aac-playback.md#he-aac-music). Native mono and stereo for v1, [dedicated stereo](he-aac-stereo.md) for v2. |
+| HE-AAC v1 and v2 | 44.1 and 48 | [Explicit M4A and music-only MP4](aac-playback.md#he-aac-music). [Implicit HE subset in ADTS and M4A](implicit-he.md). Native mono and stereo for v1, [dedicated stereo](he-aac-stereo.md) for v2. |
+| [AAC-LD](aac-ld.md) | 44.1 and 48 | Mono and stereo in M4A and audio MP4, 480 or 512 samples per channel per packet, no additional protection. |
+| [AAC-ELD](aac-eld.md) | 44.1 and 48 | Mono and stereo in M4A and audio MP4. 480 or 512 samples per channel. Four-byte descriptions use plain ELD. [Single-rate SBR](aac-eld.md#eld-with-sbr) uses six or seven bytes. No extra protection. |
+| [xHE-AAC (USAC)](xhe-aac.md) | 44.1 and 48 | FDK handles tested exhale mono and stereo music with a 17-byte configuration and 1,024 samples in M4A or audio MP4. |
+| [AAC Scalable](aac-scalable.md) | 44.1 and 48 | Mono and stereo single layers in audio MP4 and M4A, with prediction and TNS disabled. |
+| [ER AAC Scalable](aac-scalable.md#er-scalable) | 44.1 and 48 | Mono and stereo, one independent layer with the optional tools off in M4A or audio MP4. The Scalable module prepares LC packets for Sony AAC. |
+| [ER AAC-LC](er-aac-lc.md) | 44.1 and 48 | Mono and stereo M4A and audio MP4, ordinary or section-resilient frames with no extra tools. |
+| [ER AAC-LTP](er-aac-ltp.md) | 44.1 and 48 | Mono and stereo M4A and audio MP4 with long-term prediction, ordinary or VCB11 sections and no external protection. |
+| AAC Main and AAC-LTP | 44.1 and 48 | Mono and stereo M4A, audio MP4 and [standalone ADTS](ffmpeg-aac.md). LTP requires MPEG-4. |
 | AAC-LC | 44.1 and 48 | [Mono and stereo](aac-playback.md#mono-aac) in M4A, [music-only MP4](aac-playback.md#music-only-mp4) and ADTS. |
 | WMA Standard v2 | 44.1 and 48 | Stereo. The 48 kHz tone passed on PSP. Standalone 48 kHz music still needs a listening check. |
 | Vorbis | 44.1 and 48 | Stereo in Ogg, Matroska and WebM. |
@@ -57,9 +70,10 @@ stereo. Both tabs show the chip for that work.
 | Reader | What sets MONO |
 | --- | --- |
 | MP3 | Single-channel mode in the MPEG-1 frame header |
-| WAV | A complete frame is two or three bytes in the supported integer layouts |
+| WAV | The channel count comes from the format section. Two bytes could hold one 16-bit sample or two 8-bit samples. |
 | FLAC | STREAMINFO describes one channel |
-| AAC-LC | One channel in the M4A, MP4 or ADTS description |
+| AAC-LC, Main and LTP | One channel in the M4A, MP4 or ADTS description |
+| AAC SSR, xHE, Scalable, ER Scalable, ER LC and ER LTP | One channel in the M4A or audio MP4 description |
 | HE-AAC1 | A one-channel core with no stereo extension |
 | MiniDisc ATRAC1 | One 212-byte sound unit per packet |
 | Opus in Ogg or Matroska, including WebM | One channel in OpusHead |
@@ -171,7 +185,9 @@ flowchart TD
     P[Press Cross to play] --> H
     H -->|Unsupported layout| X[Keep the filename and show Unsupported]
     H -->|Browse| T[Divide data bytes by frame width for duration]
-    H -->|Playback| S[pcm_open skips saved seconds × rate × frame width]
+    H -->|Unsigned 8-bit or float32| F[ffmpeg.prx owns conversion and seeks]
+    F --> O
+    H -->|Signed 16 or 24 bits| S[pcm_open skips saved seconds × rate × frame width]
     S --> R[pcm_read requests up to 1024 frames]
     R -->|4 bytes| D[Read stereo directly]
     R -->|2, 3 or 6 bytes| C[read_wave converts up to 256 frames at once]
@@ -182,9 +198,9 @@ flowchart TD
 The [header check](playback-review.md#wave_frame_bytes) verifies the
 [frame alignment](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatex).
 For an [extended WAV header](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible)
-it also checks the integer PCM identifier, full sample precision and
-speaker positions. An unspecified speaker mask is allowed. Floating point,
-compressed audio, surround, 24 bits stored in 32 bits and other rates
+it also checks the integer or float identifier, full sample precision and
+speaker positions. An unspecified speaker mask is allowed. Compressed
+audio, surround, 32-bit integers, 64-bit floats, 24 bits in 32 and other rates
 remain unsupported. The reader checks up to 128 sections for the music.
 
 The [conversion](playback-review.md#read_wave) keeps the two most
@@ -192,7 +208,7 @@ significant bytes of each 24-bit sample. For example, the three bytes
 `80 00 20` become `00 20` in each ear for mono. This keeps the sign
 and level. The scratch array uses 256 × 6 = 1,536 bytes of audio thread
 stack and expires on return. The two existing 4 KiB speaker buffers
-stay in use. WAV needs no decoder module or extra heap allocation.
+stay in use. The direct reader needs no decoder module or extra heap allocation.
 
 **Verification.** See the [sample checks and bookmark test](003-playback-tests.md#wav-layouts).
 The listener confirmed playback and sound on the PSP-3000 through PSPLink.
@@ -240,7 +256,9 @@ selected and normal images use the existing atlas space.
 Compare **Kaizin Formats → ATRAC** rows 1 and 2 for OMA, then 3 and 4
 for RIFF .at3. The [decoder walkthrough](atrac-playback.md) explains why
 AT3 submits 1,024 pairs per call and AT3+ submits 2,048 at the same
-44,100 Hz. User testing and automated results are recorded there.
+44,100 Hz. [Format Battery rows 122 and 123](atrac-playback.md#lp4-in-format-battery)
+use 192-byte LP4 packets with the same 1,024 pairs per call as 384-byte
+ATRAC3 on row 124. User testing and automated results are recorded there.
 
 ## AAC in M4A and ADTS
 
@@ -252,7 +270,7 @@ v2 decoder receive raw packets.
 as M4A. Browse shows the AAC profile badge only after checking the sound track.
 
 The [standalone .aac reader](aac-playback.md#standalone-aac-with-adts-headers)
-uses the same decoder. In **AAC ADTS** the sizes travel with the packets.
+selects hardware for LC and HE v1, FDK for HE v2 and FAAD2 for Main and MPEG-4 LTP. In **AAC ADTS** the sizes travel with the packets.
 In **AAC M4A** the player follows a separate size table.
 
 Choose **Kaizin Formats → AAC M4A**. The two songs have different rates.

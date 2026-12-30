@@ -22,8 +22,9 @@
  * reading between calls to tell a new press from a held button. The caller
  * owns the result and decides which actions can run together. Reading the
  * controller here never starts a song, changes screens or allocates memory.
- * A held key keeps the idle timer from returning to Now Playing. Only
- * the first reading requests a command, so one press opens one folder.
+ * A held key keeps the idle timer from returning to Now Playing.
+ * Hold Down to scroll through the songs. Only vertical list navigation
+ * repeats, so holding Confirm still opens just one folder.
  * Right in Browse can enter an album. Only Now Playing gives that press
  * to the queue as Next, even if music continues beneath the folder list.
  * A loose HOLD contact can briefly read open while the PSP is in a
@@ -461,6 +462,31 @@ HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now) 
 }
 
 /**
+ * @brief Move one row and let the screen decide how far to scroll.
+ *
+ * A 71-song album uses positions 0 through 70. Up at 0 selects 70
+ * immediately. If a queue starts after two hidden folders, the trip
+ * back from 70 lands at 2. No path, heading or file needs to be read.
+ *
+ * @param actions Main's input bits for this turn.
+ * @param current Highlighted index in the list.
+ * @param first Lowest selectable index, including -1 for a queue shortcut.
+ * @param end Index just after the last choice, even in a scrolled list.
+ * @return Wrapped index, or the same index if movement is impossible.
+ */
+int controls_list_row(unsigned int actions, int current, int first, int end) {
+    /* Never manufacture a row for an empty list or move a lone item. */
+    if (end - first <= 1) return current;
+    unsigned int direction = actions & (ACTION_UP | ACTION_DOWN);
+    /* Jump directly to the other end instead of stepping into a heading. */
+    if (direction == ACTION_UP) return current == first ? end - 1 : current - 1;
+    /* The final visible index is one less than the exclusive limit. */
+    if (direction == ACTION_DOWN) return current == end - 1 ? first : current + 1;
+    /* Neither direction, or both at once, leaves the selection intact. */
+    return current;
+}
+
+/**
  * @brief Pick out new presses and translate them using the current screen.
  *
  * Hold Cross and then press Right. Both bits are present in the new reading,
@@ -472,6 +498,11 @@ HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now) 
  * On a real release, remember keys already down so a pocket press of
  * Right cannot skip a song when the screen comes back.
  *
+ * A single Down reading moves one row immediately. Continue to sample
+ * the physical key, including any remapped button. At 400 ms the same
+ * action goes through the normal menu code again. A busy frame can
+ * delay that step but never causes a burst of skipped rows.
+ *
  * @param menu Nonzero when a context menu owns Cross and the arrows.
  * @param[out] sample Main's storage for the actions and switch position.
  * @return 1 when all fields are ready, 0 if the PSP supplied no reading.
@@ -480,6 +511,11 @@ int controls_read(InputSample *sample, int menu) {
     /* Static storage starts at zero and survives a screen change. The
      * temporary pad belongs to this call and receives one PSP reading. */
     static unsigned int previous;
+    /* Only the main thread reads these. Zero means no key is repeating.
+     * A new direction gets a longer pause than later steps so a normal
+     * tap can be released comfortably. The clock and delays use microseconds. */
+    enum { FIRST_WAIT = 400000, NEXT_WAIT = 80000 };
+    static unsigned int repeat_key, last_step, wait_us;
     /* Only the main thread reads the pad. While checking a change,
      * began holds the first contrary reading's time in microseconds.
      * A separate flag lets zero be a valid time when the clock wraps. */
@@ -489,6 +525,9 @@ int controls_read(InputSample *sample, int menu) {
     /* A gap breaks the run of matching readings. Keep the last good
      * buttons and the confirmed phase, so a failed read cannot unlock. */
     if (sceCtrlReadBufferPositive(&pad, 1) <= 0) {
+        /* A missing sample breaks continuity. Wait for a fresh press
+         * rather than moving a cursor after an uncertain release. */
+        repeat_key = 0;
         checking = 0;
         return 0;
     }
@@ -535,9 +574,34 @@ int controls_read(InputSample *sample, int menu) {
     sample->active = locked || ((pad.Buttons | previous) & keys) != 0;
     previous = pad.Buttons;
     sample->actions = 0;
-    /* The caller can redraw the padlock without acting on a held key.
-     * Main polls the separate sound service only after HOLD is confirmed. */
+    /* A START panel uses list bindings even over Now Playing. Outside
+     * the panel the same physical key may be Next, which must never repeat. */
+    int player = app_state.active_screen == AUDIO_PLAYER && !menu;
+    unsigned int down = pad.Buttons & 0xffffu; /* Only assignable game buttons. */
+    /* Cancel on release, a second button, HOLD or a remapping prompt.
+     * The key still down after a tab change cannot start a new timer. */
+    if (blocked || player || controls_listening() || down != repeat_key) repeat_key = 0;
+    /* Stop before any action can pass through the physical lock. */
     if (blocked) return 1;
+    /* Arm only a newly pressed, solitary navigation key. Comparing
+     * the full mask excludes Down plus Confirm on the same reading. */
+    if (!player && !controls_listening() && (pressed & down) &&
+        (down == key_mask(NAV_UP) || down == key_mask(NAV_DOWN))) {
+        repeat_key = down;
+        last_step = sceKernelGetSystemTimeLow();
+        wait_us = FIRST_WAIT;
+    } else if (repeat_key) {
+        /* Subtract unsigned times so a press across the clock's rollover
+         * still measures the interval correctly. Never sleep in this loop. */
+        unsigned int now = sceKernelGetSystemTimeLow();
+        /* Add one press only when due. Starting the next interval here
+         * prevents a slow disk read from causing several steps at once. */
+        if (now - last_step >= wait_us) {
+            pressed |= repeat_key;
+            last_step = now;
+            wait_us = NEXT_WAIT;
+        }
+    }
     /* Most turns have no new press. Main can still update the indicators. */
     if (!pressed) return 1;
 
@@ -548,10 +612,6 @@ int controls_read(InputSample *sample, int menu) {
         return 1;
     }
 
-    /* A modal always borrows navigation keys, even over Now Playing.
-     * Choose the section after detecting edges. Holding Circle across a
-     * change of meaning cannot produce a second physical press. */
-    int player = app_state.active_screen == AUDIO_PLAYER && !menu;
     /* Consume the context key before a simultaneous press changes rows. */
     if (pressed & key_mask(player ? PLAYER_CONTEXT : NAV_CONTEXT)) {
         sample->actions = ACTION_CONTEXT;

@@ -41,3 +41,34 @@ BACKGROUND(PLAYER_SPINNER,  MENU,   0, 328,  13, 104,  13)
  * the first free pixel after the spinner frames on either tab. */
 BACKGROUND(AAC_LTP,          MENU,   0, 432,   0,  28,   6)
 BACKGROUND(AAC_LTP_SELECTED, MENU,   0, 432,   6,  28,   6)
+/* Two more rows below LTP. No extra VRAM page is required. */
+BACKGROUND(AAC_SSR,          MENU,   0, 432,  12,  28,   6)
+BACKGROUND(AAC_SSR_SELECTED, MENU,   0, 432,  18,  28,   6)
+/* AAC Scalable uses the following 12 rows of the same menu texture. */
+BACKGROUND(AAC_SCL,          MENU,   0, 432,  24,  28,   6)
+BACKGROUND(AAC_SCL_SELECTED, MENU,   0, 432,  30,  28,   6)
+/* Both ER LC section layouts share the same two 28 by 6 badges. */
+BACKGROUND(AAC_ER,          MENU,   0, 432,  36,  28,   6)
+BACKGROUND(AAC_ER_SELECTED, MENU,   0, 432,  42,  28,   6)
+/* ER LTP has its own chip warning and distinct profile badge. */
+BACKGROUND(AAC_ER_LTP,          MENU,   0, 432,  48,  28,   6)
+BACKGROUND(AAC_ER_LTP_SELECTED, MENU,   0, 432,  54,  28,   6)
+/* The two AAC-LD states occupy the next twelve menu rows. */
+BACKGROUND(AAC_LD,          MENU,   0, 432,  60,  28,   6)
+BACKGROUND(AAC_LD_SELECTED, MENU,   0, 432,  66,  28,   6)
+/* Enhanced low delay uses the next two rows of badges on the same texture. */
+BACKGROUND(AAC_ELD,          MENU,   0, 432,  72,  28,   6)
+BACKGROUND(AAC_ELD_SELECTED, MENU,   0, 432,  78,  28,   6)
+BACKGROUND(AAC_ER_SCL,          MENU, 0, 432, 84, 28, 6)
+BACKGROUND(AAC_ER_SCL_SELECTED, MENU, 0, 432, 90, 28, 6)
+/* xHE occupies the next two 28 by 6 slots on the existing menu page. */
+BACKGROUND(XHE,          MENU, 0, 432,  96, 28, 6)
+BACKGROUND(XHE_SELECTED, MENU, 0, 432, 102, 28, 6)
+/* ATRAC3 occupies columns [460,488), immediately to the right of AAC.
+ * Each pair starts with the ordinary picture and ends with the selection. */
+BACKGROUND(AT3_LP4,          MENU, 0, 460,  0, 28, 6)
+BACKGROUND(AT3_LP4_SELECTED, MENU, 0, 460,  6, 28, 6)
+BACKGROUND(AT3_105,          MENU, 0, 460, 12, 28, 6)
+BACKGROUND(AT3_105_SELECTED, MENU, 0, 460, 18, 28, 6)
+BACKGROUND(AT3_LP2,          MENU, 0, 460, 24, 28, 6)
+BACKGROUND(AT3_LP2_SELECTED, MENU, 0, 460, 30, 28, 6)

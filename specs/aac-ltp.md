@@ -83,7 +83,7 @@ The PSP and PPSSPP produced byte-identical stereo samples at block 16
 of both one-second tone tests. Each test copied only one 4 KiB block.
 Both development and standalone package trees include the same module,
 translations and four sets of theme drawings. Standalone installation,
-resume after sleep, other sample rates and standalone ADTS are untested.
+resume after sleep and other sample rates remain untested. Standalone MPEG-4 LTP in ADTS passed a [separate comparison](ffmpeg-aac.md) on rows 105 and 107.
 
 For the four corrected music clips, PPSSPP and the muted PSP-3000 each
 opened every row once. Both submitted 882,688 stereo pairs per 44.1 kHz

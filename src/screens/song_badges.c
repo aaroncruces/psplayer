@@ -11,6 +11,8 @@
  * Two files ending in .ogg can use different audio codecs. The file
  * worker identifies both the speed and codec before drawing. An Opus
  * recording gets OPUS even when its neighbor is Vorbis in another .ogg.
+ * ATRAC3 uses the menu sheet already visible to every tab. LP4 and
+ * LP2 can appear side by side without switching textures on disk.
  */
 #include "state/language.h"
 #include "song_badges.h"
@@ -31,8 +33,13 @@ int song_uses_cpu(AudioFormat format) {
     /* Every FFmpeg route needs the chip. Other software decoders
      * keep their own libraries and get the chip alone. */
     return audio_uses_ffmpeg(format) || format == AUDIO_OPUS || format == AUDIO_VORBIS ||
-           format == AUDIO_FLAC || format == AUDIO_AT1 || format == AUDIO_HE2 ||
-           format == AUDIO_AAC_MAIN || format == AUDIO_AAC_LTP;
+           format == AUDIO_FLAC || format == AUDIO_AT1 || format == AUDIO_HE2 || format == AUDIO_XHE ||
+           format == AUDIO_AAC_LD || format == AUDIO_AAC_ELD ||
+           format == AUDIO_AAC_LD_480 || format == AUDIO_AAC_ELD_480 ||
+           format == AUDIO_AAC_ELD_SBR || format == AUDIO_AAC_ELD_SBR_480 ||
+           format == AUDIO_AAC_MAIN || format == AUDIO_AAC_LTP ||
+           format == AUDIO_AAC_ER_LTP || format == AUDIO_AAC_ER_LTP_VCB ||
+           format == AUDIO_AAC_SSR;
 }
 
 /**
@@ -104,6 +111,9 @@ void song_badges(AudioFormat format, unsigned int rate, int mono, int selected, 
         /* Only a file reporting 48,000 Hz earns this drawing. */
         framebuffer_icon(selected ? ICON_RATE_48000_SELECTED : ICON_RATE_48000, x + 24, y);
     }
+    /* Keep the chip and zigzag drawn above, then use the theme's WAV
+     * icon. This separate route has no slot in the text array below. */
+    if (format == AUDIO_WAV_FFMPEG) format = AUDIO_WAV;
     /* The dictionary limits these codec names to four seven-pixel letters. Keep the
      * same left edge as AC3. The chip and FFmpeg symbol above still
      * have independent selected artwork for every format. */
@@ -120,14 +130,71 @@ void song_badges(AudioFormat format, unsigned int rate, int mono, int selected, 
     /* These opaque labels fit beside the spinner on the permanent
      * menu sheet. Both tabs can sample it without another VRAM page.
      * At x = 412 the 28 pixels occupy columns 448 through 475. */
-    if (format == AUDIO_AAC_LTP) {
-        ThemeBackground image = selected ? BACKGROUND_AAC_LTP_SELECTED : BACKGROUND_AAC_LTP;
+    /* The short versions share both theme drawings with their parent
+     * profile. Change this local copy only. The decoder still needs
+     * the original ID to start at the correct packet. */
+    if (format == AUDIO_AAC_LD_480) format = AUDIO_AAC_LD;
+    /* ELD keeps its own picture even when it uses the same duration. */
+    if (format == AUDIO_AAC_ELD_480 || format == AUDIO_AAC_ELD_SBR ||
+        format == AUDIO_AAC_ELD_SBR_480) format = AUDIO_AAC_ELD;
+    /* These profiles use the theme sheet instead of the icon table. */
+    if ((format >= AUDIO_AAC_LTP && format <= AUDIO_AAC_ELD) ||
+        format == AUDIO_AAC_ER_SCL || format == AUDIO_XHE) {
+        /* Each profile has two drawings. The highlighted version must
+         * remain legible even when a theme reverses its colors. */
+        /* Each ER profile keeps one pair of drawings. The chosen
+         * icon describes the file even when firmware receives LC packets. */
+        static const ThemeBackground images[][2] = {
+            {BACKGROUND_AAC_LTP, BACKGROUND_AAC_LTP_SELECTED},
+            {BACKGROUND_AAC_SSR, BACKGROUND_AAC_SSR_SELECTED},
+            {BACKGROUND_AAC_SCL, BACKGROUND_AAC_SCL_SELECTED},
+            {BACKGROUND_AAC_ER, BACKGROUND_AAC_ER_SELECTED},
+            {BACKGROUND_AAC_ER_LTP, BACKGROUND_AAC_ER_LTP_SELECTED},
+            {BACKGROUND_AAC_LD, BACKGROUND_AAC_LD_SELECTED},
+            {BACKGROUND_AAC_ELD, BACKGROUND_AAC_ELD_SELECTED},
+            {BACKGROUND_AAC_ER_SCL, BACKGROUND_AAC_ER_SCL_SELECTED},
+            {BACKGROUND_XHE, BACKGROUND_XHE_SELECTED}
+        };
+        const char *labels[] = {ui.codec_ltp, ui.codec_ssr, ui.codec_scl, ui.codec_er, ui.codec_er_ltp, ui.codec_ld, ui.codec_eld, ui.codec_er_scl, ui.codec_xhe};
+        /* Only the two ER profiles have a second ID for the same
+         * artwork. Skip one duplicate on reaching each alternative.
+         * LD starts at offset 7 and ELD at 8. Subtracting the two
+         * duplicates gives separate pictures in slots 5 and 6. */
+        unsigned int profile = format - AUDIO_AAC_LTP;
+        /* Each comparison counts one extra ID already encountered. */
+        profile -= (format >= AUDIO_AAC_ER_VCB) + (format >= AUDIO_AAC_ER_LTP_VCB);
+        /* ER Scalable was added after the short packet and WAV IDs.
+         * Its pair occupies slot seven, just after the ELD artwork. */
+        if (format == AUDIO_AAC_ER_SCL) profile = 7;
+        /* xHE has its own drawing beside the CPU warning. */
+        if (format == AUDIO_XHE) profile = 8;
+        ThemeBackground image = images[profile][!!selected];
         /* During a theme load the sheet may be unavailable. Keep a
          * short dictionary label in the same space until it returns. */
         if (!framebuffer_background(image, x + 36, y - 3))
-            framebuffer_text(x + 36, y - 4, ui.codec_ltp,
+            framebuffer_text(x + 36, y - 4, labels[profile],
                              theme_colors[selected ? COLOR_BROWSE_SELECTED : COLOR_BROWSE_ACCENT]);
         /* The regular icon table has no entry for this sheet. */
+        return;
+    }
+    /* A verified ATRAC3 song uses one 28 × 6 strip, columns 448 to
+     * 475 in Browse. No additional badge pushes the rate to the left. */
+    if (format >= AUDIO_AT3_LP4 && format <= AUDIO_AT3_LP2) {
+        /* Each pair follows the packet-size order in audio_format.h.
+         * The second picture is the designer's highlighted version. */
+        static const ThemeBackground images[][2] = {
+            {BACKGROUND_AT3_LP4, BACKGROUND_AT3_LP4_SELECTED},
+            {BACKGROUND_AT3_105, BACKGROUND_AT3_105_SELECTED},
+            {BACKGROUND_AT3_LP2, BACKGROUND_AT3_LP2_SELECTED}
+        };
+        static const char *const labels[] = {ui.codec_lp4, ui.codec_at3_105, ui.codec_lp2};
+        unsigned int index = format - AUDIO_AT3_LP4; /* LP4 → 0, 105 → 1, LP2 → 2. */
+        /* During a theme change the new sheet may not be available.
+         * Use a short translated label until its picture is ready. */
+        if (!framebuffer_background(images[index][selected != 0], x + 36, y - 3))
+            framebuffer_text(x + 36, y - 4, labels[index],
+                             theme_colors[selected ? COLOR_BROWSE_SELECTED : COLOR_BROWSE_ACCENT]);
+        /* Stop here because the ordinary icon table has no such rows. */
         return;
     }
     /* Keep the two states in separate drawings even for a light theme. */

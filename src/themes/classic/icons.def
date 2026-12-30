@@ -12,8 +12,11 @@ ICON(SQUARE,           0,  0,  40, 32, 20, ui.icon_square)
 ICON(TRIANGLE,         0,  0,  60, 32, 20, ui.icon_triangle)
 ICON(LEFT,             0,  0,  80, 32, 20, ui.icon_left)
 ICON(RIGHT,            0,  0, 100, 32, 20, ui.icon_right)
-ICON(UP,               0,  0, 120, 32, 20, ui.icon_up)
-ICON(DOWN,             0,  0, 140, 32, 20, ui.icon_down)
+/* Both arrows fit side by side once the eight clear columns on
+ * each side are omitted. START fills the reclaimed 32 × 20 slot. */
+ICON(UP,               0,  0, 120, 16, 20, ui.icon_up)
+ICON(DOWN,             0, 16, 120, 16, 20, ui.icon_down)
+ICON(START,            0,  0, 140, 32, 20, ui.bind_start)
 ICON(L,                0,  0, 160, 32, 20, ui.icon_l)
 ICON(R,                0,  0, 180, 32, 20, ui.icon_r)
 ICON(SELECT,           0,  0, 200, 32, 20, ui.icon_select)

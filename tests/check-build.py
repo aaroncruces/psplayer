@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as folder:
     print(f"PASS {len(fixed)} fixed files match on both launch paths", flush=True)
     # An incremental build must catch a newer, truncated copy even if
     # make believes that release already contains the correct decoder.
-    assert len([name for name in fixed if name.endswith(".prx")]) == 19
+    assert len([name for name in fixed if name.endswith(".prx")]) == 22
     for name in ("language/dictionary/en.ini", "themes/classic/theme.ini", "codecs/flac.prx"):
         target = release / name
         original = target.read_bytes()
@@ -122,7 +122,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert helper and (release / "codecs/wmb.prx").read_bytes() == helper
     # PSPLink and the Memory Stick need the same optional modules. A
     # missing module must never go unnoticed in a clean release build.
-    for codec in (Path("codecs/mp3.prx"), Path("codecs/opus.prx"), Path("codecs/ogg.prx"), Path("codecs/flac.prx"), Path("codecs/aac.prx"), Path("codecs/he2.prx"), Path("codecs/aac_main.prx"), Path("codecs/at3.prx"), Path("codecs/at1.prx"), Path("codecs/wma.prx"), Path("codecs/wml.prx"), Path("codecs/artwork.prx"), Path("codecs/theme.prx"), Path("codecs/ffmpeg.prx")):
+    for codec in (Path("codecs/mp3.prx"), Path("codecs/opus.prx"), Path("codecs/ogg.prx"), Path("codecs/flac.prx"), Path("codecs/aac.prx"), Path("codecs/he2.prx"), Path("codecs/aac_main.prx"), Path("codecs/ssr.prx"), Path("codecs/scalable.prx"), Path("codecs/er_lc.prx"), Path("codecs/at3.prx"), Path("codecs/at1.prx"), Path("codecs/wma.prx"), Path("codecs/wml.prx"), Path("codecs/artwork.prx"), Path("codecs/theme.prx"), Path("codecs/ffmpeg.prx")):
         assert (release / codec).stat().st_size > 0
         assert (release / codec).read_bytes() == (tmp / codec).read_bytes()
     # The shared FFmpeg module also needs its library license and credits.
@@ -147,7 +147,7 @@ with tempfile.TemporaryDirectory() as folder:
     palette = Path("classic/colors.rgba8888")
     originals = {name: data for name, data in files(root / "src/themes").items()
                  if name.parts[0] == "classic" and name.suffix in (".png", ".ini")}
-    assert len(originals) == 94 and all(assets[key] == data for key, data in originals.items())
+    assert len(originals) == 117 and all(assets[key] == data for key, data in originals.items())
     # All themes have the same layout, including two independent states
     # per selectable badge. No alternate page may overwrite Classic.
     native = {buttons, symbols, formats, page, body, header, palette, menu}
@@ -220,6 +220,9 @@ with tempfile.TemporaryDirectory() as folder:
     # Check the two margin sheets and seven rows of independent badges
     # against their own image to catch a misplaced crop or a swapped page.
     for sheet, name, x, y, width, height in (
+            (buttons, "up", 0, 120, 16, 20),
+            (buttons, "down", 16, 120, 16, 20),
+            (buttons, "start", 0, 140, 32, 20),
             (buttons, "song", 0, 220, 16, 20),
             (buttons, "song_selected", 16, 220, 16, 20),
             (buttons, "mp3", 0, 240, 20, 10),
@@ -272,6 +275,22 @@ with tempfile.TemporaryDirectory() as folder:
                 word = r // 16 + 16 * (g // 16) + 256 * (b // 16) + 4096 * alpha
                 pos = ((y + row) * (64 if sheet == formats else 32) + x + col) * 2
                 assert assets[sheet][pos:pos + 2] == word.to_bytes(2, "little"), (name, col, row)
+    # The extra ATRAC3 pictures use the menu's opaque pixels. Compare
+    # each state with its own PNG. A 28-pixel picture advances by 512
+    # pixels between rows on this sheet, including the blank right side.
+    for folder in ("classic", "dark_mode", "schwarzwalder", "schwarzwalder_black"):
+        page_data = assets[Path(folder) / "menu_a.rgb565"]
+        for variant, top in (("lp4", 0), ("105", 12), ("lp2", 24)):
+            for suffix, y in (("", top), ("_selected", top + 6)):
+                png = root / f"src/themes/{folder}/backgrounds/at3_{variant}{suffix}.png"
+                rgb = subprocess.check_output(["magick", png, "-depth", "8", "rgb:-"])
+                assert len(rgb) == 28 * 6 * 3
+                for pixel in range(28 * 6):
+                    row, col = divmod(pixel, 28)
+                    r, g, b = rgb[pixel * 3:pixel * 3 + 3]
+                    word = r // 8 + 32 * (g // 4) + 2048 * (b // 8)
+                    pos = ((y + row) * 512 + 460 + col) * 2
+                    assert page_data[pos:pos + 2] == word.to_bytes(2, "little"), (png, col, row)
     # Move a fill one pixel over Play and then one pixel past the
     # end of the 512-column page. Both errors must stop the build.
     regions = root / "src/themes/classic/backgrounds.def"

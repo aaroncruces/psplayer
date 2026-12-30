@@ -1392,7 +1392,7 @@ failed:
 
 </details>
 
-### [`picture_range`](../src/audio/track_info.c#L148)
+### [`picture_range`](../src/audio/track_info.c#L151)
 
 Imagine the description is the letter A in UTF-16 little endian. Its bytes are 41 00. Stopping at the first zero would put the start of the image in the middle of the description. Looking for the next whole pair 00 00 finds the real boundary.
 
@@ -1438,7 +1438,7 @@ static int picture_range(FILE *file, unsigned int size, ArtworkSlice *slice) {
 
 </details>
 
-### [`mp3_front_cover`](../src/audio/track_info.c#L197)
+### [`mp3_front_cover`](../src/audio/track_info.c#L200)
 
 A song can store a concert photo before the front cover. Read ten header bytes per frame, skip the first picture by its recorded size and stop at a supported front picture. A size that runs past the tag ends the search safely.
 
@@ -1578,7 +1578,7 @@ static int read_picture_bytes(void *context, char *buffer, int count) {
 
 </details>
 
-### [`checkEmbedded`](../tests/ppsspp-navigation.mjs#L2391)
+### [`checkEmbedded`](../tests/ppsspp-navigation.mjs#L2421)
 
 Run `bash scripts/ppsspp-test.sh --embedded release/EBOOT.PBP`. Green wins with a folder cover. Without it, a red JPEG and blue PNG follow their own songs. A back cover and an eight-byte fragment both leave the theme visible. A warm launch retries only the damaged image.
 

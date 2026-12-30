@@ -7,7 +7,7 @@ CPU icon. Song information spells out AAC Main. The English and Spanish
 dictionaries supply both labels. The two 32 × 6 theme pictures fill the final six rows of the two existing
 icon pages. A four-letter MAIN remains available if the atlas cannot load.
 
-[AAC-LTP](aac-ltp.md) now shares this module. Main and LTP use different
+[AAC-LTP](aac-ltp.md) and [ER AAC-LTP](er-aac-ltp.md) share this module. Main and LTP use different
 prediction instructions, so each open selects the profile from the file.
 
 ## Why a separate decoder
@@ -22,7 +22,7 @@ Nero AG and the FAAD2 contributors for a dedicated implementation.
 
 The file reader accepts object type 1 with ordinary 1,024-sample frames,
 one or two channels and one of those two rates. Standalone Main in ADTS
-remains outside this test. Opening a row loads only
+passed a [separate comparison](ffmpeg-aac.md) on rows 104 and 106. Opening a row loads only
 `codecs/aac_main.prx`. The same initialization guard as the other AAC
 modules covers module and speaker setup. The player keeps its 32 KiB
 audio stack. The PRX reserves a 512 KiB heap and a 64 KiB thread stack
@@ -84,7 +84,7 @@ The listener accepted the revised badge and noted the tight right edge in Browse
 
 ## Functions
 
-### [`main_packet`](../src/modules/codecs/aac_main.c#L55)
+### [`main_packet`](../src/modules/codecs/aac_main.c#L66)
 
 Try expanding three mono samples A B C on paper. Write C to positions 4 and 5, B to 2 and 3, then A to 0 and 1. Forward copying would replace B with A before reading it. A packet with the wrong channel count stops before any copying.
 
@@ -119,9 +119,13 @@ static int main_packet(int16_t *output, unsigned int bytes) {
 }
 ```
 
-### [`module_start`](../src/modules/codecs/aac_main.c#L98)
+### [`module_start`](../src/modules/codecs/aac_main.c#L109)
 
 Try row 61 next. Type 4 shifted eleven places becomes 0x2000. The same clock and stereo bits give 0x2210. FAAD2 can now interpret the delay in a predicted band. Passing type 1 here could play the introduction correctly and fail a few packets later.
+
+The [SSR build](aac-ssr.md) compiles this adapter again with YAPMP_SSR.
+It accepts type 3 only. The Main and LTP build still rejects that profile.
+For row 65 the type contributes 0x1800, yielding 1A 10 for stereo at 44.1 kHz.
 
 Trace row 57. The type contributes 0x0800, the rate index adds 0x0200 and stereo adds 0x0010. FAAD2 receives 0A 10. A stack allocation failure closes the library without ever handing a function to the player.
 
@@ -130,26 +134,51 @@ int module_start(SceSize args, void *argp) {
     AacLink *link = argp;
     /* Reject incompatible callers before starting the private allocator. */
     if (!link || args != sizeof(*link) || link->version != AAC_LINK_VERSION ||
-        !link->decoder || (link->profile != AUDIO_AAC_MAIN && link->profile != AUDIO_AAC_LTP) ||
+        !link->decoder ||
         (link->channels != 1 && link->channels != 2) ||
         (link->rate != 44100 && link->rate != 48000)) return 1;
-    char *argv[] = {"aac_main.prx", NULL}; /* C runtime program name. */
+    /* The profile numbers below are AAC file codes, independent of
+     * our enum. A mismatched module must refuse the request before
+     * reserving its heap or handing a packet buffer to the player. */
+#ifdef YAPMP_SSR
+    /* Only this build has the four-band transform and delay lines. */
+    if (link->profile != AUDIO_AAC_SSR) return 1;
+    unsigned int type = 3;
+    char *argv[] = {"ssr.prx", NULL};
+#else
+    /* These are the only profiles routed to this private prediction
+     * worker. A stale profile must fail before allocating the heap. */
+    int predicted_er = link->profile == AUDIO_AAC_ER_LTP ||
+                       link->profile == AUDIO_AAC_ER_LTP_VCB;
+    /* No other layout has a compatible packet reader in this module. */
+    if (!predicted_er && link->profile != AUDIO_AAC_MAIN && link->profile != AUDIO_AAC_LTP)
+        return 1;
+    unsigned int type = link->profile == AUDIO_AAC_MAIN ? 1u : 4u;
+    /* Both ER layouts take the channel arrangement from the file. */
+    if (predicted_er) type = 19;
+    char *argv[] = {"aac_main.prx", NULL};
+#endif
     __libcglue_init(1, argv);
-    /* Five type bits, four rate bits, four channel bits and three zero
-     * flags fill a 16-bit word. FAAD expects the high byte first. */
+    /* FAAD2 reads the high byte first. For stereo at 44.1 kHz, plain
+     * LTP needs 22 10. ER LTP adds a byte. Row 80 sends 9a 11 00
+     * and row 84 sends 9a 11 80. Bit 7 selects five-bit book numbers
+     * and makes some sections exactly one frequency band long.
+     *
+     * bytes [0,2) type | rate | channels | flags
+     *       [2,3) ER only, 0x80 for virtual books or zero for ordinary
+     */
     unsigned int speed = link->rate == 44100 ? 4 : 3;
-    /* The player enum groups codecs by route. The file assigns its own
-     * numbers to profiles. Put that number into the top five bits. */
-    unsigned int type = link->profile == AUDIO_AAC_LTP ? 4u : 1u;
     unsigned int bits = (type << 11) | (speed << 7) | (link->channels << 3);
-    unsigned char config[] = {bits >> 8, bits & 255};
+    unsigned int er = type == 19; /* Adds one flag and one following byte. */
+    unsigned char sections = link->profile == AUDIO_AAC_ER_LTP_VCB ? 0x80 : 0;
+    unsigned char config[] = {bits >> 8, (bits & 255) | er, sections};
     decoder = NeAACDecOpen();
     /* A failed module start receives no later stop. Unwind here if
      * the library disagrees with the header or runs out of memory. */
-    if (!decoder || NeAACDecInit2(decoder, config, sizeof(config), &rate, &channels) ||
+    if (!decoder || NeAACDecInit2(decoder, config, 2 + er, &rate, &channels) ||
         rate != link->rate || channels != link->channels) goto failed;
     AacDecode submit = aac_worker_start(main_packet, "main_decode", "main_packets");
-    /* No worker means there is no stack large enough for prediction. */
+    /* No worker means there is no private stack for decoding. */
     if (!submit) goto failed;
     *link->decoder = (AacDecoder){packet, submit, banks};
     /* The worker now owns decode requests until stop. */
@@ -163,7 +192,7 @@ failed:
 }
 ```
 
-### [`module_stop`](../src/modules/codecs/aac_main.c#L144)
+### [`module_stop`](../src/modules/codecs/aac_main.c#L180)
 
 The player has drained the last row. Stopping the thread first means no prediction code can still use the memory FAAD2 is about to release.
 

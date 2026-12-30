@@ -326,7 +326,7 @@ static int collection_line(CollectionLayout map, int item) {
  * its shortcut borrows the rows directly. Cross on a regular album still
  * asks the file thread to read it. Neither action starts sound.
  * @param actions Main's navigation bits, or zero to refit the window on Back.
- * @return One if a row moved or a song list opened, zero at a boundary.
+ * @return One if a row moved or a song list opened, zero when the selection stays put.
  */
 static int update_collections(unsigned int actions) {
     /* The worker may still be sorting. Back has no parent here. */
@@ -341,10 +341,9 @@ static int update_collections(unsigned int actions) {
     if (!map.lines) return 0;
     int top = map.queue ? -1 : 0;
     int old = collection_row;
-    /* Only a real shortcut lets Up move above catalog item zero. */
-    if ((actions & ACTION_UP) && collection_row > top) --collection_row;
-    /* Count is one past the last valid row, even with a shortcut. */
-    if ((actions & ACTION_DOWN) && collection_row + 1 < collections.count) ++collection_row;
+    /* Wrap among choices, never the section headings. Down on the
+     * final album returns to the shortcut when present, else row zero. */
+    collection_row = controls_list_row(actions, collection_row, top, collections.count);
     int line = collection_line(map, collection_row);
     /* Keep the heading visible at the top. */
     if (collection_row == top) collection_first = 0;
@@ -487,11 +486,9 @@ int file_browser_screen_update(unsigned int actions) {
     /* Browse shows directories. A Playlist opened from its queue begins
      * at the first song and must never navigate into a directory. */
     int top = playlist ? view->listing->directories : 0;
-    /* Stop Up at the first visible choice even when top is greater than zero. */
-    if ((actions & ACTION_UP) && view->selected > top) view->selected--;
-    /* Moving down is valid only when the next row exists. count is one past
-     * the final valid index. */
-    if ((actions & ACTION_DOWN) && view->selected + 1 < count) view->selected++;
+    /* Up at song 1 jumps to the last song without starting it. Wrapping
+     * down skips hidden folders in a queue borrowed from Browse. */
+    view->selected = controls_list_row(actions, view->selected, top, count);
     /* Keep the cursor inside [first, first + ROWS). Scrolling down places
      * the selection in the last visible slot. */
     if (view->selected < view->first) view->first = view->selected;

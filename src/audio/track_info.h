@@ -17,6 +17,8 @@
  * To inspect another song, use a separate TrackInfo and pass a writable
  * SongProperties as the last argument. This skips all artwork work.
  * Opening the details of song B cannot evict the cover of playing song A.
+ * Show kbps_fraction as four decimal places after kbps, trimming trailing
+ * zeroes. For example 66 and 1500 together mean 66.15 kilobits per second.
  */
 #pragma once
 
@@ -30,6 +32,7 @@ typedef struct song_properties {
     SongCredits credits; /**< Optional text from the file, independent of playback. */
     unsigned int bytes; /**< Whole file including pictures and tags. */
     unsigned int kbps; /**< Thousands of bits per second, excluding tags when known. */
+    unsigned int kbps_fraction; /**< Ten-thousandths of a kb/s for exact ATRAC3 rates. */
     unsigned int bits; /**< Stored bits per sample for integer PCM or lossless audio. */
     unsigned int channels; /**< Verified file channels, before PSP output conversion. */
     enum { RATE_UNKNOWN, RATE_CONSTANT, RATE_VARIABLE, RATE_ESTIMATE } mode;

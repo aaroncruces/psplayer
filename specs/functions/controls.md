@@ -72,7 +72,7 @@ tmp/check-controls
 
 ## `src/input/controls.c`
 
-### [`controls_hold_phase`](../../src/input/controls.c#L450)
+### [`controls_hold_phase`](../../src/input/controls.c#L451)
 
 Suppose HOLD is confirmed at second 20. At second 29 the picture is still dim. At 30 the display goes dark. The subtraction uses the system clock, so pausing a song has no effect on this deadline.
 
@@ -96,7 +96,36 @@ HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now) 
 
 </details>
 
-### [`controls_read`](../../src/input/controls.c#L479)
+### [`controls_list_row`](../../src/input/controls.c#L477)
+
+In Format Battery the last index is 70, since C counts from zero.
+Up at zero selects index 70 and the listener sees 71/71. Down there
+returns to 1/71. In Playlist a visible shortcut changes the first index
+to -1. An empty list has no valid destination, so the function leaves
+the old value untouched and the caller keeps its empty view.
+
+```c
+int controls_list_row(unsigned int actions, int current, int first, int end) {
+    /* Never manufacture a row for an empty list or move a lone item. */
+    if (end - first <= 1) return current;
+    unsigned int direction = actions & (ACTION_UP | ACTION_DOWN);
+    /* Jump directly to the other end instead of stepping into a heading. */
+    if (direction == ACTION_UP) return current == first ? end - 1 : current - 1;
+    /* The final visible index is one less than the exclusive limit. */
+    if (direction == ACTION_DOWN) return current == end - 1 ? first : current + 1;
+    /* Neither direction, or both at once, leaves the selection intact. */
+    return current;
+}
+```
+
+### [`controls_read`](../../src/input/controls.c#L510)
+
+Hold Down in Browse. At 0 ms the newly pressed bit moves one row.
+At 399 ms the held bit still counts as activity but requests nothing.
+At the first poll at or after 400 ms the timer sends one Down again.
+After that it needs 80 ms per step. A release, another game button,
+HOLD or a failed reading disarms the key. Holding Cross to open an
+album never repeats Confirm, and holding Next never repeats a skip.
 
 Try Right on the same song in both tabs. Browse gets
 `ACTION_OPEN_FOLDER` so the [row handler](../002-folder-playback.md#file_browser_screen_update)
@@ -158,6 +187,11 @@ int controls_read(InputSample *sample, int menu) {
     /* Static storage starts at zero and survives a screen change. The
      * temporary pad belongs to this call and receives one PSP reading. */
     static unsigned int previous;
+    /* Only the main thread reads these. Zero means no key is repeating.
+     * A new direction gets a longer pause than later steps so a normal
+     * tap can be released comfortably. The clock and delays use microseconds. */
+    enum { FIRST_WAIT = 400000, NEXT_WAIT = 80000 };
+    static unsigned int repeat_key, last_step, wait_us;
     /* Only the main thread reads the pad. While checking a change,
      * began holds the first contrary reading's time in microseconds.
      * A separate flag lets zero be a valid time when the clock wraps. */
@@ -167,6 +201,9 @@ int controls_read(InputSample *sample, int menu) {
     /* A gap breaks the run of matching readings. Keep the last good
      * buttons and the confirmed phase, so a failed read cannot unlock. */
     if (sceCtrlReadBufferPositive(&pad, 1) <= 0) {
+        /* A missing sample breaks continuity. Wait for a fresh press
+         * rather than moving a cursor after an uncertain release. */
+        repeat_key = 0;
         checking = 0;
         return 0;
     }
@@ -213,9 +250,34 @@ int controls_read(InputSample *sample, int menu) {
     sample->active = locked || ((pad.Buttons | previous) & keys) != 0;
     previous = pad.Buttons;
     sample->actions = 0;
-    /* The caller can redraw the padlock without acting on a held key.
-     * Main polls the separate sound service only after HOLD is confirmed. */
+    /* A START panel uses list bindings even over Now Playing. Outside
+     * the panel the same physical key may be Next, which must never repeat. */
+    int player = app_state.active_screen == AUDIO_PLAYER && !menu;
+    unsigned int down = pad.Buttons & 0xffffu; /* Only assignable game buttons. */
+    /* Cancel on release, a second button, HOLD or a remapping prompt.
+     * The key still down after a tab change cannot start a new timer. */
+    if (blocked || player || controls_listening() || down != repeat_key) repeat_key = 0;
+    /* Stop before any action can pass through the physical lock. */
     if (blocked) return 1;
+    /* Arm only a newly pressed, solitary navigation key. Comparing
+     * the full mask excludes Down plus Confirm on the same reading. */
+    if (!player && !controls_listening() && (pressed & down) &&
+        (down == key_mask(NAV_UP) || down == key_mask(NAV_DOWN))) {
+        repeat_key = down;
+        last_step = sceKernelGetSystemTimeLow();
+        wait_us = FIRST_WAIT;
+    } else if (repeat_key) {
+        /* Subtract unsigned times so a press across the clock's rollover
+         * still measures the interval correctly. Never sleep in this loop. */
+        unsigned int now = sceKernelGetSystemTimeLow();
+        /* Add one press only when due. Starting the next interval here
+         * prevents a slow disk read from causing several steps at once. */
+        if (now - last_step >= wait_us) {
+            pressed |= repeat_key;
+            last_step = now;
+            wait_us = NEXT_WAIT;
+        }
+    }
     /* Most turns have no new press. Main can still update the indicators. */
     if (!pressed) return 1;
 
@@ -226,10 +288,6 @@ int controls_read(InputSample *sample, int menu) {
         return 1;
     }
 
-    /* A modal always borrows navigation keys, even over Now Playing.
-     * Choose the section after detecting edges. Holding Circle across a
-     * change of meaning cannot produce a second physical press. */
-    int player = app_state.active_screen == AUDIO_PLAYER && !menu;
     /* Consume the context key before a simultaneous press changes rows. */
     if (pressed & key_mask(player ? PLAYER_CONTEXT : NAV_CONTEXT)) {
         sample->actions = ACTION_CONTEXT;
@@ -315,7 +373,7 @@ int controls_read(InputSample *sample, int menu) {
 
 ## `tests/check-controls.c`
 
-### [`sceCtrlReadBufferPositive`](../../tests/check-controls.c#L82)
+### [`sceCtrlReadBufferPositive`](../../tests/check-controls.c#L86)
 
 The desktop test supplies this function under the name of the PSP's
 controller call. Setting the result to zero or to a negative value lets us
@@ -338,7 +396,7 @@ int sceCtrlReadBufferPositive(SceCtrlData *pad, int count) {
 
 </details>
 
-### [`expect_input`](../../tests/check-controls.c#L102)
+### [`expect_input`](../../tests/check-controls.c#L106)
 
 Think of each call as one moment in a recording of the buttons. A zero
 in the first argument releases every button. A zero in the second means
@@ -368,7 +426,12 @@ static void expect_input(unsigned int down, unsigned int actions, int hold) {
 
 </details>
 
-### [`main`](../../tests/check-controls.c#L127)
+### [`main`](../../tests/check-controls.c#L131)
+
+The clock starts 200 ms before the 32-bit counter rolls over. A press
+that crosses zero must still wait the same 400 ms. Advancing another
+900 ms in one call should produce only one action. The next immediate
+read verifies that no delayed commands remain.
 
 Holding Right while opening a folder should yield Open Folder once, then no action.
 Read two neighboring calls together. Unlock with SELECT held and then
@@ -424,6 +487,46 @@ int main(void) {
     assert(controls_read(&menu, 1) && menu.actions == ACTION_CONFIRM);
     expect_input(PSP_CTRL_SELECT, 0, 0);
     expect_input(0, 0, 0);
+
+    /* Start just before the clock rolls over. Check the first wait
+     * and the shorter interval separately, down to the microsecond. */
+    clock_us = 0u - 200000u;
+    expect_input(PSP_CTRL_DOWN, ACTION_DOWN, 0);
+    clock_us += 399999;
+    expect_input(PSP_CTRL_DOWN, 0, 0);
+    ++clock_us;
+    expect_input(PSP_CTRL_DOWN, ACTION_DOWN, 0);
+    clock_us += 79999;
+    expect_input(PSP_CTRL_DOWN, 0, 0);
+    ++clock_us;
+    expect_input(PSP_CTRL_DOWN, ACTION_DOWN, 0);
+    /* A long frame moves once. Releasing an extra button cannot
+     * restart Down inside the newly opened list. */
+    clock_us += 900000;
+    expect_input(PSP_CTRL_DOWN, ACTION_DOWN, 0);
+    expect_input(PSP_CTRL_DOWN, 0, 0);
+    expect_input(PSP_CTRL_DOWN | PSP_CTRL_CROSS, ACTION_CONFIRM, 0);
+    clock_us += 500000;
+    expect_input(PSP_CTRL_DOWN, 0, 0);
+    expect_input(0, 0, 0);
+    /* The first hint of HOLD disarms Up even when the brief touch
+     * does not last long enough to put the padlock on screen. */
+    expect_input(PSP_CTRL_UP, ACTION_UP, 0);
+    expect_input(PSP_CTRL_UP | PSP_CTRL_HOLD, 0, 0);
+    expect_input(PSP_CTRL_UP, 0, 0);
+    clock_us += 500000;
+    expect_input(PSP_CTRL_UP, 0, 0);
+    expect_input(0, 0, 0);
+    clock_us = 0;
+    /* The end is exclusive. Check an album, a queue shortcut, hidden
+     * folders, an empty page, a single choice and opposing arrows. */
+    assert(controls_list_row(ACTION_UP, 0, 0, 71) == 70);
+    assert(controls_list_row(ACTION_DOWN, 3, -1, 4) == -1);
+    assert(controls_list_row(ACTION_UP, -1, -1, 4) == 3);
+    assert(controls_list_row(ACTION_DOWN, 70, 2, 71) == 2);
+    assert(controls_list_row(ACTION_UP, 0, 0, 0) == 0);
+    assert(controls_list_row(ACTION_DOWN, 0, 0, 1) == 0);
+    assert(controls_list_row(ACTION_DOWN | ACTION_UP, 2, 0, 4) == 2);
 
     /* Even before choosing a song, L moves to Playlist.
      * Cross pressed with it must never start the highlighted song. */
@@ -719,7 +822,7 @@ int main(void) {
 
 </details>
 
-### [`write_controls`](../../src/input/controls.c#L129)
+### [`write_controls`](../../src/input/controls.c#L130)
 
 On the first launch the same table supplies the file and the working buttons. Try a read-only installation. Opening the new file fails, but the player already knows all 21 assignments.
 
@@ -750,7 +853,7 @@ static int write_controls(const char *path, const char *mode) {
 
 </details>
 
-### [`validate_controls`](../../src/input/controls.c#L264)
+### [`validate_controls`](../../src/input/controls.c#L265)
 
 Change just confirm to Circle. Back still owns Circle, so the second visit to the same bit resets navigation. Change back to Cross too and now each key has its own bit. The player section is checked separately.
 
@@ -777,7 +880,7 @@ static int validate_controls(unsigned char *map, int first, int end, int invalid
 
 </details>
 
-### [`controls_load`](../../src/input/controls.c#L407)
+### [`controls_load`](../../src/input/controls.c#L408)
 
 [The saved map reader](../integrity.md#read_controls) handles each assignment.
 Main keeps the resolved result as its starting point. Even after a conflict
@@ -797,7 +900,7 @@ void controls_load(void) {
 
 </details>
 
-### [`controls_button`](../../src/input/controls.c#L421)
+### [`controls_button`](../../src/input/controls.c#L422)
 
 Ask for NAV_CONFIRM from a menu over Now Playing. The prompt comes from navigation even when the playback section assigns a different button to play or pause.
 
@@ -812,7 +915,7 @@ ControlButton controls_button(ControlRole role) {
 
 </details>
 
-### [`key_mask`](../../src/input/controls.c#L433)
+### [`key_mask`](../../src/input/controls.c#L434)
 
 A physical button number is an index into a table. The corresponding PSP bit lets the reader tell a new Circle press from a held key without interpreting the INI again.
 
@@ -827,7 +930,7 @@ static unsigned int key_mask(ControlRole role) {
 
 </details>
 
-### [`sceKernelGetSystemTimeLow`](../../tests/check-controls.c#L66)
+### [`sceKernelGetSystemTimeLow`](../../tests/check-controls.c#L70)
 
 Set the fake time to 29,999 microseconds after the clock wraps. An open reading that started 30,000 microseconds before the wrap is now one tick short of confirmation. Only advancing the test clock can change that result.
 
@@ -938,7 +1041,7 @@ int __wrap_sceCtrlReadBufferPositive(SceCtrlData *pad, int count) {
 
 ## Assign a button and save on exit
 
-### [`controls_save`](../../src/input/controls.c#L157)
+### [`controls_save`](../../src/input/controls.c#L158)
 
 Play and Stop can trade buttons twice. When the second swap undoes the first, the comparison succeeds and the player never opens a file. Otherwise the old and new copies have separate names until writing succeeds.
 
@@ -979,7 +1082,7 @@ int controls_save(void) {
 
 </details>
 
-### [`controls_listen`](../../src/input/controls.c#L194)
+### [`controls_listen`](../../src/input/controls.c#L195)
 
 Confirm opens the prompt. Remember just the row number. Because that reading has already been consumed, keeping Confirm down cannot answer the prompt.
 
@@ -994,7 +1097,7 @@ void controls_listen(ControlRole role) {
 
 </details>
 
-### [`controls_listening`](../../src/input/controls.c#L205)
+### [`controls_listening`](../../src/input/controls.c#L206)
 
 A fresh frame may arrive because an album was indexed. The prompt remains visible until the reader has accepted a single key.
 
@@ -1009,7 +1112,7 @@ int controls_listening(void) {
 
 </details>
 
-### [`capture_button`](../../src/input/controls.c#L219)
+### [`capture_button`](../../src/input/controls.c#L220)
 
 Try Play on Circle, Stop on Square. On a fresh Square press the loop finds Stop, hands it Circle, then changes Play to Square. The same Square in Navigation remains untouched. A chord leaves the prompt open.
 
@@ -1053,7 +1156,7 @@ static unsigned int capture_button(unsigned int pressed, unsigned int down) {
 
 </details>
 
-### [`cache_rename`](../../tests/check-controls.c#L51)
+### [`cache_rename`](../../tests/check-controls.c#L55)
 
 Set fail_move to 2. Moving the original succeeds, installing its replacement fails and restoring the original succeeds. The test reads the file again to check the result.
 

@@ -4,6 +4,10 @@
  * key for each action at draw time, using the map loaded at startup.
  * @brief Add songs, create mixes and remove saved playlists while music continues.
  *
+ * Song information describes the highlighted row. For two .at3 files
+ * the worker may return LP4 for one and LP2 for the other. Keep the
+ * verified format and bitrate together even when another song is playing.
+ *
  * START on Now Playing or its shortcut offers Shuffle and Repeat.
  * Repeat begins on the current mode. Highlighting a different mode is
  * a preview until Cross applies it. Back keeps the original choice. Those edits affect only the current queue. On a saved list
@@ -470,15 +474,28 @@ static void prepare_info(const SongDetails *details) {
         [AUDIO_MP3] = ui.info_mp3, [AUDIO_FLAC] = ui.info_flac, [AUDIO_WAV] = ui.info_wave,
         [AUDIO_WMA] = ui.info_wma, [AUDIO_AAC] = ui.info_aac, [AUDIO_ADTS] = ui.info_aac,
         [AUDIO_AAC_MAIN] = ui.info_main,
-        [AUDIO_AAC_LTP] = ui.info_ltp,
+        [AUDIO_AAC_LTP] = ui.info_ltp, [AUDIO_AAC_LD] = ui.info_ld,
+        [AUDIO_AAC_ELD] = ui.info_eld, [AUDIO_XHE] = ui.info_xhe,
+        /* A shorter packet changes timing within the same profile. */
+        [AUDIO_AAC_LD_480] = ui.info_ld, [AUDIO_AAC_ELD_480] = ui.info_eld,
+        /* Song information has space to spell out the treble tool. */
+        [AUDIO_AAC_ELD_SBR] = ui.info_eld_sbr, [AUDIO_AAC_ELD_SBR_480] = ui.info_eld_sbr,
+        [AUDIO_AAC_ER_LTP] = ui.info_er_ltp, [AUDIO_AAC_ER_LTP_VCB] = ui.info_er_ltp,
+        [AUDIO_AAC_SSR] = ui.info_ssr,
+        [AUDIO_AAC_SCL] = ui.info_scl, [AUDIO_AAC_ER_SCL] = ui.info_er_scl,
+        [AUDIO_AAC_ER_LC] = ui.info_er, [AUDIO_AAC_ER_VCB] = ui.info_er,
         [AUDIO_HE1] = ui.info_he1, [AUDIO_HE2] = ui.info_he2, [AUDIO_AT1] = ui.info_at1,
         [AUDIO_AT3] = ui.info_at3, [AUDIO_AT3PLUS] = ui.info_plus, [AUDIO_OPUS] = ui.info_opus,
+        [AUDIO_AT3_LP4] = ui.info_lp4, [AUDIO_AT3_105] = ui.info_at3_105,
+        [AUDIO_AT3_LP2] = ui.info_lp2,
         [AUDIO_VORBIS] = ui.info_vorbis, [AUDIO_AC3] = ui.info_ac3, [AUDIO_EAC3] = ui.info_eac3,
         [AUDIO_DTS] = ui.codec_dts, [AUDIO_ALAC] = ui.codec_alac, [AUDIO_TTA] = ui.codec_tta,
         [AUDIO_WV] = ui.info_wv, [AUDIO_MPC] = ui.info_mpc, [AUDIO_APE] = ui.codec_ape,
         [AUDIO_WMAPRO] = ui.info_wmap, [AUDIO_WMAVOICE] = ui.info_wmav, [AUDIO_WMA1] = ui.info_wma1,
         [AUDIO_MP1] = ui.codec_mp1, [AUDIO_MP2] = ui.codec_mp2, [AUDIO_MLP] = ui.codec_mlp,
         [AUDIO_TRUEHD] = ui.info_thd,
+        /* Precision and decoder appear separately below the PCM label. */
+        [AUDIO_WAV_FFMPEG] = ui.info_wave,
         /* Song information also works on a row we cannot play. */
         [AUDIO_UNSUPPORTED] = ui.unsupported
     };
@@ -501,15 +518,28 @@ static void prepare_info(const SongDetails *details) {
     /* Use one wrapper per codec family, with no default guess. */
     switch (codec) {
         case AUDIO_VORBIS: case AUDIO_OPUS: container = data->matroska ? ui.info_mkv : ui.info_ogg; break;
-        case AUDIO_AAC: case AUDIO_AAC_MAIN: case AUDIO_AAC_LTP:
-        case AUDIO_HE1: case AUDIO_HE2: case AUDIO_ALAC: container = ui.info_mp4; break;
+        /* The same Main, LTP and HE profiles can travel inside a standalone
+         * ADTS file or an MP4. The profile alone cannot name the wrapper. */
+        case AUDIO_AAC_MAIN: case AUDIO_AAC_LTP: case AUDIO_HE1: case AUDIO_HE2:
+            container = audio_format(song) == AUDIO_ADTS ? ui.info_adts : ui.info_mp4;
+            break;
+        case AUDIO_AAC: case AUDIO_AAC_SSR:
+        case AUDIO_AAC_ER_LC: case AUDIO_AAC_ER_VCB:
+        case AUDIO_AAC_ER_LTP: case AUDIO_AAC_ER_LTP_VCB:
+        case AUDIO_AAC_LD: case AUDIO_AAC_ELD: case AUDIO_XHE:
+        /* FDK also handles the short packets in the same module. */
+        case AUDIO_AAC_LD_480: case AUDIO_AAC_ELD_480:
+        /* The extra instructions still live inside MPEG-4 audio. */
+        case AUDIO_AAC_ELD_SBR: case AUDIO_AAC_ELD_SBR_480:
+        case AUDIO_AAC_SCL: case AUDIO_AAC_ER_SCL: case AUDIO_ALAC: container = ui.info_mp4; break;
         case AUDIO_WMA: case AUDIO_WMAPRO: case AUDIO_WMAVOICE: case AUDIO_WMA1: container = ui.info_asf; break;
         case AUDIO_AT3: case AUDIO_AT3PLUS:
+        case AUDIO_AT3_LP4: case AUDIO_AT3_105: case AUDIO_AT3_LP2:
             /* The file keeps its original extension in a playlist. */
             container = !strcasecmp(strrchr(song, '.'), ".at3") ? ui.info_riff : ui.info_oma;
             break;
         case AUDIO_AT1: container = ui.info_aea; break;
-        case AUDIO_WAV: container = ui.info_riff; break;
+        case AUDIO_WAV: case AUDIO_WAV_FFMPEG: container = ui.info_riff; break;
         case AUDIO_ADTS: container = ui.info_adts; break;
         /* MP3 packets can live directly in a file. The codec already
          * names that stream. Unrecognized wrappers also stay blank. */
@@ -538,8 +568,22 @@ static void prepare_info(const SongDetails *details) {
     if (data->kbps) {
         const char *mode = data->mode == RATE_CONSTANT ? ui.info_constant :
                            data->mode == RATE_VARIABLE ? ui.info_variable : "";
-        snprintf(number, sizeof(number), "%s%u %s %s", data->mode == RATE_ESTIMATE ? "~" : "",
-                 data->kbps, ui.info_speed, mode);
+        /* LP4 has 66.15 kb/s. Keep the full 104.7375 for a 304-byte
+         * packet too. The dictionary supplies the decimal separator. */
+        if (data->kbps_fraction) {
+            char fraction[5]; /* Four digits and the string terminator. */
+            snprintf(fraction, sizeof(fraction), "%04u", data->kbps_fraction % 10000);
+            /* Walk left over trailing zeroes only. Stop at the first
+             * significant digit, so 1500 becomes 15 and 0001 stays 0001. */
+            for (int i = 3; i > 0 && fraction[i] == '0'; --i) fraction[i] = '\0';
+            snprintf(number, sizeof(number), "%u%s%s %s %s", data->kbps, ui.info_decimal,
+                     fraction, ui.info_speed, mode);
+        } else {
+            /* Keep the original whole-number display and estimate mark
+             * for files whose finer precision is unknown. */
+            snprintf(number, sizeof(number), "%s%u %s %s", data->mode == RATE_ESTIMATE ? "~" : "",
+                     data->kbps, ui.info_speed, mode);
+        }
         add_line(ui.info_bitrate, number);
     }
     /* Use the same dispatch as the CPU and FFmpeg badges. PCM needs no decoder. */
@@ -682,11 +726,9 @@ int playlist_menu_update(unsigned int actions, int row, int active) {
             return 1;
         }
         int before = choice;
-        /* Stop with the last field visible at the bottom of the panel.
-         * Cross cannot leak through and start the highlighted song. */
-        if ((actions & ACTION_UP) && choice) --choice;
-        /* Down reveals another row only if one remains below the window. */
-        else if ((actions & ACTION_DOWN) && choice + INFO_VISIBLE < line_count) ++choice;
+        /* A panel with 17 lines and 7 visible has 11 possible starting
+         * lines. Wrap between 0 and 10 to avoid a half-empty last page. */
+        choice = controls_list_row(actions, choice, 0, line_count - INFO_VISIBLE + 1);
         return before != choice;
     }
     /* No action can release a borrowed filename early. */
@@ -759,12 +801,9 @@ int playlist_menu_update(unsigned int actions, int row, int active) {
         else if (page == REPEAT_OPTIONS) last = REPEAT_ONE;
         /* Every destructive operation offers Cancel and one action. */
         else if (page == REPLACE_LIST || page == DELETE_LIST || page == SHUFFLE_LIST) last = 1;
-        /* Stop at either edge. Up wins on contradictory input. */
-        if (actions & ACTION_UP) choice -= choice > 0;
-        else {
-            /* Down adds zero on the final row. */
-            choice += choice < last;
-        }
+        /* The helper takes an exclusive end. A lone confirmation has
+         * last equal to zero, so holding either arrow leaves it alone. */
+        choice = controls_list_row(actions, choice, 0, last + 1);
         return choice != before;
     }
     /* Shoulders, transport keys and Right cannot confirm an edit. */

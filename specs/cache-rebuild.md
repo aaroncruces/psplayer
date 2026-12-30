@@ -675,7 +675,7 @@ int module_stop(SceSize args, void *argp) {
 
 </details>
 
-### [`framebuffer_install_theme`](../src/lib/graphics/framebuffer.c#L538)
+### [`framebuffer_install_theme`](../src/lib/graphics/framebuffer.c#L541)
 
 Between frames, keep a replacement tab sheet in RAM for the next draw. A new button sheet instead copies into the hidden margin of the first framebuffer. The temporary sheet is then freed. Both paths reuse the original graphics layout.
 
@@ -719,7 +719,7 @@ void framebuffer_install_theme(ThemeSheet sheet, unsigned char *packed) {
 
 </details>
 
-### [`checkCache`](../tests/ppsspp-navigation.mjs#L2598)
+### [`checkCache`](../tests/ppsspp-navigation.mjs#L2630)
 
 Give old files a date in 2001 to distinguish a real rewrite even when the bytes are identical. Check the converted menu in graphics memory too. Finally block the artwork write and check the warning while audio output continues.
 
@@ -788,7 +788,7 @@ async function checkCache() {
         await delay(300);
         await capture(failure ? 'cacheFailure' : 'cacheDone', failure
             ? '4cc971b74b9e05363fd57c9afbf9956cc30c92dd53fa135c900d5938ca8b2124'
-            : '1e644afabfe2f1bd6ff800d70109ccd8e7503bcecfaf6dfe8df59fe0cc851ad9');
+            : 'f74407a4d7f1641225a1ca88045b869b560d57328af401ba97a8c3b0de0bf7a9');
         assert.equal((log().match(pattern) ?? []).length, 2);
         for (const file of files)
             assert.equal(Math.floor(statSync(file).mtimeMs / 1000) !== stamp, !failure || file === library);

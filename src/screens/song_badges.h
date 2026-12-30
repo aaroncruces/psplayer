@@ -7,6 +7,8 @@
  * already owns both sets of images, so moving the cursor needs no files.
  * When AC-3 or ALAC uses FFmpeg, leave space for its symbol next to the chip.
  * An unsupported AC-3 header leaves the entire strip blank.
+ * For ATRAC3 pass the verified layout.format to show LP4, 105 or LP2.
+ * The filename alone cannot distinguish these three recordings.
  */
 #pragma once
 

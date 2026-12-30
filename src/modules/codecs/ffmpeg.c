@@ -4,7 +4,7 @@
  *
  * Switch from AC-3 to Apple Lossless. The player's audio thread closes
  * the first file, keeps ffmpeg.prx and asks it to open the second file.
- * libavformat splits each recording into packets of compressed music.
+ * libavformat splits each recording into packets, including raw WAV samples.
  * libavcodec selects the decoder from the contents and turns packets
  * into samples. The speaker always gets 1,024 pairs per full request.
  *
@@ -43,6 +43,8 @@ static unsigned int first, end; /* Unread interval in instants of sound. */
  * ALAC    [0,1024) [1024,2048) [2048,3072) [3072,4096) four banks
  */
 static union {
+    /* A view of the same storage. Adding this member costs no extra RAM. */
+    unsigned char bytes[AVCODEC_MAX_AUDIO_FRAME_SIZE * 2];
     int16_t pcm[AVCODEC_MAX_AUDIO_FRAME_SIZE];
     int32_t wide[AVCODEC_MAX_AUDIO_FRAME_SIZE / 2];
     float real[AVCODEC_MAX_AUDIO_FRAME_SIZE / 2];
@@ -97,9 +99,12 @@ static int ffmpeg_next(void) {
         /* An open channel cannot follow a new clock or surround layout mid-song. */
         if (context->sample_rate != rate || context->channels < 1 || context->channels > 2) return -1;
         enum AVSampleFormat type = context->sample_fmt;
-        /* Only the three packed representations below have matching conversions. */
-        if (type != AV_SAMPLE_FMT_S16 && type != AV_SAMPLE_FMT_S32 && type != AV_SAMPLE_FMT_FLT) return -1;
-        int width = context->channels * (type == AV_SAMPLE_FMT_S16 ? 2 : 4);
+        /* A packet of 4096 unsigned bytes is 4096 mono instants or 2048
+         * stereo instants. Ask the library for the width of each sample
+         * only after confirming that ffmpeg_sample knows its layout. */
+        if (type != AV_SAMPLE_FMT_U8 && type != AV_SAMPLE_FMT_S16 &&
+            type != AV_SAMPLE_FMT_S32 && type != AV_SAMPLE_FMT_FLT) return -1;
+        int width = context->channels * av_get_bytes_per_sample(type);
         /* Never supply half of a stereo pair to the output thread. */
         if (bytes % width) return -1;
         first = 0;
@@ -113,8 +118,8 @@ static int ffmpeg_next(void) {
  *
  * The file: prefix lets FFmpeg pass ms0:/ to the PSP as part of the
  * filename. Only the local file protocol is compiled. Accept one music
- * stream and the two speaker rates. Decode the first frame here so a bad
- * file reports an error before the player starts the clock.
+ * stream. Decode the first frame so a bad file reports an error before
+ * the player starts the clock.
  *
  * @param path Full path borrowed from the audio worker for this call.
  * @param second Whole playback seconds saved by the player.
@@ -133,7 +138,7 @@ static int ffmpeg_open(const char *path, unsigned int second) {
     if (av_find_stream_info(song) < 0 || song->nb_streams != 1) return -1;
     context = song->streams[0]->codec;
     rate = context->sample_rate;
-    /* Leave unsupported rates to a future resampler. Playing them at 48k changes pitch. */
+    /* These two clocks match the player's output and header checks. */
     if (context->codec_type != AVMEDIA_TYPE_AUDIO || (rate != 44100 && rate != 48000)) return -1;
     AVCodec *codec = avcodec_find_decoder(context->codec_id);
     /* The file reader can recognize codecs outside this module's compiled list. */
@@ -163,6 +168,10 @@ static int ffmpeg_open(const char *path, unsigned int second) {
  * @return One signed sample ready for the speaker.
  */
 static int16_t ffmpeg_sample(unsigned int index) {
+    /* In unsigned WAV, 128 means silence. Subtract it before scaling.
+     * The endpoints become -32768 and 32512 without wrapping or
+     * shifting a negative number. Mono duplication happens in Read. */
+    if (context->sample_fmt == AV_SAMPLE_FMT_U8) return ((int)decoded.bytes[index] - 128) * 256;
     /* Native 16-bit samples keep their original bits. */
     if (context->sample_fmt == AV_SAMPLE_FMT_S16) return decoded.pcm[index];
     /* The PSP shifts signed integers with sign extension, preserving quiet negatives. */

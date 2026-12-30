@@ -32,11 +32,51 @@ The default wait after release is five seconds. Off keeps the screen
 open until the listener leaves it. Settings, Now Playing
 and the playlist menu stay open.
 
-Holding a button through a screen change produces no second press.
+Holding Confirm while opening a list leaves its first item untouched.
 The HOLD switch is read on each successful sample, even when no new
 buttons went down. [Main](003-now-playing.md#update_current_screen)
 checks for exit during startup and ignores other requests until the
 initial screen is known.
+
+## Scrolling through lists
+
+With 75 tracks, tap Up at the first track to reach 75, then press Up
+three more times to reach 72. Down from 75 goes straight to 1. Keeping
+a direction held continues around the list. It never starts a song or
+confirms a choice. The controls follow the Up and Down assignments in
+`controls.ini` even when those buttons change.
+
+The [input reader](functions/controls.md#controls_read) moves immediately,
+waits 400 ms and then moves at most once every 80 ms. A slow frame
+can postpone the next step. Release to stop. A chord, HOLD, a button
+assignment prompt or a missing controller sample cancels repeat until
+a fresh press. The timer only needs three unsigned values on main.
+It does not sleep the thread or allocate a timer per menu.
+
+Browse, Playlist, Settings and START panels [wrap the selectable
+rows](functions/controls.md#controls_list_row). Headings never get
+selected. Song information wraps between its first and last full views.
+Single choices and empty lists stay put. Left and Right retain their
+previous meanings. Firmware dialogs use Sony's own input handling.
+
+### Scrolling checks
+
+- **Host tests** covered the last microsecond before each delay expires
+  and the first eligible reading. They also covered clock rollover, slow
+  frames, HOLD, simultaneous buttons and lists with zero or one choice.
+- **PPSSPP** ran the standalone EBOOT. One tap went from 1 to 71 and
+  Down returned to 1. A sustained Down reached 9. START, Settings, Playlist
+  and the queue wrapped both ways. Song information went from lines 1–7
+  to 9–15 and back. The two-step Exit check passed.
+- **PSPLink on PSP-3000** used a private input test to hold Down for
+  810 ms, moving from 1 to 7. The same duration Up returned to 1.
+  Five Up taps reached 67. The same menus wrapped on hardware and the
+  longer information panel moved from 1–7 to 11–17 and back.
+  Moving the highlight left playback stopped.
+- **Listening session** used the regular player with physical controls,
+  English and the system volume meter. The listener approved the scrolling
+  speed and wraparound. Scrolling adds no labels or pictures. Both package
+  trees passed the language and theme checks.
 
 ## Leaving YAPMP
 
@@ -177,7 +217,13 @@ theme's existing menu header, detail and footer. Both lists use Browse
 row backgrounds, live button pictures and normal or selected text colors.
 Every new label comes from the English and Spanish dictionaries. The wide
 [button column](functions/framebuffer.md#framebuffer_binding) uses the
-localized START label because Classic has no separate START picture.
+theme's [START picture](../src/themes/classic/README.md#change-the-start-key-and-atrac3-badges).
+
+The [physical prompt](functions/framebuffer.md#framebuffer_button) gives
+START a full key in the footer. See the [hardware check](atrac-playback.md#badge-checks).
+In [the remapping check](#checkremap), move six rows from Enter to
+Context menu. A seventh tap wraps to Confirm. Assigning START there would
+change which button the rest of the test must use.
 
 ### Testing the editor
 
@@ -266,8 +312,9 @@ A missing file gets the defaults on launch when the folder is writable.
 [The drawing code](functions/framebuffer.md#framebuffer_button) asks for the
 same role as the controller. For example, the Play prompt uses the
 `now_playing` button even while an overlaid menu draws the `navigation` key
-for Choose. START uses the short dictionary caption `icon_start`. L, R and
-SELECT use their short captions in narrow spaces. All other prompts reuse
+for Choose. The context prompt uses the full START key. When remapped into a
+narrow space, START uses the short dictionary caption `icon_start`. L, R
+and SELECT also have short captions. All other prompts reuse
 the original images and positions.
 
 ## Verification
@@ -297,7 +344,7 @@ navigation and audio output after the promised Play key.
   Approved the Japanese confirm and back assignments. The hands-on file
   remains separate from the shipped defaults and installed v0.1 copy.
 
-### [`checkControls`](../tests/ppsspp-navigation.mjs#L2348)
+### [`checkControls`](../tests/ppsspp-navigation.mjs#L2378)
 
 The first run has no file. The second swaps Cross and Circle. The third assigns Circle twice in navigation and keeps a valid player swap. Compare five screens per launch and verify the promised Play key really starts sound.
 
@@ -312,27 +359,27 @@ async function checkControls() {
     const back = circle ? 'cross' : 'circle';
     const file = process.argv[2] + '/store/controls.ini';
     const original = readFileSync(file);
-    await capture(mode + 'Player', circle ? 'e52e2750eb8b9582a0bb34e5a9f6ea98207c3db640a2185797af3d69a74f88cf'
-        : mode === 'controls-conflict' ? 'a33b0e8bc97852383cbc2231aa518a6288c1c9ca6ad9cb2ff5001b24e8d82cc5'
-        : '62e6666138f5364221357e85daf81df36bff3171e14f61926cd22bfafd468c74');
+    await capture(mode + 'Player', circle ? 'f2b834557a910cda6ae1c571591f5cbc9ceb025f366993dffb5251d3e1a45885'
+        : mode === 'controls-conflict' ? '54981258d378c706c600ffa8f7902645adb7cadd06ba903da7d26d27e965c7cd'
+        : '160e2603ec6d75bb008cdf4d4f2536c1d764742eabdd443baf082e58f164ff62');
     await press(back);
     // A restored bookmark also reopens its album. Go to the parent
     // first so Confirm must open a folder before it can play a song.
     await press(back);
     await press(confirm);
-    await capture(mode + 'Songs', circle ? 'cc4c2a6b3240da35b700b4cfd43236cb9a89c73cb5dc2e89a21b2668a8c581ec'
-        : '0e9c906bb1298270c270a24a51885abf2f08c2824d4720506002c887f0b1d4e1');
+    await capture(mode + 'Songs', circle ? 'fc6b4c1980bff1438c7c6388c1110c605bdfa79a8c42136dc5bf5aa3e720677e'
+        : 'bed25028708f9ac84055a42cc2ff9ec1a573351fd49e6c76028abc45d2dcc54c');
     await press('start');
-    await capture(mode + 'Menu', circle ? 'fdac3410cb65fccd139f33ddd9b76296c5db68f50b2d88d90ea2b2eb6d852a93'
-        : 'eb83e6e464753d4654d1143d6dc16007564ddcf6124a9fcaf6c40e70981034cf');
+    await capture(mode + 'Menu', circle ? 'e36ec647cc0a4c3dfc2e0261b61a98c83d63dd9c05aaae633f60f529e209f738'
+        : 'fbff5d34e44d339cbe05b1ebca153a7b9c27be5f0f44c6a3953504f34b38708c');
     await press(back);
     await press(back);
-    await capture(mode + 'Root', circle ? '9bc3f5d681764080e3c2b9c90fb0acd56c313b3d1574cd45bb79149c20610dfc'
-        : 'fc54870745141d72793510400ecd1b98fdde1de066b53b10a3e3851db281f167');
+    await capture(mode + 'Root', circle ? '2fad5cd46890f8584e5a78fd0294d145046f3dde8fe6e01c0b04598fc05f0766'
+        : '667f50347438e8f11d6f5735309f9e302e94576bcb9cf20775b3ca59443deed0');
     await press('rtrigger');
     await press(confirm);
-    await capture(mode + 'Settings', circle ? '5500667254a171d621e96cc5f30cc2410b2e03c7e81479a7c72dc49d7ed2a681'
-        : '74c3aafd14c0452971a5bc41cf503d95ecf648b8630566f73f4e5e7fccfff2ef');
+    await capture(mode + 'Settings', circle ? 'a3d9d15959c8866c5932f2e95b52ec689bb8d73b9b726f04728114b1eb876919'
+        : 'f08e241cbc677b2b4d2438b64d31555bd216e9ad18c7f9ec75cdb90dad447f53');
     await press(back);
     await press('rtrigger');
     assert.equal(outputs().length, 0);
@@ -345,7 +392,7 @@ async function checkControls() {
 
 </details>
 
-### [`checkRemap`](../tests/ppsspp-navigation.mjs#L2526)
+### [`checkRemap`](../tests/ppsspp-navigation.mjs#L2556)
 
 Start with Japanese controls. Swap the two arrows, undo them, then exchange Circle and Square in Now Playing. Check that the file stays unchanged until the second Exit. Read it again after restart and play the test tone with Square.
 
@@ -360,31 +407,33 @@ async function checkRemap() {
     assert.match(before, /confirm=CIRCLE\nback=CROSS/);
     for (const key of ['ltrigger', 'down', 'down', 'down', 'down', 'right', 'right']) await press(key);
     await capture(reload ? 'navES' : 'navEN', reload
-        ? '5d3ef58df50a73a9a66dbec2da45663c13de341a5fa2d17132ea4ea88656c3cd'
-        : '005396c81141dfbdfbc45993d7efcc3df5f7b2679a484f5afcab389e2d2dee67');
+        ? 'b98269c56157c158142bebcbb0232f154a09cbd2b518b3d100f309a4592d3206'
+        : '8f040025399a2164790551444d72b7b7f4d3b70f5d82e741709cbb71a975195e');
     if (!reload) {
         // Enter and leave use the same bindings as the folder arrows.
         for (const key of ['down', 'down', 'down', 'down', 'circle', 'left']) await press(key);
-        await capture('swappedArrows', '4bc2cdd59b21f1e00e8d592f356ed8c184e97c1324a40b5eb04b8fab3d021b25');
+        await capture('swappedArrows', '8ee265af9cd24d07573dc93cc8320d38bb4e4e3003fa8ef7013582a73e733656');
         await press('right');
         await press('left');
-        await capture('navAgain', '44242bd67049a0c4517b61231fe720cfecd052586a13fabb46e35b87bd9b07e4');
+        await capture('navAgain', 'e5212d11b05d8f8c9b9b246e2a4d7da7681fcbfcc4db35301adf8c388639bb47');
         // Return the arrows to their original assignments for the next launch.
         for (const key of ['down', 'down', 'down', 'down', 'circle', 'right']) await press(key);
-        for (let i = 0; i < 7; ++i) await press('down');
-        const last = await capture('contextBinding', 'ff9546eb9a34bbac38bba6d0dace8027cc5678876d67879d58b5ff33e0dbe0eb');
+        // From row 5 it takes exactly six taps to reach Context menu.
+        // A seventh wraps to Confirm and would reassign START to it.
+        for (let i = 0; i < 6; ++i) await press('down');
+        const last = await capture('contextBinding', 'bbee2ee31ca9deabc6bebf75ab778d6da3400ad74195e7f0eddb0266ffdb23dd');
         await press('circle');
         await press('start');
         await capture('contextCancelled', last);
     }
     for (const key of ['left', 'down', 'right']) await press(key);
     const initial = await capture(reload ? 'playerES' : 'playerEN', reload
-        ? '2e6ecf5151f87541f8d26666d75eb836d315b5d7062af52f372eebcc72566bb0'
-        : '4d27e2fbbb1c8617b5b419076a0ca815b0a0448a85aec05675a014a44b79432c');
+        ? 'e1eb44b58d6b7250ebd69d089fe02c7badbcfd3c6f1d8968209f209be22ca3db'
+        : '52e89e98d7b257c9b94af755b4438b46aca200dc8d69a3ccb35faeb6ac9f629d');
     await press('circle');
     await capture(reload ? 'promptES' : 'promptEN', reload
-        ? 'e41c45c5f852139117508f547d7d2f5d49d5e317af501d40a29ed6a59dcd3281'
-        : 'd02ac5b305f26b020a2d01801c5ee5ef7b25464bf98fc313de7da8bb99de6fd9');
+        ? '246fc2b6866893d6c01f61aca9b8333bafdc0caae5f330d1183aceb01d79d627'
+        : '5c68cc327d425b3b189c5f1e8abf0d8288c5cff0acabeeed9453d81f7e98a458');
     if (reload) {
         assert.match(before, /\[now_playing\]\nplay_pause=SQUARE\nback=CROSS\nstop=CIRCLE/);
         await press('square');
@@ -398,17 +447,17 @@ async function checkRemap() {
         return;
     }
     await press('square');
-    const swapped = await capture('swappedKeys', 'bd571c045d261c7bbb283f4f5a86872341a35dfed35e2143e951b991d2b7474b');
+    const swapped = await capture('swappedKeys', '0849106f2cc527f932d25f803395ca9da17812b6663bfcf64236cd93aa8fe755');
     assert.notEqual(swapped, initial);
     await press('down');
-    await capture('boldStop', 'b640975f7cbdb5131017dbb243f7b78f51068d542a786f5e1207f44a39c56a30');
+    await capture('boldStop', '6762bc1367ccf29bb0d5c8425b4af4af58beb87cc6d2b5fcaf702a907c73a43d');
     for (const key of ['up', 'circle', 'circle']) await press(key);
-    await capture('revertedKeys', '71ebda5b28c42c1fb207b5090387e54d83bb8891a6f91d56166d97c50a01d0cd');
+    await capture('revertedKeys', 'b69ef85160e4c361f826b040d1d17b5aa837a63ce1823d5d51692d4db1072570');
     for (const key of ['circle', 'square']) await press(key);
     await capture('redone', swapped);
     await press('left');
     await press('right');
-    await capture('cleanVisit', '12c3bc0f52a8f00625d8f3e412474d2c0450bed61861fa170c48bbe45e18f286');
+    await capture('cleanVisit', '205bb6d76b13784739b07890be773c338310a116ca15378d2aae82f187b71591');
     assert.equal(readFileSync(file, 'utf8'), before);
     assert.equal(outputs().length, 0);
     await exitFromMenu('circle');

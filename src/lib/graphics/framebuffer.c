@@ -281,7 +281,10 @@ static TexturePage icon_pages[] = {
  *      v           A, page 0                 B, page 1
  *             0        16        32     0                   32
  *             ┌──────────────────┐      ┌───────────────────┐
- *    0..199   │ Cross through R  │      │ Play through Mute │
+ *    0..119   │ Cross to Right   │      │ Play to Replay    │
+ *  120..139   │ Up      │ Down   │      │ Headphones        │
+ *  140..159   │ START            │      │ Speaker           │
+ *  160..199   │ L then R         │      │ Lock then Mute    │
  *  200..219   │ Select           │      │ Folder            │
  *  220..239   │ Song    │Selected│      │ Folder selected   │
  *  240..249   │ MP3, 20 px │CPU │      │ MP3 sel    │CPU sel│
@@ -1185,23 +1188,23 @@ void framebuffer_icon(ThemeIcon icon, int x, int y) {
 	framebuffer_draw_region(x - cell->width / 2, y - cell->height / 2, cell);
 }
 
-/* This table lives beside the atlas lookup. START takes the text
- * branch below and never uses the out-of-range ICON_COUNT marker. */
+/* All twelve keys have a drawing. Binding Menu to Square instead
+ * of START changes the prompt without moving any pixels in VRAM. */
 static const ThemeIcon pictures[CONTROL_BUTTON_COUNT] = {
     [BUTTON_CROSS] = ICON_CROSS, [BUTTON_CIRCLE] = ICON_CIRCLE,
     [BUTTON_SQUARE] = ICON_SQUARE, [BUTTON_TRIANGLE] = ICON_TRIANGLE,
     [BUTTON_UP] = ICON_UP, [BUTTON_DOWN] = ICON_DOWN,
     [BUTTON_LEFT] = ICON_LEFT, [BUTTON_RIGHT] = ICON_RIGHT,
     [BUTTON_L] = ICON_L, [BUTTON_R] = ICON_R,
-    [BUTTON_START] = ICON_COUNT, [BUTTON_SELECT] = ICON_SELECT
+    [BUTTON_START] = ICON_START, [BUTTON_SELECT] = ICON_SELECT
 };
 
 /**
  * @brief Show a binding in a wide Settings row or the button prompt.
  *
- * There is room for the entire shoulder or SELECT drawing here. START
- * has no picture, so center its translated name in the row's text color.
- * A white caption on the normal white background would disappear.
+ * A wide slot holds the whole 32-pixel START or SELECT key. If the
+ * sheet is unavailable, use the row's own text color for the label.
+ * A white caption on a white settings row would disappear.
  *
  * @param role Action whose assignment main is showing.
  * @param x Center of the button column in screen pixels.
@@ -1211,8 +1214,8 @@ static const ThemeIcon pictures[CONTROL_BUTTON_COUNT] = {
 void framebuffer_binding(ControlRole role, int x, int y, unsigned int color) {
     ControlButton button = controls_button(role);
     /* Only draw an atlas cell if the theme supplies one for this button. */
-    if (button == BUTTON_START || !icons[pictures[button]].region.page->pixels) {
-        const char *name = button == BUTTON_START ? ui.bind_start : icons[pictures[button]].label;
+    if (!icons[pictures[button]].region.page->pixels) {
+        const char *name = icons[pictures[button]].label;
         framebuffer_text(x - (int)strlen(name) * GLYPH_STEP / 2, y - GLYPH_SIZE / 2, name, color);
     } else {
         /* Reuse the same positions and textures as the footer icons. */
@@ -1226,7 +1229,7 @@ void framebuffer_binding(ControlRole role, int x, int y, unsigned int color) {
  * A round key uses 20 visible pixels. A shoulder needs 26 and SELECT
  * needs 32. Keep the wide drawings in the tab and menu slots. In smaller
  * slots use their short dictionary captions so adjacent keys stay legible.
- * START has no original atlas cell and always uses its caption.
+ * For example START mapped to Up uses the two-letter caption.
  *
  * @param role The action this screen promises, such as NAV_CONFIRM.
  * @param x Center column of the prompt in LCD pixels.
@@ -1239,8 +1242,8 @@ void framebuffer_button(ControlRole role, int x, int y) {
 	int wide = role == NAV_TAB_LEFT || role == NAV_TAB_RIGHT || role == NAV_CONTEXT ||
 	           role == PLAYER_TAB_LEFT || role == PLAYER_TAB_RIGHT || role == PLAYER_CONTEXT;
 	/* Use local short names where a full button would cover a neighbor. */
-	if (button == BUTTON_START || (!wide && (button == BUTTON_SELECT ||
-	                                      button == BUTTON_L || button == BUTTON_R))) {
+	if (!wide && (button == BUTTON_START || button == BUTTON_SELECT ||
+	              button == BUTTON_L || button == BUTTON_R)) {
 		const char *label = button == BUTTON_START ? ui.icon_start : icons[pictures[button]].label;
 		/* The center action sits on blue. Use its theme text color there. */
 		unsigned int color = theme_colors[role == PLAYER_PLAY_PAUSE ? COLOR_PLAYER_BUTTON : COLOR_BROWSE_INK];
