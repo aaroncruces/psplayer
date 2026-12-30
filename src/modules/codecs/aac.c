@@ -5,8 +5,9 @@
  * Selecting an AAC song starts this user module. The audio worker strips M4A or ADTS framing and writes
  * one compressed packet into the input row, then calls the function we
  * give it. For HE, this module supplies a seven-byte header identifying
- * the half-rate core. The PSP reconstructs the treble. Its HE v2 output
- * is mono on the tested PSP-3000. Each decoded block goes straight into
+ * the half-rate core and its channel count. The PSP reconstructs
+ * treble for both mono and stereo HE v1. The player routes HE v2
+ * to he2.prx because this firmware only recovers its mono core. Each decoded block goes straight into
  * one of this module's two rows, which disappear on unload.
  * No second copy of the output or separate decoder thread is necessary.
  *
@@ -88,6 +89,8 @@ static int aac_decode(int16_t *output, unsigned int bytes) {
  * for HE starts at 24,000 and doubles inside the Media Engine. The
  * speaker still receives 48,000 pairs per second. Publish the borrowed
  * addresses only after the firmware accepts the setup.
+ * For two HE v1 files at the same rate, the channel field can still
+ * differ. Read it from the worker instead of guessing from the profile.
  *
  * @param args Number of bytes in the startup message.
  * @param argp Borrowed copy of AacLink, discarded on return.
@@ -101,6 +104,10 @@ int module_start(SceSize args, void *argp) {
     unsigned int profile = link->profile;
     /* A stale or unknown profile must not select a firmware mode. */
     if (profile != AUDIO_AAC && profile != AUDIO_HE1 && profile != AUDIO_HE2) return 1;
+    unsigned int channels = link->channels; /* One or two in the compressed core. */
+    /* Reject a bad startup message before borrowing firmware memory.
+     * The stereo information in v2 always accompanies a mono core. */
+    if ((channels != 1 && channels != 2) || (profile == AUDIO_HE2 && channels != 1)) return 1;
     int he = profile != AUDIO_AAC;
     pairs = he ? AAC_HE_PAIRS : CODEC_PAIRS;
     context[10] = he ? link->rate / 2 : link->rate;
@@ -115,11 +122,10 @@ int module_start(SceSize args, void *argp) {
      */
     if (he) {
         unsigned int index = link->rate == 44100 ? 7 : 6; /* 22,050 or 24,000 Hz. */
-        unsigned int channels = profile == AUDIO_HE2 ? 1 : 2; /* v2 has a mono core. */
         input[0] = 0xff;
         input[1] = 0xf1; /* End of sync, MPEG-4, layer zero, no checksum. */
         input[2] = 0x40 | (index << 2); /* LC core with the chosen frequency index. */
-        input[3] = channels << 6; /* Low two bits of the channel count. */
+        input[3] = channels << 6; /* 0x40 for mono or 0x80 for stereo. */
         input[6] = 0xfc; /* End of fullness and zero additional blocks. */
     }
     /* Query the workspace before requesting it. An unavailable decoder

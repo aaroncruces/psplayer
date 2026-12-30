@@ -8,6 +8,8 @@
  * tag. Read text a frame at a time so labels after large embedded pictures
  * are reachable. Keep names in UTF-8 so the screen can draw Japanese without
  * changing the file path used by the audio thread.
+ * Many MP3s omit the length tag. The same small packet summary used
+ * by Song information can still give Now Playing an accurate clock.
  * The picture comes from cover.c. When no folder picture works, the
  * startup worker calls mp3_front_cover() here to locate the picture in the
  * tag. The sound and label readers never need to unpack its pixels.
@@ -617,9 +619,14 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path) 
  * the encoder's byte and frame counts instead. A single packet without a
  * summary only tells us the rate of that packet.
  *
+ * Kotonoha at 48 kHz has 835 audio frames. Each describes 1,152
+ * instants, so 835 × 1,152 / 48,000 rounds to 20 seconds. Read only
+ * the tag header and the first 64 bytes of audio. The playback path
+ * needs no SongProperties record or second pass through the music.
+ *
  * @param file Borrowed MP3 stream, already checked by audio_probe.
  * @param info Supplies the sample clock and receives any missing duration.
- * @param extra Private inspection result, with file length already filled.
+ * @param extra Inspection record with file size, or NULL for Now Playing.
  */
 static void mp3_properties(FILE *file, TrackInfo *info, SongProperties *extra) {
     /* One small window covers every offset below, even with a checksum.
@@ -645,29 +652,44 @@ static void mp3_properties(FILE *file, TrackInfo *info, SongProperties *extra) {
     /* Info identifies constant rate. Xing allows packets of different sizes. */
     if (!memcmp(summary, "Info", 4) || !memcmp(summary, "Xing", 4)) {
         unsigned int flags = read_size(summary + 4, 8);
-        extra->mode = summary[0] == 'I' ? RATE_CONSTANT : RATE_VARIABLE;
+        /* Playback needs the count but has no bitrate field to fill. */
+        if (extra) extra->mode = summary[0] == 'I' ? RATE_CONSTANT : RATE_VARIABLE;
         /* Bit zero puts a count at offset eight. Bit one adds total bytes. */
         if (flags & 1) frames = read_size(summary + 8, 8);
         /* Without the first count, bytes occupy its slot instead. */
         if (flags & 2) bytes = read_size(summary + ((flags & 1) ? 12 : 8), 8);
     } else if (!memcmp(h + 36, "VBRI", 4)) {
         /* This alternate summary uses fixed positions and reversed order. */
-        extra->mode = RATE_VARIABLE;
+        if (extra) extra->mode = RATE_VARIABLE;
         bytes = read_size(h + 46, 8);
         frames = read_size(h + 50, 8);
     }
+    /* The details panel already measured the file. For the clock alone,
+     * check its size only when there is a count worth validating.
+     * Seeking to the end reads no audio and this stream closes next. */
+    unsigned int size = extra ? extra->bytes : 0;
+    /* A seek failure leaves size zero and disqualifies the count below. */
+    if (!extra && frames && !fseek(file, 0, SEEK_END)) {
+        long end = ftell(file);
+        /* Never turn a negative error into a huge unsigned file size. */
+        if (end > 0) size = end;
+    }
     /* Each packet yields 1,152 instants in both mono and stereo.
      * Reject totals that couldn't fit even at 32 kb/s (96 bytes per
-     * frame at 48 kHz). Use wide arithmetic before multiplying by Hz. */
-    if (frames && frames <= extra->bytes / 96) {
+     * frame at 48 kHz). Exclude any large ID3 artwork. Check the size
+     * before subtracting so a failed size lookup cannot wrap around. */
+    if (frames && size > start && frames <= (size - start) / 96) {
         uint64_t samples = (uint64_t)frames * 1152;
         /* Prefer an explicit duration over one that includes encoder padding. */
         if (!info->duration) info->duration = (samples + info->rate / 2) / info->rate;
         /* A valid byte count gives the average across different packet sizes.
          * 125 bytes per second equal one kilobit per second. */
-        if (extra->mode == RATE_VARIABLE && bytes && bytes <= extra->bytes)
+        if (extra && extra->mode == RATE_VARIABLE && bytes && bytes <= size)
             extra->kbps = ((uint64_t)bytes * info->rate + samples * 62) / (samples * 125);
     }
+    /* A missing or impossible count keeps the clock unknown. Leave
+     * bitrate guesses to Song information, which has space for them. */
+    if (!extra) return;
     /* Without an index, label the first packet's rate as an estimate.
      * A variable file without counts gives no dependable average. */
     if (extra->mode != RATE_VARIABLE) {
@@ -698,15 +720,15 @@ static void read_properties(FILE *file, TrackInfo *info, SongProperties *extra,
     if (size > 0) extra->bytes = size;
     /* Without a verified header we cannot even distinguish mono from stereo. */
     if (!header.rate) return;
-    /* HE-AAC v2's mono indicator describes PSP output. A fallback codec
-     * may have more than two channels. Never infer stereo in these cases. */
-    if (header.mono && info->format != AUDIO_HE2) extra->channels = 1;
+    /* Report the audible channels. Mono v1 stays mono while v2
+     * reconstructs two channels from one core and stereo instructions. */
+    if (header.mono) extra->channels = 1;
     /* The native and dedicated readers accept only mono or stereo.
      * The M4A reader and WMA probes enforce this for their fallbacks too. */
-    else if (info->format != AUDIO_HE2 && (!audio_uses_ffmpeg(info->format) ||
+    else if (!audio_uses_ffmpeg(info->format) ||
              info->format == AUDIO_ALAC || info->format == AUDIO_WMA1 ||
              info->format == AUDIO_WMAPRO || info->format == AUDIO_WMAVOICE ||
-             info->format == AUDIO_MP2)) extra->channels = 2;
+             info->format == AUDIO_MP2) extra->channels = 2;
     /* MP3 has its own counters that exclude attached artwork. */
     if (info->format == AUDIO_MP3) {
         mp3_properties(file, info, extra);
@@ -796,7 +818,7 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     /* Only a complete probe initializes the packet description. */
     if (header.rate && atrac) info->format = layout.format;
     /* Use the verified profile for the badge. For example, an M4A
-     * carrying HE v2 must show the same mono warning as Browse.
+     * carrying HE v2 must show the same stereo layout as Browse.
      * Unknown Ogg and Matroska tracks keep no badge. */
     if (movie || ogg || header.codec) info->format = header.codec;
     /* An identified Ogg stream supplies its own stream number and prefix. */
@@ -838,6 +860,11 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     if (extra) {
         extra->matroska = movie;
         read_properties(file, info, extra, header, width);
+    /* For playback without TLEN, try Info, Xing or VBRI before closing.
+     * Skip obsolete selections and never divide by an unknown rate. */
+    } else if (info->format == AUDIO_MP3 && info->rate && !info->duration &&
+               !atomic_load_explicit(cancelled, memory_order_relaxed)) {
+        mp3_properties(file, info, NULL);
     }
     fclose(file);
     /* A skip during tag parsing cancels this cache read too. A miss

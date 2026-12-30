@@ -60,8 +60,10 @@ a one-pixel line in green (`#008700`) or white for the highlighted row.
 | `icons/ffmpeg` and `ffmpeg_selected` | 12 × 10 | FFmpeg decoder symbol beside the CPU chip. Classic uses a single zigzag in green on white and white on blue. |
 | `icons/ac3` and `ac3_selected` | 20 × 10 | Dolby Digital files. Keep the letters separate from the decoder symbol. |
 | `icons/aac` and `aac_selected` | 26 × 10 | Draw AAC-LC on row 110. Older 20-pixel drawings need a wider canvas. |
+| `icons/aac_main` and `aac_main_selected` | 32 × 6 | AAC-MAIN uses rows 250–255 in the button and symbol margins. |
+| `backgrounds/aac_ltp.png` and `aac_ltp_selected.png` | 28 × 6 | Both images are opaque. Draw the letters and their background together. They share the menu page beside the spinner. |
 | `icons/he1`, `he2` and their `_selected` images | 30 × 10 | HE-AAC1 and HE-AAC2 use rows 80 and 90. |
-| `icons/mono` and `mono_selected` | 20 × 10 | Row 100 marks mono songs and HE-AAC2 playback on PSP. |
+| `icons/mono` and `mono_selected` | 20 × 10 | Row 100 marks mono songs. HE-AAC2 now plays in stereo. |
 | `icons/opus` and `opus_selected` | 20 × 10 | Independent OPUS drawings on row 70 of the format sheet. |
 | `icons/vorbis` and `vorbis_selected` | 26 × 10 | Draw all six letters on each image. Both fit on the separate 64-pixel-wide format sheet. |
 | `icons/cpu` and `cpu_selected` | 12 × 10 | Chip warning about software decoding |

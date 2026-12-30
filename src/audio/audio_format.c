@@ -3,6 +3,9 @@
  * @brief Find a song's speed even when the title says nothing about it.
  *
  * The file worker reads a few bytes per song after publishing the folder names.
+ * A 96 kHz FLAC has a readable header even though our decoder cannot
+ * play it. Return AUDIO_UNSUPPORTED in that case. An interrupted read
+ * still gives no verdict and can be retried.
  * Preserve the channel count here. Later the speaker receives two
  * samples per instant even for songs originally recorded in mono.
  * WAV gives us a byte count per instant of sound. The same count drives
@@ -65,7 +68,8 @@ int audio_uses_ffmpeg(AudioFormat format) {
  * worker checks the track before either screen can show an AAC badge.
  *
  * @param path Borrowed file or path name.
- * @return Reader for a recognized suffix, otherwise AUDIO_UNKNOWN.
+ * @return A reader, AUDIO_UNSUPPORTED for known music without a reader,
+ *         or AUDIO_UNKNOWN for unrelated files such as a folder cover.
  */
 AudioFormat audio_format(const char *path) {
     const char *dot = strrchr(path, '.');
@@ -112,6 +116,18 @@ AudioFormat audio_format(const char *path) {
      * row in Browse. Only the header can add the plus sign. */
     if (!strcasecmp(dot, ".oma") || !strcasecmp(dot, ".aa3") ||
         !strcasecmp(dot, ".at3")) return AUDIO_AT3;
+    /* List known audio extensions even without a decoder. Checking
+     * the entire suffix keeps notes.aiff.txt out. The worker can publish
+     * these rows immediately without loading an extra library. */
+    static const char *const unavailable[] = {
+        ".aif", ".aiff", ".aifc", ".caf", ".au", ".amr", ".pcm", ".dsf", ".dff",
+        ".m4b", ".adif", ".adts", ".latm", ".loas", ".wave", ".3gp"
+    };
+    /* Each pass checks one complete extension, stopping at the first match. */
+    for (unsigned int i = 0; i < sizeof(unavailable) / sizeof(unavailable[0]); ++i) {
+        /* The item stays visible but must never fall through to the MP3 decoder. */
+        if (!strcasecmp(dot, unavailable[i])) return AUDIO_UNSUPPORTED;
+    }
     /* Leave pictures and other files out of the queue. */
     return AUDIO_UNKNOWN;
 }
@@ -327,7 +343,8 @@ static unsigned int wave_frame_bytes(const unsigned char *b, unsigned int size) 
  *
  * @param file Borrowed stream at byte zero, left at sound on success.
  * @param frame_bytes Optional destination for the file stride, valid on success.
- * @return Source rate and frame count, both zero for malformed or unsupported WAV.
+ * @return Hz and frame count, both zero on failure. A rejected format
+ *         section also tells Browse to label this row unsupported.
  */
 AudioHeader audio_wave(FILE *file, unsigned int *frame_bytes) {
     /* Reuse the scratch bytes for the file signature and each section.
@@ -369,8 +386,11 @@ AudioHeader audio_wave(FILE *file, unsigned int *frame_bytes) {
             if (width || take < 16 || fread(b, 1, take, file) != take) return empty;
             rate = audio_little_word(b + 4);
             width = wave_frame_bytes(b, size);
-            /* Both Browse and Play reject the same unsupported layouts. */
-            if (!width || (rate != 44100 && rate != 48000)) return empty;
+            /* We read a complete format description. For example, float
+             * samples need a different conversion. Keep the rate zero so
+             * playback stops here and give Browse a reason to show. */
+            if (!width || (rate != 44100 && rate != 48000))
+                return (AudioHeader){.codec = AUDIO_UNSUPPORTED};
             skip -= take;
         }
         /* A PSP seek takes a signed offset. Reject huge skips and stop
@@ -761,7 +781,8 @@ AudioHeader audio_ogg(FILE *file, OggComments *comments) {
  *
  * @param file Private stream at its beginning, still owned by the caller.
  * @param format Candidate reader for this song.
- * @return Header numbers, or zeroes if no suitable header was found.
+ * @return Header numbers, or a zero rate when no usable header was
+ *         found. Known incompatible layouts also set AUDIO_UNSUPPORTED.
  */
 AudioHeader audio_probe(FILE *file, AudioFormat format) {
     /* A caller interested in duration alone can discard the layout. */
@@ -854,8 +875,10 @@ AudioHeader audio_probe(FILE *file, AudioFormat format) {
         unsigned int channels = ((h[20] >> 1) & 7) + 1;
         unsigned int bits = (((h[20] & 1) << 4) | (h[21] >> 4)) + 1;
         /* Use the same limits as the decoder even if playback has not
-         * started. A rejected layout leaves the song row without badges. */
-        if (!flac_format_supported(rate, channels, bits, minimum, maximum)) return empty;
+         * started. A 96 kHz track is still music. Keep the refusal
+         * separate from the short read above so the listener can tell. */
+        if (!flac_format_supported(rate, channels, bits, minimum, maximum))
+            return (AudioHeader){.codec = AUDIO_UNSUPPORTED};
         /* Start with the four high bits of the 36-bit sample count. */
         unsigned long long count = h[21] & 15;
         /* Each byte contributes eight more bits, ending just before the MD5. */
@@ -894,6 +917,13 @@ AudioHeader audio_probe(FILE *file, AudioFormat format) {
          * bit is zero, leaving 01 or 10 in byte 3's top two bits. */
         return (AudioHeader){rate, 0, .mono = (h[3] >> 6) == 1};
     }
+    /* A Layer III frame starts with eleven one bits. Version bits
+     * 10 or 00 identify MPEG-2 or 2.5. Our MP3 reader expects MPEG-1.
+     * Ignore the checksum bit and reject reserved rate and bitrate
+     * fields as evidence, since ordinary tag padding is not a song. */
+    if (h[0] == 255 && ((h[1] & 254) == 0xf2 || (h[1] & 254) == 0xe2) &&
+        (h[2] & 12) != 12 && (h[2] >> 4) != 15)
+        return (AudioHeader){.codec = AUDIO_UNSUPPORTED};
     /* Require MPEG-1 Layer III. The last bit only signals a checksum. */
     if (h[0] != 255 || (h[1] & 254) != 250) return empty;
     /* Bits 3 and 2 select the rate. Index three is reserved. */

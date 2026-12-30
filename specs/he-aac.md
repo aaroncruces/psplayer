@@ -4,7 +4,8 @@ The PSP-3000 decoded **HE-AAC v1** with separate left and right tones
 and reconstructed treble at both 44.1 and 48 kHz. With **HE-AAC v2**,
 it recovered the treble but delivered identical samples to both ears.
 The same v2 packets produced two distinct channels in the PC reference.
-Keep v2 stereo support open. See [HE-AAC music](aac-playback.md#he-aac-music) for the integrated player.
+These measurements cover the firmware decoder. The player now uses
+[a dedicated v2 stereo module](he-aac-stereo.md).
 
 ## What we measured
 

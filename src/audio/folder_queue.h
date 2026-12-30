@@ -94,7 +94,8 @@ int folder_queue_matches(const MusicFolder *folder, int selected);
  *
  * @param folder Completed list from folder_queue_scan_target().
  * @param selected Zero-based row including folders.
- * @return 1 when selected, 0 for a bad row or list, leaving the queue intact.
+ * @return 1 when selected, 0 for a bad list, invalid row or known
+ *         unsupported song. On failure the old queue stays intact.
  */
 int folder_queue_select(const MusicFolder *folder, int selected);
 
@@ -121,8 +122,9 @@ int folder_queue_start(const MusicFolder *folder, int selected);
  * new labels and cover, leaving Play to start at 00:00. Going past an
  * end leaves the selection unchanged on a manual press. On a natural end,
  * Repeat song replays the current row at zero without loading tags again.
- * Repeat playlist wraps from the last row to the first. A different song
- * number appears immediately.
+ * Known unsupported entries keep their numbers but are skipped in
+ * either direction. Repeat playlist wraps to the first playable row.
+ * The new number appears immediately.
  * Within one folder, keep the old labels until the reader replies.
  * Crossing folders releases the picture and shows the new filename.
  *

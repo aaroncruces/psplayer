@@ -573,7 +573,7 @@ int playlist_menu_active(void) {
 
 </details>
 
-### [`playlist_menu_update`](../src/screens/playlist_menu.c#L624)
+### [`playlist_menu_update`](../src/screens/playlist_menu.c#L640)
 
 In a saved mix, choice 2 opens the details. After scrolling ten lines, Back must return to choice 2. Restoring the scroll offset as the menu choice would leave no command selected.
 
@@ -915,7 +915,7 @@ int playlist_menu_update(unsigned int actions, int row, int active) {
 
 </details>
 
-### [`playlist_menu_finish`](../src/screens/playlist_menu.c#L959)
+### [`playlist_menu_finish`](../src/screens/playlist_menu.c#L975)
 
 The worker can reject a duplicate. Only the proposed name is released on that path. The original playlist and highlight survive.
 
@@ -974,7 +974,7 @@ int playlist_menu_finish(int result, int row) {
 
 </details>
 
-### [`playlist_menu_render`](../src/screens/playlist_menu.c#L1020)
+### [`playlist_menu_render`](../src/screens/playlist_menu.c#L1036)
 
 Seven detail lines and six action slots share the same panel. The detail branch advances y and skips the action drawing code. Without that skip, the seventh line would read past the six pointers.
 
@@ -1385,7 +1385,7 @@ int file_worker_edit(PlaylistRequest request) {
 
 </details>
 
-### [`file_browser_edit_done`](../src/screens/file_browser_screen.c#L961)
+### [`file_browser_edit_done`](../src/screens/file_browser_screen.c#L973)
 
 Deleting the last mix may remove both headings. Fit the highlight using the new line numbers before drawing again.
 
@@ -1405,7 +1405,7 @@ void file_browser_edit_done(int result) {
 
 </details>
 
-### [`file_browser_idle_allowed`](../src/screens/file_browser_screen.c#L240)
+### [`file_browser_idle_allowed`](../src/screens/file_browser_screen.c#L242)
 
 Leave an album open in Browse, then switch to the Playlist root. Only the visible tab can say whether the listener is inside a list.
 
@@ -1645,7 +1645,7 @@ int playlist_menu_song(const MusicFolder *listing, int row, int source) {
 
 </details>
 
-### [`private_order`](../src/audio/folder_queue.c#L440)
+### [`private_order`](../src/audio/folder_queue.c#L461)
 
 Start with a directory and two songs. The first edit copies only the two songs into separate storage. The second edit can use it directly.
 
@@ -1689,7 +1689,7 @@ static int private_order(void) {
 
 </details>
 
-### [`folder_queue_add_local`](../src/audio/folder_queue.c#L483)
+### [`folder_queue_add_local`](../src/audio/folder_queue.c#L504)
 
 Starting at song 2 of 2, append a track from Live. The total becomes 3 but the current song and its elapsed time stay the same.
 
@@ -1747,7 +1747,7 @@ static int destination_index(int wanted) {
 
 </details>
 
-### [`file_browser_sync_queue`](../src/screens/file_browser_screen.c#L999)
+### [`file_browser_sync_queue`](../src/screens/file_browser_screen.c#L1011)
 
 Switch from Browse back to the open shortcut. It must use the new private rows even if Browse still shows the original album.
 
@@ -1770,7 +1770,7 @@ void file_browser_sync_queue(void) {
 
 </details>
 
-### [`file_browser_refresh_mix`](../src/screens/file_browser_screen.c#L1019)
+### [`file_browser_refresh_mix`](../src/screens/file_browser_screen.c#L1031)
 
 A confirmed append to Walk refreshes the saved list view. The running queue remains on its protected rows.
 
@@ -1995,7 +1995,7 @@ close_input:
 
 </details>
 
-### [`folder_queue_extend`](../src/audio/folder_queue.c#L514)
+### [`folder_queue_extend`](../src/audio/folder_queue.c#L535)
 
 In a two-song queue, three incoming songs occupy slots 2, 3 and 4. The parent pointers move to the queue so cleaning up the scan cannot erase the album names.
 
@@ -2035,7 +2035,7 @@ int folder_queue_extend(MusicFolder *group) {
 
 </details>
 
-### [`folder_queue_remove`](../src/audio/folder_queue.c#L553)
+### [`folder_queue_remove`](../src/audio/folder_queue.c#L574)
 
 Play B in A, B, A. Remove the first A to keep B playing at position 1. Remove B instead to hear the last A. The caller handles the end if no successor exists.
 
@@ -2076,7 +2076,7 @@ int folder_queue_remove(int row) {
 
 </details>
 
-### [`swap_songs`](../src/audio/folder_queue.c#L592)
+### [`swap_songs`](../src/audio/folder_queue.c#L613)
 
 Suppose Eve and Live both have 01.mp3. Swap the parent pointers together with the names and badges. Otherwise the picture could still identify Eve after the song moved to Live.
 
@@ -2096,7 +2096,7 @@ static void swap_songs(int a, int b) {
 
 </details>
 
-### [`folder_queue_shuffle`](../src/audio/folder_queue.c#L611)
+### [`folder_queue_shuffle`](../src/audio/folder_queue.c#L632)
 
 With B paused in A, B, C, D, exchange rows 0 and 1 first. The next draw picks the last song from A, C and D. B remains at the front with the same decoder and clock. If the copy fails, the original list stays active.
 
@@ -2246,7 +2246,7 @@ close_mix:
 
 </details>
 
-### [`checkShuffle`](../tests/ppsspp-navigation.mjs#L2088)
+### [`checkShuffle`](../tests/ppsspp-navigation.mjs#L2177)
 
 A saved list can change while its original songs play independently. The test compares exact bytes after Cancel and after each save. A second launch starts on the shuffled tone, plays the last short clip and checks for the tone again.
 The third launch checks the Spanish menu, cancels an edit, skips to a
@@ -2335,7 +2335,7 @@ async function checkShuffle() {
 
 </details>
 
-### [`context_rows`](../src/screens/playlist_menu.c#L562)
+### [`context_rows`](../src/screens/playlist_menu.c#L578)
 
 On a song in Browse count Add, Information and Exit. Inside a saved playlist count Remove too. Drawing and navigation ask the same function for these labels so their last row always agrees.
 
@@ -2382,7 +2382,7 @@ static int context_rows(const char **rows) {
 
 </details>
 
-### [`playlist_menu_exit`](../src/screens/playlist_menu.c#L605)
+### [`playlist_menu_exit`](../src/screens/playlist_menu.c#L621)
 
 Try Back at the second Exit. The saved parent restores the highlighted command. Opening directly from Settings records CLOSED, so Back reveals Settings without losing its cursor.
 

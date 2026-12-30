@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as folder:
     print(f"PASS {len(fixed)} fixed files match on both launch paths", flush=True)
     # An incremental build must catch a newer, truncated copy even if
     # make believes that release already contains the correct decoder.
-    assert len([name for name in fixed if name.endswith(".prx")]) == 16
+    assert len([name for name in fixed if name.endswith(".prx")]) == 19
     for name in ("language/dictionary/en.ini", "themes/classic/theme.ini", "codecs/flac.prx"):
         target = release / name
         original = target.read_bytes()
@@ -104,7 +104,7 @@ with tempfile.TemporaryDirectory() as folder:
     start = int.from_bytes(package[8:12], "little")
     end = int.from_bytes(package[12:16], "little")
     assert package[start:end] == (tmp / "PARAM.SFO").read_bytes()
-    assert b"Yet Another PSP Media Player\0" in package[start:end]
+    assert b"Yet Another PSP Media Player v0.3\0" in package[start:end]
     # A successful PSPLink test is meaningful only if the standalone
     # package ships the very same reader and the user call that reaches it.
     meter = (tmp / "volume-reader.prx").read_bytes()
@@ -122,13 +122,19 @@ with tempfile.TemporaryDirectory() as folder:
     assert helper and (release / "codecs/wmb.prx").read_bytes() == helper
     # PSPLink and the Memory Stick need the same optional modules. A
     # missing module must never go unnoticed in a clean release build.
-    for codec in (Path("codecs/opus.prx"), Path("codecs/ogg.prx"), Path("codecs/flac.prx"), Path("codecs/aac.prx"), Path("codecs/at3.prx"), Path("codecs/at1.prx"), Path("codecs/wma.prx"), Path("codecs/wml.prx"), Path("codecs/artwork.prx"), Path("codecs/theme.prx"), Path("codecs/ffmpeg.prx")):
+    for codec in (Path("codecs/mp3.prx"), Path("codecs/opus.prx"), Path("codecs/ogg.prx"), Path("codecs/flac.prx"), Path("codecs/aac.prx"), Path("codecs/he2.prx"), Path("codecs/aac_main.prx"), Path("codecs/at3.prx"), Path("codecs/at1.prx"), Path("codecs/wma.prx"), Path("codecs/wml.prx"), Path("codecs/artwork.prx"), Path("codecs/theme.prx"), Path("codecs/ffmpeg.prx")):
         assert (release / codec).stat().st_size > 0
         assert (release / codec).read_bytes() == (tmp / codec).read_bytes()
     # The shared FFmpeg module also needs its library license and credits.
     assert (release / "licenses/ffmpeg-LGPLv2.1.txt").read_bytes() == (
         root / "src/third_party/ffmpeg-0.8.2/COPYING.LGPLv2.1").read_bytes()
-    for license_name in ("libogg.txt", "libvorbis.txt", "libopus.txt", "libopusfile.txt", "ffmpeg.txt"):
+    # The complete upstream source accompanies each copy of the decoder.
+    # It is for recipients, so the PSP never reads it to play a song.
+    sources_to_ship = ("fdk-aac-2.0.3.tar.gz", "faad2-2.11.2.tar.gz")
+    for tree in (tmp, release):
+        for source in sources_to_ship:
+            assert (tree / "licenses" / source).read_bytes() == (root / "src/third_party" / source).read_bytes()
+    for license_name in ("faad2.txt", "faad2-GPLv2.txt", "fdk-aac.txt", "libogg.txt", "libvorbis.txt", "libopus.txt", "libopusfile.txt", "ffmpeg.txt"):
         assert (release / "licenses" / license_name).read_bytes() == (root / "src/modules/codecs/licenses" / license_name).read_bytes()
     assets = files(release / "themes")
     buttons = Path("classic/buttons.rgba4444")
@@ -141,7 +147,7 @@ with tempfile.TemporaryDirectory() as folder:
     palette = Path("classic/colors.rgba8888")
     originals = {name: data for name, data in files(root / "src/themes").items()
                  if name.parts[0] == "classic" and name.suffix in (".png", ".ini")}
-    assert len(originals) == 90 and all(assets[key] == data for key, data in originals.items())
+    assert len(originals) == 94 and all(assets[key] == data for key, data in originals.items())
     # All themes have the same layout, including two independent states
     # per selectable badge. No alternate page may overwrite Classic.
     native = {buttons, symbols, formats, page, body, header, palette, menu}
@@ -251,6 +257,8 @@ with tempfile.TemporaryDirectory() as folder:
             (formats, "wma_selected", 20, 30, 20, 10),
             (formats, "rate_48000", 0, 20, 20, 10),
             (formats, "rate_48000_selected", 20, 20, 20, 10),
+            (buttons, "aac_main", 0, 250, 32, 6),
+            (symbols, "aac_main_selected", 0, 250, 32, 6),
             (buttons, "cpu", 20, 240, 12, 10),
             (symbols, "cpu_selected", 20, 240, 12, 10)):
         png = root / f"src/themes/classic/icons/{name}.png"

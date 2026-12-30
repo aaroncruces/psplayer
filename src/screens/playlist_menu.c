@@ -469,6 +469,8 @@ static void prepare_info(const SongDetails *details) {
         [AUDIO_UNKNOWN] = ui.info_unknown, [AUDIO_CONTAINER] = ui.info_unknown,
         [AUDIO_MP3] = ui.info_mp3, [AUDIO_FLAC] = ui.info_flac, [AUDIO_WAV] = ui.info_wave,
         [AUDIO_WMA] = ui.info_wma, [AUDIO_AAC] = ui.info_aac, [AUDIO_ADTS] = ui.info_aac,
+        [AUDIO_AAC_MAIN] = ui.info_main,
+        [AUDIO_AAC_LTP] = ui.info_ltp,
         [AUDIO_HE1] = ui.info_he1, [AUDIO_HE2] = ui.info_he2, [AUDIO_AT1] = ui.info_at1,
         [AUDIO_AT3] = ui.info_at3, [AUDIO_AT3PLUS] = ui.info_plus, [AUDIO_OPUS] = ui.info_opus,
         [AUDIO_VORBIS] = ui.info_vorbis, [AUDIO_AC3] = ui.info_ac3, [AUDIO_EAC3] = ui.info_eac3,
@@ -476,17 +478,31 @@ static void prepare_info(const SongDetails *details) {
         [AUDIO_WV] = ui.info_wv, [AUDIO_MPC] = ui.info_mpc, [AUDIO_APE] = ui.codec_ape,
         [AUDIO_WMAPRO] = ui.info_wmap, [AUDIO_WMAVOICE] = ui.info_wmav, [AUDIO_WMA1] = ui.info_wma1,
         [AUDIO_MP1] = ui.codec_mp1, [AUDIO_MP2] = ui.codec_mp2, [AUDIO_MLP] = ui.codec_mlp,
-        [AUDIO_TRUEHD] = ui.info_thd
+        [AUDIO_TRUEHD] = ui.info_thd,
+        /* Song information also works on a row we cannot play. */
+        [AUDIO_UNSUPPORTED] = ui.unsupported
     };
     AudioFormat codec = track->format;
-    add_line(ui.info_codec, names[codec]);
+    /* A rejected 96 kHz FLAC is still a FLAC. Recover that name from
+     * the path without opening the file again. For AIFF, which has no
+     * reader at all, show its extension and leave the filename below. */
+    if (codec == AUDIO_UNSUPPORTED) {
+        AudioFormat type = audio_format(song);
+        const char *dot = strrchr(song, '.'); /* Borrowed through add_line. */
+        add_line(ui.info_codec, type == AUDIO_UNSUPPORTED && dot ? dot + 1 : names[type]);
+        add_line(ui.info_decoder, ui.unsupported);
+    } else {
+        /* Supported AAC variants share extensions. Preserve the actual profile. */
+        add_line(ui.info_codec, names[codec]);
+    }
     /* A codec can have several wrappers. Prefer the parsed file marker
      * over the filename where the reader can distinguish them. */
     const char *container = NULL;
     /* Use one wrapper per codec family, with no default guess. */
     switch (codec) {
         case AUDIO_VORBIS: case AUDIO_OPUS: container = data->matroska ? ui.info_mkv : ui.info_ogg; break;
-        case AUDIO_AAC: case AUDIO_HE1: case AUDIO_HE2: case AUDIO_ALAC: container = ui.info_mp4; break;
+        case AUDIO_AAC: case AUDIO_AAC_MAIN: case AUDIO_AAC_LTP:
+        case AUDIO_HE1: case AUDIO_HE2: case AUDIO_ALAC: container = ui.info_mp4; break;
         case AUDIO_WMA: case AUDIO_WMAPRO: case AUDIO_WMAVOICE: case AUDIO_WMA1: container = ui.info_asf; break;
         case AUDIO_AT3: case AUDIO_AT3PLUS:
             /* The file keeps its original extension in a playlist. */
@@ -527,7 +543,7 @@ static void prepare_info(const SongDetails *details) {
         add_line(ui.info_bitrate, number);
     }
     /* Use the same dispatch as the CPU and FFmpeg badges. PCM needs no decoder. */
-    if (codec != AUDIO_UNKNOWN && codec != AUDIO_CONTAINER)
+    if (codec != AUDIO_UNKNOWN && codec != AUDIO_CONTAINER && codec != AUDIO_UNSUPPORTED)
         add_line(ui.info_decoder, codec == AUDIO_WAV ? ui.info_pcm :
                  audio_uses_ffmpeg(codec) ? ui.info_ffmpeg :
                  song_uses_cpu(codec) ? ui.info_software : ui.info_native);

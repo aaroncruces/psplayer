@@ -1,5 +1,15 @@
 # Checking playback in PPSSPP and on the PSP-3000
 
+The mono test now compares the exact 03:00 total outside the usual
+moving-clock mask. Both a constant-rate mono MP3 with Info and a
+variable-rate stereo MP3 with Xing must match the two Opus controls.
+A separate local check exercised 22 inputs on both metadata paths, including
+missing and impossible counts, VBRI and explicit tag precedence.
+
+Run `bash scripts/ppsspp-test.sh --mono` to follow [MP3 module ownership](mp3-module.md) across Stop and a change to Opus.
+
+Run `bash scripts/ppsspp-test.sh --aac-main` with `AAC_MAIN_FFMPEG` pointing to an encoder with `-aac_pred`. Check channel separation, mono duplication and thread cleanup before trying [rows 57–60](aac-main.md) on the PSP.
+
 The [launcher](../scripts/ppsspp-test.sh) creates a private Memory Stick,
 starts PPSSPP Headless and runs the [test client](../tests/ppsspp-navigation.mjs)
 over a debugger connection isolated on loopback. The client reads memory
@@ -100,6 +110,12 @@ in Settings before working on playlist generation.
 
 ## Mono across formats
 
+The mono test now compares the exact 03:00 total outside the usual
+moving-clock mask. Both a constant-rate mono MP3 with Info and a
+variable-rate stereo MP3 with Xing must match the two Opus controls.
+A separate local check exercised 22 inputs on both metadata paths, including
+missing and impossible counts, VBRI and explicit tag precedence.
+
 Run `bash scripts/ppsspp-test.sh --mono`. Two MP3 files contain the
 same tone. The first has one channel and the second has two identical
 channels. Only the first earns MONO. A long mono Opus name leaves
@@ -111,18 +127,23 @@ both badges. Compare Browse and all four paused Now Playing screens.
 Run `bash scripts/ppsspp-test.sh --he-aac` with an FFmpeg build that
 includes libfdk_aac. The launcher writes two M4A files naming v1 and
 v2 at the start of their descriptions, then two audio MP4 files
-with the extension after the core. A fifth file has no explicit
-extension. Check that it stays silent and the next MP3 can play.
+with the extension after the core. Rows 5 and 6 add mono v1, one at
+each rate. The test compares the 2,048 left and right samples in the last
+output block. Row 7 has no explicit extension. Check that it stays silent
+and the next MP3 can play. See the [measured treble and test songs](aac-playback.md#mono-he-aac-v1).
 
 The client pauses before switching tabs so turbo playback cannot
 change the selected track during capture. It checks two alternating
 8 KiB rows and counts rising zero crossings. At 48 kHz, a 440 Hz
 tone completes 440 × 2,048 / 48,000 or about 19 cycles per block.
-The MONO badge describes the measured PSP result. Use the
+The two v2 rows also need about 38 cycles on the right at 48 kHz
+for the 880 Hz signal. Each creates a 64 KiB thread and deletes it at
+Stop. All six cases retain the same 32 KiB player thread. See the
+[dedicated stereo test](he-aac-stereo.md), the original
 [console comparison](he-aac.md) to verify separation and
 [the music album](aac-playback.md#he-aac-music) to check transitions.
 
-The four HE rows passed the two-bank, rate and pitch checks. Browse
+The six HE rows passed the two-bank, rate and pitch checks. Browse
 and paused HE-AAC2 matched the reviewed pictures. The unsupported
 file stayed silent and the recovery MP3 acquired the speaker. All six
 AAC-LC checks passed too, covering both channel counts for M4A,
@@ -446,7 +467,7 @@ stages the [piano recording and cover](../tests/fixtures/README.md).
 | Visual check | The saved frames showed the cover and title, playback in progress and completion at 01:34. The demo captures do not enforce reference hashes. |
 | Still open | The test prints the peak, channel differences and block count without asserting their values. See the [hardware listening check](#psp-3000-listening-check) for the separate audio result. |
 
-### [`checkDecoder`](../tests/ppsspp-navigation.mjs#L769)
+### [`checkDecoder`](../tests/ppsspp-navigation.mjs#L858)
 
 The launcher retains decoder, output and worker events. Each playable
 track initializes the MP3 pool, reserves one output channel and releases
@@ -488,7 +509,7 @@ function checkDecoder(tracks) {
 
 </details>
 
-### [`checkFileWorker`](../tests/ppsspp-navigation.mjs#L800)
+### [`checkFileWorker`](../tests/ppsspp-navigation.mjs#L889)
 
 The file event and thread IDs differ from the audio worker IDs. One
 startup probe, a library scan, saving the new index, the cover check and
@@ -536,7 +557,7 @@ function checkFileWorker(text) {
 
 </details>
 
-### [`checkWorker`](../tests/ppsspp-navigation.mjs#L833)
+### [`checkWorker`](../tests/ppsspp-navigation.mjs#L922)
 
 The launcher retains kernel transitions. Each audio event flag identifies
 one worker lifetime. Only an explicit cancellation may leave the final
@@ -580,7 +601,7 @@ function checkWorker(job) {
 
 </details>
 
-### [`checkExit`](../tests/ppsspp-navigation.mjs#L881)
+### [`checkExit`](../tests/ppsspp-navigation.mjs#L970)
 
 Run `bash scripts/ppsspp-test.sh --exit` to hold Cross at Exit, back out twice and then quit while audio is playing. The test compares the returned menu to its earlier pixels and checks that SELECT leaves playback running. The test follows
 the log through teardown because process exit
@@ -632,7 +653,7 @@ async function checkExit() {
 
 </details>
 
-### [`checkAlbum`](../tests/ppsspp-navigation.mjs#L925)
+### [`checkAlbum`](../tests/ppsspp-navigation.mjs#L1014)
 
 Ready may appear before the cover. Wait for the reader to unload, then
 check that the idle display settles. Count clock updates from that point.
@@ -1197,7 +1218,7 @@ Both layouts passed the direct launch and playback checks. PPSSPP's
 debugger timed out reading a frame on the first PSP/MUSIC run. A repeat
 with unchanged checks passed.
 
-### [`checkTabs`](../tests/ppsspp-navigation.mjs#L988)
+### [`checkTabs`](../tests/ppsspp-navigation.mjs#L1077)
 
 Run `bash scripts/ppsspp-test.sh --tabs`. Wait for the last theme cache
 key and the redraw that follows it. Otherwise a perfectly idle button
@@ -1377,7 +1398,7 @@ async function checkTabs() {
 
 </details>
 
-### [`checkResume`](../tests/ppsspp-navigation.mjs#L1145)
+### [`checkResume`](../tests/ppsspp-navigation.mjs#L1234)
 
 Import an old five-minute bookmark. The first part of the recording plays at 440 Hz and the part after 04:50 plays at 220 Hz. Checking the actual samples catches a stale seek even if the clock shows zero. Also check that a silent visit preserves the INI and that finishing the queue clears the shortcut.
 
@@ -1467,7 +1488,7 @@ async function checkResume() {
 
 </details>
 
-### [`checkFormats`](../tests/ppsspp-navigation.mjs#L1231)
+### [`checkFormats`](../tests/ppsspp-navigation.mjs#L1320)
 
 Run `bash scripts/ppsspp-test.sh --formats` for one FLAC module start
 across both sample rates and an unload before WAV. Repeat with
@@ -1557,7 +1578,7 @@ async function checkFormats() {
 
 </details>
 
-### [`checkFolders`](../tests/ppsspp-navigation.mjs#L1311)
+### [`checkFolders`](../tests/ppsspp-navigation.mjs#L1400)
 
 Pause the tone, then press Right, Left and Right. Compare the Ready
 screens for songs three and two and count the samples sent to the PSP.
@@ -2022,7 +2043,7 @@ const releases = () => log().match(/00000000=sceAudioSRCChRelease/g)?.length ?? 
 
 </details>
 
-### [`openPlayerFromBrowse`](../tests/ppsspp-navigation.mjs#L1533)
+### [`openPlayerFromBrowse`](../tests/ppsspp-navigation.mjs#L1622)
 
 Press R while a song is playing in Browse. The first tap opens Settings.
 The controller must see a release before the second tap can wrap around
@@ -2041,7 +2062,7 @@ async function openPlayerFromBrowse() {
 
 </details>
 
-### [`waitForIdleReturn`](../tests/ppsspp-navigation.mjs#L1546)
+### [`waitForIdleReturn`](../tests/ppsspp-navigation.mjs#L1635)
 
 While checking a row, the debugger holds Right to keep the view still.
 Releasing it makes the simulated PSP idle. An instant switch would only
@@ -2070,7 +2091,7 @@ async function waitForIdleReturn() {
 
 </details>
 
-### [`checkSettings`](../tests/ppsspp-navigation.mjs#L1567)
+### [`checkSettings`](../tests/ppsspp-navigation.mjs#L1656)
 
 Three launches share the same private application folder. Choose Off
 on the first, 15 on the second and cancel a preview on the third. The
@@ -2164,7 +2185,7 @@ async function checkSettings() {
 
 </details>
 
-### [`checkLanguage`](../tests/ppsspp-navigation.mjs#L1656)
+### [`checkLanguage`](../tests/ppsspp-navigation.mjs#L1745)
 
 Press Down twice from Display. The third row is Language in either
 dictionary. One more Down must leave the same pixels on screen.
@@ -2323,7 +2344,7 @@ async function checkLanguage() {
 
 </details>
 
-### [`exitFromMenu`](../tests/ppsspp-navigation.mjs#L870)
+### [`exitFromMenu`](../tests/ppsspp-navigation.mjs#L959)
 
 Down stops at the last command. Five taps reach it even when all six actions are present. Cross on the next panel ends the process, so waiting to release that last button would talk to a closed debugger.
 

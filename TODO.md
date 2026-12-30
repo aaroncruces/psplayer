@@ -119,6 +119,12 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 ### MP3 playback
 
+- [ ] Isolate the MP3 adapter in its own loadable module. Today
+  [decoder.c](src/audio/decoder.c) loads Sony's decoder on demand but keeps
+  16 KiB of input and 9 KiB of output in the player. Preserve hardware
+  decoding, quick resume, switching and error recovery. Check that other
+  formats can use those 25 KiB when MP3 is idle.
+
 - [ ] Compare the tags and duration in THE BOOK 4 track 3, UNDEAD, with [the v0.3 PSPLink result](specs/functions/settings.md#v03-on-the-psp). Include this case in the audio test collection.
 
 - [x] Verify [single-track playback](specs/playback-review.md), pause, resume, stop, natural completion and invalid input in PPSSPP.
@@ -159,7 +165,7 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] [Reuse verified PRXs](specs/integrity.md#reusing-a-verified-module) when the size, date and build checksum match. Measure the full and cached checks on the same PSP.
 - [ ] Test [cached PRX checks during playback](specs/integrity.md#results-for-cached-checks) on the PSP-3000 with FLAC → Opus → FLAC. Compare a first load with a return to FLAC. Listen for gaps during Force rebuild cache, check pause and resume, then repeat from the Memory Stick without USB. Include the listener's verdict.
 - [ ] Verify the new checks from the standalone PSP menu, including startup of the meter and guard from the card.
-- [ ] Investigate intermittent MP3 stalls in PSPLink runs with screenshots. Compare a fresh run without captures before attributing a cause. See [the observed cases](specs/integrity.md#fixed-file-verification).
+- [ ] Investigate intermittent MP3 stalls in PSPLink runs with screenshots. Compare a fresh run without captures before attributing a cause. Include the MP3 and AAC startup stalls from [Format Battery](specs/format-battery.md#verification). See [the observed cases](specs/integrity.md#fixed-file-verification).
 - [x] Check [themes, dictionaries, fonts and preferences](specs/integrity.md) at startup and on a confirmed rebuild. Show the failing file in Settings. Verified on PSP-3000.
 - [x] The listener confirmed [Force rebuild cache](specs/cache-rebuild.md) on PSP.
 - [ ] Test changed covers, interrupted writes, low storage, cache deletion, and playback before the first scan.
@@ -184,6 +190,10 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Keep labels and artwork together while skipping within an album. The user confirmed the [transition on their PSP](specs/003-playback-tests.md#keeping-a-cover-steady-between-songs).
 
 ### Themes and rendering
+
+- [ ] Leave a right margin for the longest badges, especially AAC-MAIN on Browse. The listener accepted the current label but noticed the tight fit.
+
+- [ ] Before growing the 16 KiB format sheet, evaluate loading visible badges from theme RAM into fixed VRAM slots. Keep both selection states ready, avoid file access during drawing, and compare scrolling on Format Battery against the current fixed atlas.
 
 - [x] Define START and Settings dim and shadow colors and opacity in `theme.ini`. Classic uses black and Dark Mode uses a navy tint.
 - [x] Supply [editable meter fills, spinner frames, playlist dividers, an empty screen tile and fade color](specs/theme-design.md#editable-details) in [both designs](specs/theme-comparison.html).
@@ -265,8 +275,8 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 ### Audio test collection and PC tools
 
-- [ ] Extend `tests/fixtures/formats/` into a reproducible song collection. Include different file extensions, containers, codecs, profiles, bitrates, CBR and VBR, sample rates, channel counts and bit depths where applicable. Keep private music out of the repository.
-- [ ] Record each file's expected properties and playback result in a manifest. Compare the badges, playback and track changes in PPSSPP and on the physical PSP using the same files.
+- [x] Build [Format Battery](specs/format-battery.md) as a reproducible collection under `tests/fixtures/formats/`. Include different file extensions, containers, codecs, profiles, bitrates, CBR and VBR, sample rates, channel counts and bit depths where applicable. Keep private music out of the repository.
+- [x] Record each file's properties, emulator output and PSP frame counts in a private manifest. See the [platform results and retries](specs/format-battery.md#verification).
 - [ ] Build a PC converter for single songs and folders using the [existing ATRAC3plus encoding recipe](specs/atrac-playback.md#reproduce-the-comparison). Support bitrate selection and `.at3` and `.oma` output. Leave source files untouched.
 - [ ] Expose the same converter through a CLI, desktop GUI and local web UI. Verify converted tracks in the test collection on both platforms.
 
@@ -344,11 +354,14 @@ A successful start alone cannot establish support.
 
 - [x] AAC-LC (2). Mono and stereo at 44.1 and 48 kHz in M4A, music-only MP4 and ADTS.
 - [x] HE-AAC v1 (5, SBR). Explicit stereo in music-only M4A and MP4.
-- [ ] HE-AAC v1. Verify explicitly signaled mono with treble reconstruction.
-- [ ] HE-AAC v2 (29, PS). Investigate stereo reconstruction. The current PSP path plays mono.
+- [x] [HE-AAC v1 mono](specs/aac-playback.md#mono-he-aac-v1) with explicit treble reconstruction at 44.1 and 48 kHz. Format Battery rows 49–52.
+- [x] [HE-AAC v2 stereo](specs/he-aac-stereo.md) with explicit stereo signaling at 44.1 and 48 kHz. Format Battery rows 53–56.
 - [ ] HE-AAC v1 and v2. Verify playback and a saved position from the PSP Game menu.
-- [ ] AAC Main (1). Check frames using prediction.
-- [ ] AAC-LTP (4). Check long-term prediction.
+- [x] [AAC Main (1)](specs/aac-main.md) with prediction in audio MP4 and M4A, rows 57–60.
+- [ ] Check standalone AAC Main in ADTS.
+- [ ] Before sharing binaries, [review GPL distribution](specs/aac-main.md#distribution-review-required) for FAAD2, its PRX adapter and the combined player with FDK. Keep the full corresponding source and build instructions available. If incompatible, replace or relicense the decoder before release.
+- [x] [AAC-LTP (4)](specs/aac-ltp.md) in M4A and audio MP4, rows 61–64.
+- [ ] Verify standalone LTP in ADTS separately. Check LTP resume and sleep in the installed player.
 - [ ] AAC-SSR (3). Check scalable sample rate decoding.
 - [ ] AAC Scalable (6). Check base and enhancement layers.
 - [ ] ER AAC-LC (17). Test error-resilient LC.

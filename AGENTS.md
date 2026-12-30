@@ -147,6 +147,18 @@ Verify the packaged languages and theme in both
 the development and standalone builds. Keep these requirements in the
 feature review, including any checks that remain pending.
 
+## Choose a playback decoder
+
+For each new format or variant, prefer verified PSP hardware decoding.
+If it cannot reproduce the recording correctly, try a dedicated on-demand
+software decoder, then the shared FFmpeg fallback. Mark the file Unsupported
+when no usable route remains. Preserve existing working playback while
+testing a better decoder. Keep codec-specific resources in that codec's
+on-demand PRX. A larger stack, heap or buffer for one format must not
+increase memory use or change playback for other formats. Release private
+resources on failure and when leaving that decoder. Add new music samples
+to Format Battery and its manifest. Keep private audio out of Git.
+
 ## Keep approved features in the standalone player
 
 PSPLink is a development tool for the installable player. Keep approved

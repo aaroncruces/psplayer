@@ -1,6 +1,10 @@
 # Comparing MP3, FLAC, WAV, WMA, AAC, Opus, Vorbis and ATRAC
 
-Open **Kaizin Formats** in Browse. Pick a folder, then choose the same
+[AAC Main with prediction](aac-main.md) uses a private FAAD2 module for mono and stereo M4A or audio MP4. AAC-LC and HE v1 stay on the Media Engine.
+
+For the mixed album, open [Format Battery](format-battery.md). Known unsupported songs stay visible. The player skips them once their badges are ready.
+
+For the older comparison, open **Kaizin Formats** in Browse. Pick a folder, then choose the same
 track number in each folder. The highlighted row should show the speed
 and format before you play. Press R to check the credits, duration and
 cover. Opus, Vorbis, FLAC and ATRAC1 show a chip with an exclamation point as a warning
@@ -30,7 +34,7 @@ name alone does not guarantee that every file with that name can play.
 | MPEG-1 Layer III | 44.1 and 48 tested on PSP | The header reader also recognizes 32. No 32k drawing or confirmed listening result. |
 | [WAV](#wav-recordings) | 44.1 and 48 | Mono or stereo integer PCM, 16 or packed 24 bits per sample. |
 | Native FLAC | 44.1 and 48 | Mono or stereo, 16 or 24 bits per sample. Maximum block of 4,608 samples per channel. |
-| HE-AAC v1 and v2 | 44.1 and 48 | [Explicit M4A and music-only MP4](aac-playback.md#he-aac-music). Native stereo for v1, MONO for v2. |
+| HE-AAC v1 and v2 | 44.1 and 48 | [Explicit M4A and music-only MP4](aac-playback.md#he-aac-music). Native mono and stereo for v1, [dedicated stereo](he-aac-stereo.md) for v2. |
 | AAC-LC | 44.1 and 48 | [Mono and stereo](aac-playback.md#mono-aac) in M4A, [music-only MP4](aac-playback.md#music-only-mp4) and ADTS. |
 | WMA Standard v2 | 44.1 and 48 | Stereo. The 48 kHz tone passed on PSP. Standalone 48 kHz music still needs a listening check. |
 | Vorbis | 44.1 and 48 | Stereo in Ogg, Matroska and WebM. |
@@ -47,8 +51,8 @@ for the playing song.
 Both screens use the same rule for every supported one-channel layout.
 The label describes a single channel sent to both ears. A stereo
 recording with identical left and right samples is still stereo.
-The PSP also plays HE-AAC2 in mono because it omits the stereo
-reconstruction. That warning stays visible on both tabs.
+HE-AAC2 stores one core channel and instructions for reconstructing
+stereo. Both tabs show the chip for that work.
 
 | Reader | What sets MONO |
 | --- | --- |
@@ -56,7 +60,7 @@ reconstruction. That warning stays visible on both tabs.
 | WAV | A complete frame is two or three bytes in the supported integer layouts |
 | FLAC | STREAMINFO describes one channel |
 | AAC-LC | One channel in the M4A, MP4 or ADTS description |
-| HE-AAC2 | The native PSP decoder plays its mono core |
+| HE-AAC1 | A one-channel core with no stereo extension |
 | MiniDisc ATRAC1 | One 212-byte sound unit per packet |
 | Opus in Ogg or Matroska, including WebM | One channel in OpusHead |
 
@@ -82,7 +86,7 @@ comparison, new file read or additional texture is needed.
 checks. The mixed MP3 and Opus folder showed the correct badges on
 both tabs. WAV, FLAC and ATRAC covered mono and stereo rows. The six LC
 checks covered M4A, audio-only MP4 and ADTS with both channel layouts.
-The HE test retained the v2 warning. The clean build checked both
+The original native HE test retained the v2 warning. The clean build checked both
 AAC-LC images in the existing 16 KiB sheet.
 
 **PSP-3000 review.** The listener confirmed that the badges worked in
@@ -118,7 +122,7 @@ uses the same small header check even when no module is loaded.
 flowchart TD
     A[Browse reads STREAMINFO] --> C{Supported layout?}
     B[Cross opens FLAC with libFLAC] --> C
-    C -->|No| D[Leave badges blank and reject playback]
+    C -->|No| D[Show Unsupported for a known incompatible layout]
     C -->|Yes in Browse| E[Show source rate, FLAC and chip]
     C -->|Yes on Play| F[Read one frame and verify its layout]
     F --> G[Use both channels or read mono twice]
@@ -127,8 +131,8 @@ flowchart TD
 ```
 
 Both paths call [flac_format_supported](playback-review.md#flac_format_supported).
-A rejected file stays in the list. Pressing × on it reports a playback
-error. A supported header can still be followed by corrupt audio, so
+A rejected layout stays in the list. Once its Unsupported badge appears,
+pressing × leaves the playing song alone. A supported header can still be followed by corrupt audio, so
 [flac_frame](playback-review.md#flac_frame) checks every frame too.
 It reads directly from libFLAC's temporary arrays into the existing
 18 KiB stereo buffer. The 512 KiB module heap limit and both 4 KiB
@@ -165,7 +169,7 @@ Browse and playback have separate files and never share a seek position.
 flowchart TD
     B[Browse reads a filename] --> H[audio_wave checks the header]
     P[Press Cross to play] --> H
-    H -->|Unsupported| X[Blank badges in Browse or Cannot play on selection]
+    H -->|Unsupported layout| X[Keep the filename and show Unsupported]
     H -->|Browse| T[Divide data bytes by frame width for duration]
     H -->|Playback| S[pcm_open skips saved seconds × rate × frame width]
     S --> R[pcm_read requests up to 1024 frames]
@@ -241,7 +245,8 @@ AT3 submits 1,024 pairs per call and AT3+ submits 2,048 at the same
 ## AAC in M4A and ADTS
 
 The [HE-AAC investigation](he-aac.md) measured the PSP decoder
-separately. The player uses the framed input method for HE and raw packets for LC.
+separately. The player frames v1 packets for the hardware. LC and the dedicated
+v2 decoder receive raw packets.
 
 [Music-only MP4](aac-playback.md#music-only-mp4) follows the same table
 as M4A. Browse shows the AAC profile badge only after checking the sound track.
@@ -316,6 +321,9 @@ libraries while still using code from that project. Check the port's
 licensing, playback continuity, CPU and memory costs before adopting it.
 
 ## What stays in RAM during an MP3
+
+[The MP3 adapter](mp3-module.md) loads the 16 KiB input and 9 KiB output
+buffers on demand. A paused song keeps both. Stop releases both.
 
 Start YAPMP, browse a FLAC album and play only MP3s. The two 4 KiB
 PCM output banks remain in the player. The FLAC decoder, its 18 KiB

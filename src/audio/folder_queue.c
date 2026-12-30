@@ -11,6 +11,8 @@
  * Only the file worker reads its labels and cover. Cross can then start
  * song 3 at zero. At the end of the list even a pause keeps its place.
  *
+ * Unsupported rows still count. Going from song 4 past four of them
+ * lands on song 9. Browse and Now Playing agree on the number.
  * Start song 2 in Piano and browse Jazz. Back in Now Playing, Right starts
  * song 3 in Piano. We keep the list that supplied song 2 and let Files reuse a
  * second list for Jazz. Only choosing a song in Jazz changes which list we
@@ -30,6 +32,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "folder_queue.h"
+#include "audio_format.h"
 #include "mp3_player.h"
 #include "files/file_worker.h"
 #include "state/app_state.h"
@@ -290,6 +293,9 @@ int folder_queue_select(const MusicFolder *folder, int selected) {
     if (folder->directories < 0 || folder->count > FOLDER_CAPACITY ||
         selected < folder->directories || selected >= folder->count) return 0;
 
+    /* Refuse a known unsupported bookmark before replacing a good
+     * queue. The bounds check above must happen before reading this row. */
+    if (folder->entries[selected].format == AUDIO_UNSUPPORTED) return 0;
     /* Save the list by address. The expression (QueueSelection){...}
      * builds both display numbers together. Removing the folder rows
      * gives the number of songs. Add one to the position because the
@@ -375,11 +381,26 @@ int folder_queue_skip(int direction) {
             /* Main now has a successor and must keep the queue alive. */
             return 1;
         }
-        /* Let ordinary songs advance. Only the final row needs to wrap. */
-        if (app_state.repeat == REPEAT_PLAYLIST && previous == app_state.queue.count) next = 1;
     }
-    /* Reject all remaining moves beyond either boundary. */
-    if (next < 1 || next > app_state.queue.count) return 0;
+    /* A skipped row still has its original song number. Try each song
+     * at most once so a repeating list with no playable rows can end.
+     * Use only the worker's published results. No file opens on input. */
+    int wrap = state == PLAYBACK_FINISHED && direction == 1 &&
+               app_state.repeat == REPEAT_PLAYLIST;
+    int remaining = app_state.queue.count;
+    while (remaining > 0) {
+        /* Only a natural end may loop past the last unsupported row. */
+        if (wrap && next > app_state.queue.count) next = 1;
+        /* A manual move past either end leaves the current song alone. */
+        if (next < 1 || next > app_state.queue.count) return 0;
+        /* The first usable candidate wins. Add back any folder rows
+         * because position 1 refers to the first song, not the first folder. */
+        if (order->entries[order->directories + next - 1].format != AUDIO_UNSUPPORTED) break;
+        next += direction;
+        --remaining;
+    }
+    /* No candidate survived one complete pass. Main can clear the queue. */
+    if (!remaining) return 0;
 
     /* Move playback without moving either tab’s highlight. */
     app_state.queue.position = next;

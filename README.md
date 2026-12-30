@@ -14,8 +14,15 @@ files only with this historical library. Check the
 for known limitations. **Avoid APE files** because the current decoder
 can produce loud noise.
 [Explicit HE-AAC](specs/aac-playback.md#he-aac-music) also plays from M4A
-and music-only MP4 at those rates. The PSP plays v1 in stereo and v2
-in mono. Both tabs mark that limitation with MONO.
+and music-only MP4 at those rates. The PSP decodes v1 mono and stereo in hardware.
+[HE-AAC v2 stereo](specs/he-aac-stereo.md) loads `codecs/he2.prx` on
+demand. Keep the bundled FDK AAC source archive and notice in `licenses/`
+with the player. Both tabs mark CPU decoding with the chip.
+
+[AAC Main](specs/aac-main.md) and [AAC-LTP](specs/aac-ltp.md) in M4A and audio MP4 share the on-demand
+`codecs/aac_main.prx` with FAAD2. **Before sharing builds**, review the
+[GPL and FDK distribution questions](specs/aac-main.md#distribution-review-required).
+Private testing does not resolve them.
 
 [Ogg Vorbis](specs/vorbis-playback.md) uses the on-demand `codecs/ogg.prx`
 reader for stereo Vorbis at 44.1 and 48 kHz in `.ogg`, `.oga`, `.ogv` and
@@ -49,7 +56,7 @@ For the PSPLink volume test, use `./pspdev.sh make volume-test` and
 [integer PCM in WAV](specs/007-formats.md#wav-recordings) support mono
 and stereo, 16 or 24 bits per sample, at 44.1 and 48 kHz. The PSP plays
 16-bit stereo. A chip with an exclamation point identifies
-software decoding, which may use more battery. MP3 uses the PSP decoder.
+software decoding, which may use more battery. MP3 uses the PSP decoder through [codecs/mp3.prx](specs/mp3-module.md).
 
 The [function index](specs/functions/README.md) links each function to its
 explanation, full code and source location. To follow one button press,
@@ -256,7 +263,7 @@ Keep EBOOT, `licenses/`, `codecs/`, `language/`, `store/` and `themes/`
 together in `YAPMP03/`. When updating that copy,
 keep your existing install folder and its `store/` directory so your
 bookmark and controls stay in place. Every launch requires English,
-Classic and all 16 modules, including [on-demand decoders](specs/007-formats.md#what-stays-in-ram-during-an-mp3).
+Classic and all 19 modules, including [on-demand decoders](specs/007-formats.md#what-stays-in-ram-during-an-mp3).
 If you see [Incomplete installation](specs/integrity.md#required-at-launch),
 exit, restore the named file from the matching release and reopen YAPMP.
 The [thumbnail cache](specs/006-artwork.md) lives under

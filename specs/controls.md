@@ -297,7 +297,7 @@ navigation and audio output after the promised Play key.
   Approved the Japanese confirm and back assignments. The hands-on file
   remains separate from the shipped defaults and installed v0.1 copy.
 
-### [`checkControls`](../tests/ppsspp-navigation.mjs#L2259)
+### [`checkControls`](../tests/ppsspp-navigation.mjs#L2348)
 
 The first run has no file. The second swaps Cross and Circle. The third assigns Circle twice in navigation and keeps a valid player swap. Compare five screens per launch and verify the promised Play key really starts sound.
 
@@ -345,7 +345,7 @@ async function checkControls() {
 
 </details>
 
-### [`checkRemap`](../tests/ppsspp-navigation.mjs#L2437)
+### [`checkRemap`](../tests/ppsspp-navigation.mjs#L2526)
 
 Start with Japanese controls. Swap the two arrows, undo them, then exchange Circle and Square in Now Playing. Check that the file stays unchanged until the second Exit. Read it again after restart and play the test tone with Square.
 

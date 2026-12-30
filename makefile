@@ -32,7 +32,7 @@ DEPS := $(OBJS:.o=.d) $(USB_OBJS:.o=.d) $(BUILD_DIR)/tests/hold_probe.d
 
 CFLAGS := -g -O0 -Wall -I$(SRC_DIR)
 CXXFLAGS := -std=c++14 -fno-rtti
-LIBS := -lpspgu -lpspaudio -lpspmp3 -lpsphprm -lpsppower -lpsputility -lm
+LIBS := -lpspgu -lpspaudio -lpsphprm -lpsppower -lpsputility -lm
 
 # Keep dependency flags on the compile commands only. The SDK also uses
 # CFLAGS while linking, where generating a dependency file would be wrong.
@@ -116,7 +116,69 @@ $(CODEC_DIR)/at3_import.o: $(MODULE_DIR)/codecs/at3_import.S | $(CODEC_DIR)
 $(CODEC_DIR)/at3.elf: $(CODEC_DIR)/at3.o $(CODEC_DIR)/at3_import.o $(CODEC_DIR)/exports.o
 	$(LINK.c) -nostartfiles $^ -lpspmodinfo -o $@
 	$(FIXUP) $@
-# Only selecting AAC loads this user module and the PSP audio codec library.
+# Preserve the original source with the license. The archive is for
+# recipients of the binary. Playback only reads the HE v2 module.
+FDK_SRC := src/third_party/fdk-aac-2.0.3.tar.gz
+FDK_DIR := .build/fdk-aac-2.0.3
+FDK_MK := $(MODULE_DIR)/codecs/fdk.mk
+FDK_COPY := licenses/fdk-aac-2.0.3.tar.gz
+$(FDK_DIR)/decoder.a: $(FDK_SRC) $(FDK_MK)
+	mkdir -p .build
+	tar -xzf $(FDK_SRC) -C .build
+	$(MAKE) -B -C $(FDK_DIR) -f $(abspath $(FDK_MK)) decoder.a
+$(RELEASE_DIR)/$(FDK_COPY) $(BUILD_DIR)/$(FDK_COPY): $(FDK_SRC)
+	mkdir -p $(@D)
+	cp $< $@
+$(CODEC_DIR)/he2.o: $(FDK_DIR)/decoder.a
+$(CODEC_DIR)/he2.o: CFLAGS += -G0 -O2 -I$(FDK_DIR)/libAACdec/include -I$(FDK_DIR)/libSYS/include
+# Only the two software AAC modules need the private packet thread.
+$(CODEC_DIR)/aac_worker.o: CFLAGS += -G0 -O2
+-include $(CODEC_DIR)/aac_worker.d
+EXTRA_CLEAN += $(CODEC_DIR)/aac_worker.o $(CODEC_DIR)/aac_worker.d
+$(CODEC_DIR)/he2.elf: $(CODEC_DIR)/he2.o $(CODEC_DIR)/aac_worker.o $(CODEC_DIR)/exports.o $(FDK_DIR)/decoder.a
+	$(LINK.c) -nostartfiles -Wl,-u,sceKernelExitGame,--defsym=_exit=sceKernelExitGame $^ -lm -lpspmodinfo -o $@
+	$(FIXUP) $@
+-include $(CODEC_DIR)/he2.d
+$(PSP_EBOOT): | $(RELEASE_DIR)/codecs/he2.prx $(RELEASE_DIR)/licenses/fdk-aac.txt $(RELEASE_DIR)/$(FDK_COPY)
+$(BUILD_DIR)/psplayer.prx usb-input volume-test volume-preview: | $(CODEC_DIR)/he2.prx $(BUILD_DIR)/$(FDK_COPY)
+EXTRA_CLEAN += $(addprefix $(CODEC_DIR)/he2.,o d elf prx) $(RELEASE_DIR)/codecs/he2.prx \
+    $(RELEASE_DIR)/licenses/fdk-aac.txt $(RELEASE_DIR)/$(FDK_COPY) $(BUILD_DIR)/$(FDK_COPY)
+
+# Main prediction is unavailable on the PSP's built-in AAC path.
+# Build this decoder independently so no other codec links FAAD2.
+FAAD_SRC := src/third_party/faad2-2.11.2.tar.gz
+FAAD_DIR := .build/faad2-2.11.2
+FAAD_MK := $(MODULE_DIR)/codecs/faad.mk
+FAAD_COPY := licenses/faad2-2.11.2.tar.gz
+$(FAAD_DIR)/decoder.a: $(FAAD_SRC) $(FAAD_MK)
+	mkdir -p .build
+	tar -xzf $(FAAD_SRC) -C .build
+	$(MAKE) -B -C $(FAAD_DIR) -f $(abspath $(FAAD_MK)) decoder.a
+$(RELEASE_DIR)/$(FAAD_COPY) $(BUILD_DIR)/$(FAAD_COPY): $(FAAD_SRC)
+	mkdir -p $(@D)
+	cp $< $@
+$(CODEC_DIR)/aac_main.o: $(FAAD_DIR)/decoder.a
+$(CODEC_DIR)/aac_main.o: CFLAGS += -G0 -O2 -I$(FAAD_DIR)/include
+$(CODEC_DIR)/aac_main.elf: $(CODEC_DIR)/aac_main.o $(CODEC_DIR)/aac_worker.o $(CODEC_DIR)/exports.o $(FAAD_DIR)/decoder.a
+	$(LINK.c) -nostartfiles -Wl,-u,sceKernelExitGame,--defsym=_exit=sceKernelExitGame $^ -lm -lpspmodinfo -o $@
+	$(FIXUP) $@
+-include $(CODEC_DIR)/aac_main.d
+$(PSP_EBOOT): | $(RELEASE_DIR)/codecs/aac_main.prx $(RELEASE_DIR)/licenses/faad2.txt $(RELEASE_DIR)/licenses/faad2-GPLv2.txt $(RELEASE_DIR)/$(FAAD_COPY)
+$(BUILD_DIR)/psplayer.prx usb-input volume-test volume-preview: | $(CODEC_DIR)/aac_main.prx $(BUILD_DIR)/$(FAAD_COPY)
+EXTRA_CLEAN += $(addprefix $(CODEC_DIR)/aac_main.,o d elf prx) $(RELEASE_DIR)/codecs/aac_main.prx \
+    $(RELEASE_DIR)/licenses/faad2.txt $(RELEASE_DIR)/licenses/faad2-GPLv2.txt $(RELEASE_DIR)/$(FAAD_COPY) $(BUILD_DIR)/$(FAAD_COPY)
+
+# Keep Sony MP3 imports and both stream buffers inside the on-demand PRX.
+EXTRA_CLEAN += $(addprefix $(CODEC_DIR)/mp3.,o d elf prx) $(RELEASE_DIR)/codecs/mp3.prx
+-include $(CODEC_DIR)/mp3.d
+$(CODEC_DIR)/mp3.o: CFLAGS += -G0
+$(CODEC_DIR)/mp3.elf: $(CODEC_DIR)/mp3.o $(CODEC_DIR)/exports.o
+	$(LINK.c) -nostartfiles $^ -lpspmp3 -lpspmodinfo -o $@
+	$(FIXUP) $@
+$(PSP_EBOOT): | $(RELEASE_DIR)/codecs/mp3.prx
+$(BUILD_DIR)/psplayer.prx usb-input volume-test volume-preview: | $(CODEC_DIR)/mp3.prx
+
+# AAC-LC and HE v1 use the PSP audio codec library.
 EXTRA_CLEAN += $(CODEC_DIR)/aac.o $(CODEC_DIR)/aac.d $(CODEC_DIR)/aac.elf $(AAC_PRX) $(RELEASE_DIR)/codecs/aac.prx
 -include $(CODEC_DIR)/aac.d
 $(CODEC_DIR)/aac.o: CFLAGS += -G0
@@ -377,8 +439,8 @@ $(BUILD_DIR)/licenses/ffmpeg-LGPLv2.1.txt: $(FFSRC)/COPYING.LGPLv2.1
 
 # List only distributed files. Stale test PRXs in tmp must never become
 # requirements. The editable PNGs, dictionaries and INIs have format readers.
-package_modules := aac artwork at1 at3 ffmpeg flac guard ogg opus power-guard theme volume-reader volume wma wmb wml
-package_notices := ffmpeg-LGPLv2.1 ffmpeg libogg libopus libopusfile libvorbis
+package_modules := mp3 aac he2 aac_main artwork at1 at3 ffmpeg flac guard ogg opus power-guard theme volume-reader volume wma wmb wml
+package_notices := faad2 faad2-GPLv2 fdk-aac ffmpeg-LGPLv2.1 ffmpeg libogg libopus libopusfile libvorbis
 package_pages := $(addprefix themes/classic/,buttons.rgba4444 symbols.rgba4444 formats.rgba4444 colors.rgba8888 \
     browse_a.rgb565 now_playing_a.rgb565 now_playing_b.rgb565 menu_a.rgb565)
 package_files := $(addprefix codecs/,$(addsuffix .prx,$(package_modules))) \
@@ -399,7 +461,7 @@ EXTRA_CLEAN += $(BUILD_DIR)/lib/package.inc $(BUILD_DIR)/lib/package.sums \
 
 # Check both launch folders after installing assets. A build can otherwise
 # succeed with a newer, incomplete copy of a PRX left in release/. Compare
-# all 16 names from the same list used for the player's embedded checks.
+# all module names from the same list used for the player's embedded checks.
 # Editable files can differ, but a missing or empty default is unusable.
 .PHONY: required_player_files
 $(PSP_EBOOT): | required_player_files

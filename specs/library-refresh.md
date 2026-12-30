@@ -504,7 +504,7 @@ int file_worker_indexing(void) {
 
 </details>
 
-### [`file_browser_refresh`](../src/screens/file_browser_screen.c#L384)
+### [`file_browser_refresh`](../src/screens/file_browser_screen.c#L386)
 
 If a menu is about to delete Mix A, its path must remain valid until confirmation or cancellation. On a later frame the browser can switch lists and refit the scrolling window.
 
@@ -535,7 +535,7 @@ int file_browser_refresh(void) {
 
 </details>
 
-### [`checkLibrary`](../tests/ppsspp-navigation.mjs#L2219)
+### [`checkLibrary`](../tests/ppsspp-navigation.mjs#L2308)
 
 The same private card survives six launches. Compare the actual Playlist pixels, exported paths and a deliberately old file timestamp. The overflow case also opens the saved mix and checks the audio channel.
 

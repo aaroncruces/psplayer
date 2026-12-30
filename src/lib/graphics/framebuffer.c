@@ -20,7 +20,7 @@
  * Each screen row ends with 32 columns the LCD never sees. Once the
  * initial black fill finishes, load_theme() puts keys and notes in the
  * first margin and playback and folder symbols in the second. Each
- * margin ends with an MP3 badge and a CPU warning. The other formats
+ * margin ends with MP3, CPU and AAC Main badges. The other formats
  * and speeds live beyond the shared backgrounds. Swapping the
  * displayed picture never moves any of these images. Normal draws stop
  * at column 479, leaving both strips available through shutdown.
@@ -285,7 +285,7 @@ static TexturePage icon_pages[] = {
  *  200..219   │ Select           │      │ Folder            │
  *  220..239   │ Song    │Selected│      │ Folder selected   │
  *  240..249   │ MP3, 20 px │CPU │      │ MP3 sel    │CPU sel│
- *  250..255   │ spare            │      │ spare             │
+ *  250..255   │ AAC-MAIN         │      │ AAC-MAIN selected │
  *             └──────────────────┘      └───────────────────┘
  *  256..271   outside the two 32 × 256 textures, left black
  *

@@ -24,7 +24,7 @@ flowchart TD
 ```
 
 Follow [installation_problem](#installation_problem) into
-[package_required](#package_required). A launch checks all 16 local PRXs
+[package_required](#package_required). A launch checks all 17 local PRXs
 and eight packed Classic sheets, even with a warm cache. Looking up a
 decoder's size leaves it on disk until needed. [The loader and the background scan](#reusing-a-verified-module)
 share a successful checksum until the file or build changes.
@@ -98,13 +98,14 @@ even before you open any FLAC song. Replace it from the matching release
 and confirm **Force rebuild cache** to repeat the check. For a service
 already started or skipped at launch, restart the player after repair.
 
-The [build list](../makefile#L379) covers all 16 PRXs, six license notices
+The [build list](../makefile#L442) covers all 19 PRXs, nine license notices
 and eight packed Classic fallback sheets. The build runs POSIX `cksum` on
 the PC. Inspect `tmp/lib/package.sums` to see each result, byte count and
 relative filename. Both players include the corresponding C rows. A card
 copy needs no external list and cannot replace the expected values during
 a rebuild. The [clean build test](../tests/check-build.py) checks the
-list against the files distributed in both trees.
+list against the files distributed in both trees. It compares the FDK and FAAD2
+source archives separately on the PC. The PSP checks the notice and PRX.
 
 ```mermaid
 flowchart TD
@@ -127,14 +128,14 @@ to load FLAC if it was unloaded. The improvement saves the separate
 read that used to check all 406,754 bytes again before loading it.
 
 1. [Main](#package_begin) reads `cache/package.key` before the first
-   service starts. Thirty records of eight bytes take 240 bytes. Each
+   service starts. 36 records of eight bytes take 288 bytes. Each
    contains a date and the expected checksum from the last scan. A saved
    date of zero means no reusable result. A different build checksum
    invalidates that entry. An incomplete table invalidates all entries.
 2. [The first request](#verify_file) can come from the worker or a song.
    Both check the size and date. On a miss, a full check reads in 4 KiB
    chunks. Only a match leaves a reusable date. The shared dates use
-   30 × 4 = 120 bytes of RAM. Each is atomic, so another thread reads a
+   36 × 4 = 144 bytes of RAM. Each is atomic, so another thread reads a
    complete date even while a check finishes. Two simultaneous first
    requests can both do the work. Neither has to wait for the other.
 3. [The worker](#package_step) alone writes the table after a changed or
@@ -161,6 +162,8 @@ licenses with an empty cache directory. Run it again with that cache
 intact. It counts file opens and times verification using a stand-in for
 the module loader, so even a deliberately damaged sample never executes.
 The report gives the phase, FFmpeg opens, success and microseconds.
+
+These timings predate the two FDK entries. The current table has 36 rows.
 
 | PSP-3000 via PSPLink | First run | Restart with saved dates |
 | --- | ---: | ---: |
@@ -785,7 +788,7 @@ const char *file_worker_problem(void) {
 
 </details>
 
-### [`checkInstallation`](../tests/ppsspp-navigation.mjs#L2596)
+### [`checkInstallation`](../tests/ppsspp-navigation.mjs#L2685)
 
 Start with a missing Spanish word. Fix one input and damage the next, confirming each rebuild with Cross. Compare each screen and verify the cached button sheet after each attempt.
 
@@ -1209,7 +1212,7 @@ static void require_repair(const char *path) {
 
 </details>
 
-### [`checkRequired`](../tests/ppsspp-navigation.mjs#L2667)
+### [`checkRequired`](../tests/ppsspp-navigation.mjs#L2756)
 
 Each damaged copy has a saved session. Compare the screen before and after attempted navigation, require the exit call and compare the saved bytes on the PC. In the repaired copy, make sure the missing optional drawing really borrows the correct pixels.
 

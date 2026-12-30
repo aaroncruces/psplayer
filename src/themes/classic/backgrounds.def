@@ -37,3 +37,7 @@ BACKGROUND(VOLUME_FILL,     PLAYER, 1, 108,  39,  60,   5)
 BACKGROUND(DIVIDER,         BROWSE, 0, 480, 151,  32,   1)
 BACKGROUND(LIST_SPINNER,    MENU,   0, 328,   0, 104,  13)
 BACKGROUND(PLAYER_SPINNER,  MENU,   0, 328,  13, 104,  13)
+/* Opaque badges share the permanent menu texture. Column 432 is
+ * the first free pixel after the spinner frames on either tab. */
+BACKGROUND(AAC_LTP,          MENU,   0, 432,   0,  28,   6)
+BACKGROUND(AAC_LTP_SELECTED, MENU,   0, 432,   6,  28,   6)

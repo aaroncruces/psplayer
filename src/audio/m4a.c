@@ -13,6 +13,8 @@
  * copy. Each AAC-LC packet describes 1,024 instants for either layout.
  * High-efficiency AAC uses a half-speed recording plus extra information
  * for the treble. Report the full rate and count 2,048 instants instead.
+ * Keep the layout too. A mono HE v1 file needs a different
+ * packet header from stereo HE v1 even though their clocks match.
  *
  *    moov / trak / mdia / hdlr           track type (soun for audio)
  *    moov / trak / mdia / minf / stbl    description and length table
@@ -96,13 +98,16 @@ static int prefix(FILE *file, Box box, unsigned char *out, unsigned int size) {
 }
 
 /**
- * @brief Identify AAC-LC or an explicitly declared high-efficiency song.
+ * @brief Identify AAC-LC, Main, LTP or an explicitly declared high-efficiency song.
  *
  * A 24 kHz AAC core alone cannot tell us whether to play 24,000
  * or 48,000 samples per second. Require the recording to declare its
  * extension. In both forms below, the same 48 kHz HE v2 song contains
- * a mono core and extra stereo instructions. The PSP plays that core
- * with reconstructed treble and sends the same signal to both ears.
+ * a mono core and extra stereo instructions. The dedicated decoder
+ * restores both channels. The badge describes that final layout.
+ * For mono v1 at 44.1 kHz, the bytes 2b 8a 08 00 give type 5, rate
+ * index 7 and one channel. Keep the mono flag for the packet writer.
+ * A single channel on its own cannot distinguish v1 from v2.
  *
  * @verbatim
  * First form, bit positions counted from the left, end excluded
@@ -127,22 +132,37 @@ static AudioFormat aac_profile(const unsigned char *p, unsigned int size, unsign
     unsigned int full = rate == 44100 ? 4 : 3; /* MPEG frequency indices. */
     unsigned int core = full + 3; /* 7 means 22,050 Hz and 6 means 24,000 Hz. */
     unsigned int bits = p[0] * 256u + p[1]; /* First 16 bits, high byte first. */
-    unsigned int type = bits >> 11; /* 2 for LC, 5 for HE v1, 29 for HE v2. */
+    unsigned int type = bits >> 11; /* 1 Main, 2 LC, 4 LTP, 5 HE v1, 29 HE v2. */
     unsigned int speed = (bits >> 7) & 15;
     unsigned int channels = (bits >> 3) & 15; /* One or two channels in the core. */
     /* Reject an external channel map and any layout needing a surround mix. */
     if (channels != 1 && channels != 2) return AUDIO_UNKNOWN;
-    /* In LC this is the channel count of the song. In HE v2 the
-     * file also describes a stereo image, but the PSP plays the
-     * single core channel in both ears. Rejecting the profile below
-     * discards this tentative flag along with the rest of the header. */
+    /* This is the core channel count. The caller clears the mono flag
+     * after confirming v2 because the extra instructions restore stereo.
+     * A rejected description never reaches either screen. */
     *mono = channels == 1;
+    /* Main and LTP use the full clock and 1,024 samples per packet. Accept
+     * a two-byte description or an explicit "no SBR" extension.
+     * Other flags can change the frame length or add another layer. */
+    if (type == 1 || type == 4) {
+        /* A mismatched rate would give the speaker the wrong pitch. */
+        if (speed != full || (bits & 7)) return AUDIO_UNKNOWN;
+        /* FFmpeg writes 56 e5 00 after the basic settings to indicate
+         * no extra treble layer. A truncated marker cannot prove that. */
+        if (size == 2 || (size == 5 && p[2] == 0x56 && p[3] == 0xe5 && !p[4]))
+            /* 22 10 begins with 00100 (type 4). Losing that distinction
+             * would make FAAD2 treat the LTP delay as Main reset flags. */
+            return type == 4 ? AUDIO_AAC_LTP : AUDIO_AAC_MAIN;
+        /* Do not feed any unknown extensions to FAAD2. */
+        return AUDIO_UNKNOWN;
+    }
     /* An HE type comes first in the explicit, hierarchical description.
      * Four bytes are needed because the last required flag is bit 25. */
     if (type == 5 || type == 29) {
-        /* Reject a short setting, the wrong core speed or an unexpected
-         * channel count before reading the extension. */
-        if (size < 4 || speed != core || channels != (type == 5 ? 2u : 1u)) return AUDIO_UNKNOWN;
+        /* Both one and two channels are valid for type 5. Only type 29
+         * needs exactly one core channel for its stereo instructions.
+         * Four readable bytes are essential before calling big_word. */
+        if (size < 4 || speed != core || (type == 29 && channels != 1)) return AUDIO_UNKNOWN;
         unsigned int config = big_word(p);
         /* The extension names the full rate and a normal LC core. The
          * three flags after type 2 must all be zero for 1,024 core samples. */
@@ -163,12 +183,17 @@ static AudioFormat aac_profile(const unsigned char *p, unsigned int size, unsign
     if (speed != core || ((p[4] >> 3) & 15) != full) return AUDIO_UNKNOWN;
     /* A second marker, 0x548 followed by a one, signals parametric
      * stereo. It starts in the last three bits of byte 4. */
-    int ps = size >= 7 && (p[4] & 7) == 5 && p[5] == 0x48 && (p[6] & 0x80);
-    /* Only HE v2 combines a mono core with this stereo instruction. */
-    if (ps) return channels == 1 ? AUDIO_HE2 : AUDIO_UNKNOWN;
-    /* A mono core with no explicit stereo flag might be implicit v2.
-     * Accept only a clearly identified two-channel v1 recording here. */
-    return channels == 2 ? AUDIO_HE1 : AUDIO_UNKNOWN;
+    if ((p[4] & 7) == 5) {
+        /* A cut-off stereo marker must not silently become mono v1.
+         * Byte 6 holds the flag, so seven bytes must be available. */
+        if (size < 7 || p[5] != 0x48) return AUDIO_UNKNOWN;
+        /* Explicit stereo reconstruction requires a single core channel. */
+        if (p[6] & 0x80) return channels == 1 ? AUDIO_HE2 : AUDIO_UNKNOWN;
+    }
+    /* The file declared treble reconstruction without declaring stereo.
+     * For example 13 08 56 e5 98 is 48 kHz mono v1. The earlier check
+     * still rejects a bare half-rate core with no extension at all. */
+    return AUDIO_HE1;
 }
 
 /**
@@ -229,6 +254,9 @@ static unsigned int aac_rate(FILE *file, Box description, AudioHeader *song) {
      * include both and stop at the innermost record's exclusive end.
      * No following metadata may supply a missing profile flag. */
     song->codec = aac_profile(h + pos - 2, end - (pos - 2), rate, &song->mono);
+    /* A mono core plus parametric stereo is a stereo song. Keep MONO
+     * only for actual single-channel playback, including HE v1. */
+    if (song->codec == AUDIO_HE2) song->mono = 0;
     /* Both screens and the audio worker need the full playback clock. */
     return song->codec == AUDIO_UNKNOWN ? 0 : rate;
 }

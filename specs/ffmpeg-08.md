@@ -397,7 +397,7 @@ the same choice as [decoder_open](playback-review.md#decoder_open).
 [load_software](playback-review.md#load_software) compares the module names.
 [pcm_open](playback-review.md#pcm_open) sends Open and closes any failed attempt.
 
-### [`audio_uses_ffmpeg`](../src/audio/audio_format.c#L54)
+### [`audio_uses_ffmpeg`](../src/audio/audio_format.c#L57)
 
 Compare AAC and ALAC in files ending with .m4a. Only the verified ALAC identifier belongs to the fallback group. Both the chip and the zigzag follow this answer.
 
@@ -667,7 +667,7 @@ int module_stop(SceSize args, void *argp) {
 
 </details>
 
-### [`checkFallbackFile`](../tests/ppsspp-navigation.mjs#L1475)
+### [`checkFallbackFile`](../tests/ppsspp-navigation.mjs#L1564)
 
 Press Cross on a 12-second track in Browse. The [test launcher](../scripts/ppsspp-test.sh)
 puts that file alone on a private emulator card and decodes it on the host

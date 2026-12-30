@@ -13,6 +13,21 @@ The [prototype review](prototype-review.md) records the dependency checks,
 build results, and removal candidates. See the [project checklist](../TODO.md)
 for the order of work.
 
+## Choosing a decoder
+
+Use the PSP hardware first. Test the result with a recording that exposes
+the feature, such as two different sounds in the left and right channels.
+If hardware cannot reproduce that feature, try a dedicated software codec,
+then the shared FFmpeg module. Keep an Unsupported label for known layouts
+with no usable route. A temporary file read error is a separate problem.
+
+For example, [mono HE-AAC v1](aac-playback.md#mono-he-aac-v1) works on the
+Media Engine. The same hardware loses the stereo information in v2.
+Each of [HE-AAC v2](he-aac-stereo.md) and [AAC Main](aac-main.md) gets its own decoder, heap and 64 KiB
+stack for the duration of the song. Keep the shared audio worker at
+32 KiB. Check that each new codec releases its private resources before
+the next format starts.
+
 ## Where to find loadable modules
 
 When you press Play on a FLAC song, the player opens `codecs/flac.prx`
@@ -143,7 +158,7 @@ buffer for the life of the player. Each startup lookup borrows 1,312 bytes
 of stack for a line, so even the longest path fits with its key. Rewinding
 one open file lets either key come first. Only normal shutdown saves the
 bookmark. A scan reuses the existing folder lists. The
-decoder reads packet headers in its 16 KiB buffer only on a saved start.
+[MP3 adapter](mp3-module.md) reads packet headers in its 16 KiB buffer only on a saved start.
 
 Keep the browser cursor independent of the selected song. The browser and
 queue share a published folder until the browser leaves it. The worker

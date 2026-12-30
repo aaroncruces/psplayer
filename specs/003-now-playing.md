@@ -946,7 +946,7 @@ int main(void) {
 
 </details>
 
-### [`folder_queue_prepare_demo`](../src/audio/folder_queue.c#L117)
+### [`folder_queue_prepare_demo`](../src/audio/folder_queue.c#L120)
 
 The worker already opened demo/track.mp3 and read its details. Fill row zero
 with that name, then set the listener's position to 1 of 1. Nothing calls
@@ -1317,7 +1317,7 @@ int now_playing_update(InputAction action) {
 
 </details>
 
-### [`folder_queue_play`](../src/audio/folder_queue.c#L229)
+### [`folder_queue_play`](../src/audio/folder_queue.c#L232)
 
 Stop leaves the position unchanged, so Cross can use the same name again.
 Pass `REPLAY_TRACK` to keep the current title and cover. Position zero
@@ -1343,6 +1343,27 @@ void folder_queue_play(void) {
 
 </details>
 
+## MP3 progress without TLEN
+
+At four seconds on Kotonoha the track used to be empty beside a moving
+clock. Its ID3 tag has no length, but the first MP3 packet contains an
+Info record with 835 frames. The [file worker](#track_info_load) now
+borrows the [same counter reader as Song information](song-information.md#mp3_properties).
+The 48,000 Hz file lasts 835 × 1,152 / 48,000 = 20.04 seconds. Round once
+to 20 and [draw_progress](#draw_progress) shows 348 × 4 / 20 = 69 filled
+pixels. A count that cannot fit in the audio bytes is ignored. A supplied
+length still wins. No scan, added thread, new label or alternate artwork is
+needed. Both tabs and the panel keep the existing theme and dictionaries.
+
+PPSSPP showed 03:00 beside both 180-second test tracks. On the PSP,
+row 14 showed 00:04 of 00:20. Rows 15 and 24 showed 00:05 of 00:20
+with a quarter of the track filled. The first attempt to change from 14
+to 15 after a screenshot stayed on Loading. The trace showed no open
+of 15. Each row passed in its own run. This test does not establish the
+cause of the intermittent stall.
+
+The listener confirmed the moving progress bar and 00:20 total on both MP3s in the regular volume build.
+
 ## Reading one song
 
 The [file worker](005-file-worker.md) opens the file to read tags. The decoder uses its own handle and
@@ -1354,10 +1375,11 @@ let metadata parsing stop early without moving the audio stream.
 | TIT2 | Song title | Filename |
 | TPE1, then TPE2 | Performing artist, then album artist | Unknown artist |
 | TALB | Album | Folder name |
-| TLEN | Whole seconds converted from milliseconds | Empty progress bar and `--:--` |
+| TLEN | Whole seconds converted from milliseconds | Try Info, Xing or VBRI |
+| MP3 frame count | Multiply by 1,152 and divide by the source rate | Keep the elapsed clock and show `--:--` if both sources fail |
 | `cover.jpg`, `cover.jpeg`, then `cover.png` | Square RGB565 thumbnail | YAPMP placeholder |
 
-### [`track_info_defaults`](../src/audio/track_info.c#L594)
+### [`track_info_defaults`](../src/audio/track_info.c#L596)
 
 Erase the previous song's details first. Otherwise a song without an artist
 could appear to be by the previous singer. Looking for the last slash gives
@@ -1388,7 +1410,7 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path) 
 
 </details>
 
-### [`read_credits`](../src/audio/track_info.c#L370)
+### [`read_credits`](../src/audio/track_info.c#L372)
 
 The same position 3/7 can turn up as TRACKNUMBER in FLAC or IPRT in WAV. Both select the track text. Normal playback stops comparing keys after the first three.
 
@@ -1483,7 +1505,7 @@ static void read_credits(TrackInfo *info, FILE *file, unsigned int left, SongCre
 
 </details>
 
-### [`find_credits`](../src/audio/track_info.c#L553)
+### [`find_credits`](../src/audio/track_info.c#L555)
 
 Jump over complete sections to reach the list of credits. A recording can have none, in which case the filename remains useful.
 
@@ -1523,7 +1545,7 @@ static void find_credits(TrackInfo *info, FILE *file, SongCredits *extra) {
 
 </details>
 
-### [`track_info_load`](../src/audio/track_info.c#L759)
+### [`track_info_load`](../src/audio/track_info.c#L781)
 
 Opening details for B while listening to A passes a private properties record. The reader closes B without calling cover_load. Only a playback request passes NULL and can exchange the picture of A.
 
@@ -1538,7 +1560,7 @@ looking for artwork. Only failure to open the song makes the function return zer
 Even then, main can use the filename from this reply.
 
 For Yoku, use the profile inside the M4A description to replace the
-general AAC type. This keeps HE-AAC2 and the MONO warning on screen
+general AAC type. This keeps HE-AAC2 and the CPU chip on screen
 when you leave Browse.
 
 For Kotonoha, copy 44,100 into the visible record for the label. Keep
@@ -1589,7 +1611,7 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     /* Only a complete probe initializes the packet description. */
     if (header.rate && atrac) info->format = layout.format;
     /* Use the verified profile for the badge. For example, an M4A
-     * carrying HE v2 must show the same mono warning as Browse.
+     * carrying HE v2 must show the same stereo layout as Browse.
      * Unknown Ogg and Matroska tracks keep no badge. */
     if (movie || ogg || header.codec) info->format = header.codec;
     /* An identified Ogg stream supplies its own stream number and prefix. */
@@ -1631,6 +1653,11 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     if (extra) {
         extra->matroska = movie;
         read_properties(file, info, extra, header, width);
+    /* For playback without TLEN, try Info, Xing or VBRI before closing.
+     * Skip obsolete selections and never divide by an unknown rate. */
+    } else if (info->format == AUDIO_MP3 && info->rate && !info->duration &&
+               !atomic_load_explicit(cancelled, memory_order_relaxed)) {
+        mp3_properties(file, info, NULL);
     }
     fclose(file);
     /* A skip during tag parsing cancels this cache read too. A miss
@@ -1644,7 +1671,7 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
 
 </details>
 
-### [`decode_label`](../src/audio/track_info.c#L77)
+### [`decode_label`](../src/audio/track_info.c#L79)
 
 Take the nine bytes `01 FF FE 45 00 76 00 65 00`. The first three
 tell us to read the low byte of each UTF-16 pair first. The remaining
@@ -1719,7 +1746,7 @@ static void decode_label(char *text, size_t capacity, const unsigned char *data,
 
 </details>
 
-### [`read_tags`](../src/audio/track_info.c#L249)
+### [`read_tags`](../src/audio/track_info.c#L251)
 
 A song can credit a guest with TPE1 and the band with TPE2. Keep the band in the separate album-artist row even when it arrives after the guest. A comment skips its language and description first.
 
@@ -1856,7 +1883,7 @@ static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled,
 
 </details>
 
-### [`read_size`](../src/audio/track_info.c#L46)
+### [`read_size`](../src/audio/track_info.c#L48)
 
 Some tag versions use seven bits of each byte for a number and others use
 all eight. Take the four bytes 0, 0, 1, 0. With seven bits per step they
@@ -2237,7 +2264,9 @@ void now_playing_render(void) {
 
 </details>
 
-### [`song_uses_cpu`](../src/screens/song_badges.c#L27)
+### [`song_uses_cpu`](../src/screens/song_badges.c#L30)
+
+Row 61 is AAC-LTP. The same chip as Main tells you the CPU decodes it. Ordinary LC uses the firmware and leaves the chip out.
 
 Compare two versions of Aisai. FLAC needs a software decoder, so
 Browse shortens a long mono title by two characters to leave room
@@ -2252,13 +2281,16 @@ int song_uses_cpu(AudioFormat format) {
     /* Every FFmpeg route needs the chip. Other software decoders
      * keep their own libraries and get the chip alone. */
     return audio_uses_ffmpeg(format) || format == AUDIO_OPUS || format == AUDIO_VORBIS ||
-           format == AUDIO_FLAC || format == AUDIO_AT1;
+           format == AUDIO_FLAC || format == AUDIO_AT1 || format == AUDIO_HE2 ||
+           format == AUDIO_AAC_MAIN || format == AUDIO_AAC_LTP;
 }
 ```
 
 </details>
 
-### [`song_badges`](../src/screens/song_badges.c#L48)
+### [`song_badges`](../src/screens/song_badges.c#L52)
+
+The two AAC-LTP pictures use the permanent menu texture beside the spinner. A selected row samples six rows starting at y = 6. Move the cursor and the same song uses y = 0. Both drawings fit before the right edge. A missing sheet falls back to LTP in the theme text color.
 
 [The shared module](ffmpeg-08.md#audio_uses_ffmpeg) gets a white FFmpeg symbol at column 412 for the highlighted
 AC-3 row. Move the highlight and the green drawing takes its place.
@@ -2269,13 +2301,13 @@ A mono FLAC starts with the chip centered at 396 and MONO at 414.
 Their nearest edges are two pixels apart. AAC-LC uses the same
 26-pixel width as VORBIS. The format always starts at column 448.
 
-Try selecting Yoku in HE AAC Music. MONO takes columns 404 through
-423 and the rate starts at 426. The selected HE-AAC2 drawing fits
-in 448 through 477. The chip stays off because the PSP decodes the song.
+Select row 53 in Format Battery. The rate starts at 426. The selected
+HE-AAC2 drawing fits in 448 through 477. The chip appears because
+the dedicated CPU module reconstructs both channels.
 
 Try opening a folder with two WAV files. The 24-bit mono recording
 gets its rate and WAV label once the header check succeeds. The floating
-point recording stays visible by name with both badges blank.
+point recording keeps its .wav extension and shows [Unsupported](format-battery.md).
 
 If OpusHead gives no input rate, keep the chip and OPUS. The empty
 20-pixel space between them avoids guessing the recording rate.
@@ -2311,10 +2343,20 @@ void song_badges(AudioFormat format, unsigned int rate, int mono, int selected, 
      *    +6               +24         [36,62) VORBIS or AAC-LC
      * [-22,-10) chip when mono
      * [-8,12) MONO                   [36,66) HE-AAC1 or HE-AAC2
+     *                                 [36,68) AAC-MAIN
      * FFmpeg stereo in Browse, x = 412
      * [398,410) chip   [412,424) FFmpeg   [426,446) 48k   [448,468) AC3
      * A cleared track must not inherit the last song's format. */
     if (format == AUDIO_UNKNOWN || format == AUDIO_CONTAINER) return;
+    /* This is a verdict, so there is no decoder picture to look up.
+     * Right-align up to 13 letters at column 470 in Browse. Selected
+     * rows borrow the same contrasting color as their song title. */
+    if (format == AUDIO_UNSUPPORTED) {
+        framebuffer_text(x + 58 - 7 * (int)strlen(ui.unsupported), y - 4, ui.unsupported,
+                         theme_colors[selected ? COLOR_BROWSE_SELECTED : COLOR_BROWSE_ACCENT]);
+        /* Stop before indexing the atlas table with a non-codec value. */
+        return;
+    }
     /* The original truncated AC-3 test must stay blank until verified. */
     if (format == AUDIO_AC3 && !rate) return;
     /* An Opus row is already verified when AUDIO_CONTAINER is replaced.
@@ -2338,8 +2380,8 @@ void song_badges(AudioFormat format, unsigned int rate, int mono, int selected, 
         }
         framebuffer_icon(selected ? ICON_CPU_SELECTED : ICON_CPU, chip, y);
     }
-    /* The header identifies mono songs and the PSP's mono output
-     * for HE v2. Leave the rate and codec aligned across all rows. */
+    /* A mono v1 song still gets MONO. A v2 song has stereo output
+     * and the chip above shows that the CPU reconstructs it. */
     if (mono) {
         framebuffer_icon(selected ? ICON_MONO_SELECTED : ICON_MONO, x + 2, y);
     }
@@ -2363,6 +2405,19 @@ void song_badges(AudioFormat format, unsigned int rate, int mono, int selected, 
         /* The icon table contains only formats with their own drawings. */
         return;
     }
+    /* These opaque labels fit beside the spinner on the permanent
+     * menu sheet. Both tabs can sample it without another VRAM page.
+     * At x = 412 the 28 pixels occupy columns 448 through 475. */
+    if (format == AUDIO_AAC_LTP) {
+        ThemeBackground image = selected ? BACKGROUND_AAC_LTP_SELECTED : BACKGROUND_AAC_LTP;
+        /* During a theme load the sheet may be unavailable. Keep a
+         * short dictionary label in the same space until it returns. */
+        if (!framebuffer_background(image, x + 36, y - 3))
+            framebuffer_text(x + 36, y - 4, ui.codec_ltp,
+                             theme_colors[selected ? COLOR_BROWSE_SELECTED : COLOR_BROWSE_ACCENT]);
+        /* The regular icon table has no entry for this sheet. */
+        return;
+    }
     /* Keep the two states in separate drawings even for a light theme. */
     static const ThemeIcon badges[][2] = {
         [AUDIO_AC3] = {ICON_AC3, ICON_AC3_SELECTED},
@@ -2372,6 +2427,7 @@ void song_badges(AudioFormat format, unsigned int rate, int mono, int selected, 
         [AUDIO_FLAC] = {ICON_FLAC, ICON_FLAC_SELECTED},
         [AUDIO_WAV] = {ICON_WAV, ICON_WAV_SELECTED},
         [AUDIO_ADTS] = {ICON_AAC, ICON_AAC_SELECTED},
+        [AUDIO_AAC_MAIN] = {ICON_AAC_MAIN, ICON_AAC_MAIN_SELECTED},
         [AUDIO_HE1] = {ICON_HE1, ICON_HE1_SELECTED},
         [AUDIO_HE2] = {ICON_HE2, ICON_HE2_SELECTED},
         [AUDIO_AAC] = {ICON_AAC, ICON_AAC_SELECTED},
@@ -2387,6 +2443,9 @@ void song_badges(AudioFormat format, unsigned int rate, int mono, int selected, 
     int half_width = wide ? 13 : 10;
     /* Both HE drawings fit the final 30 pixels before the right margin. */
     if (format == AUDIO_HE1 || format == AUDIO_HE2) half_width = 15;
+    /* The eight-letter profile fills the last 32 columns on Browse.
+     * Center it at 464 so the last pixel is 479, still on screen. */
+    if (format == AUDIO_AAC_MAIN) half_width = 16;
     framebuffer_icon(badges[format][selected != 0], x + 36 + half_width, y);
 }
 ```
@@ -2450,7 +2509,7 @@ static void draw_cover(const TrackInfo *track, int themed) {
 ### [`draw_progress`](../src/screens/now_playing.c#L213)
 
 The audio thread knows how many seconds it has sent to the PSP. The total
-length is a separate piece of text inside some MP3s. We can always show
+length can come from a tag or the recording’s packet count. We can always show
 elapsed time. We can only calculate a fraction when the total is known. That
 is why you can see a moving clock beside an empty bar. The 350 × 10
 track includes a one-pixel border. The 348-pixel fill begins at x = 66.
@@ -2469,7 +2528,7 @@ static void draw_progress(unsigned int duration, unsigned int elapsed) {
     char text[24];
     snprintf(text, sizeof(text), "%02u:%02u", elapsed / 60, elapsed % 60);
     framebuffer_text(19, 231, text, INK);
-    /* A zero duration means the tag supplied no usable length. The elapsed
+    /* A zero duration means no reliable length was found. The elapsed
      * clock still works and the total becomes a placeholder. */
     if (duration) snprintf(text, sizeof(text), "%02u:%02u", duration / 60, duration % 60);
     /* A missing duration means unknown length. Show dashes so the user can

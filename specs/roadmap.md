@@ -74,7 +74,7 @@ Video comes later.
 
 ## Audio test collection and PC tools
 
-- **Reusable playback test folder.** Extend [the existing format tests](../tests/fixtures/README.md#private-format-comparison) with several songs and comparable versions of each excerpt. Vary the file extension, container, codec, profile and bitrate. Include constant and variable bitrates, 44.1 and 48 kHz, mono and stereo, and different bit depths where supported. Use the same folder in PPSSPP and on the PSP.
+- **Reusable playback test folder.** The first [Format Battery](format-battery.md) now contains 64 files including [AAC-LTP](aac-ltp.md). Keep comparable versions of each excerpt together when extending [the format tests](../tests/fixtures/README.md#private-format-comparison). Vary the file extension, container, codec, profile and bitrate. Include constant and variable bitrates, 44.1 and 48 kHz, mono and stereo, and different bit depths where supported. Use the same folder in PPSSPP and on the PSP.
 - **PC audio converter for ATRAC3plus.** Build on the [atracdenc workflow](atrac-playback.md#reproduce-the-comparison) to convert songs or whole folders to PSP-compatible `.at3` or `.oma` files. Share one conversion engine across a command-line interface, desktop GUI and local web UI. Include its output in the playback test folder.
 
 Track both projects in the [checklist](../TODO.md#audio-test-collection-and-pc-tools).

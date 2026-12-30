@@ -148,7 +148,7 @@ a separate test.
 
 ## Functions
 
-### [`audio_badge_rate`](../src/audio/audio_format.c#L39)
+### [`audio_badge_rate`](../src/audio/audio_format.c#L42)
 
 Compare Kotonoha with Shinkai. Both songs play at 48,000 pairs per second.
 Kotonoha's OpusHead says 44,100, so both tabs choose 44.1k. Shinkai's

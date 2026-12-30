@@ -10,6 +10,9 @@
  * picture. Within one album leave the visible record alone while the file
  * thread calls track_info_load() on a separate record. Main accepts that
  * record only if the listener is still on that song.
+ * MP3 playback prefers the TLEN tag. Without it, the file worker reads
+ * a frame count from Info, Xing or VBRI. A file with neither keeps
+ * duration zero so the player can show elapsed time without guessing.
  *
  * To inspect another song, use a separate TrackInfo and pass a writable
  * SongProperties as the last argument. This skips all artwork work.

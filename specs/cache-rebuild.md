@@ -719,7 +719,7 @@ void framebuffer_install_theme(ThemeSheet sheet, unsigned char *packed) {
 
 </details>
 
-### [`checkCache`](../tests/ppsspp-navigation.mjs#L2509)
+### [`checkCache`](../tests/ppsspp-navigation.mjs#L2598)
 
 Give old files a date in 2001 to distinguish a real rewrite even when the bytes are identical. Check the converted menu in graphics memory too. Finally block the artwork write and check the warning while audio output continues.
 

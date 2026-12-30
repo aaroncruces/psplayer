@@ -16,13 +16,14 @@
 #pragma once
 
 #include "audio_format.h"
+#include "mp3_codec.h"
 #include <stdint.h>
 
 /**
  * @brief Remember the paths to the optional decoders at startup.
  *
  * Call once from main while it knows the game folder. If the path cannot
- * be saved, module-based formats fail to open. MP3 and WAV still work.
+ * be saved, module-based formats fail to open. WAV still works.
  */
 void pcm_init(void);
 
@@ -32,8 +33,22 @@ void pcm_init(void);
  * Call between songs on the audio worker before switching formats, or
  * from main after collecting the last worker. Never unload during a
  * read. If the PSP refuses cleanup, the next call can retry it.
+ * @return One if the decoder and its firmware services have been released.
  */
-void pcm_release(void);
+int pcm_release(void);
+
+/**
+ * @brief Borrow the PSP MP3 adapter after releasing the previous reader.
+ *
+ * On success the worker calls open, read and close through the table.
+ * Drain the last sound before close. Even a failed open still needs
+ * pcm_release to unload the code. A failed load cleans up by itself.
+ *
+ * @param decoder Empty table which must live until release.
+ * @return One for a usable table, -1 if unavailable or
+ *         DECODER_RELEASE_ERROR if the PSP refused cleanup.
+ */
+int pcm_load_mp3(Mp3Decoder *decoder);
 
 /**
  * @brief Return session resources when the player sleeps or exits.
@@ -79,6 +94,6 @@ int pcm_read(int16_t **samples);
  *
  * Wait for audio_output_close() first. The PSP may still be playing
  * from an address returned by pcm_read(). Closing twice is harmless.
- * Keep the software reader available for the next track until pcm_release().
+ * Reusable readers stay loaded until pcm_release(). HE v2 releases its stack here.
  */
 void pcm_close(void);

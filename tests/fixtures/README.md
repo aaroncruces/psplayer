@@ -75,3 +75,19 @@ The [album test](../../specs/wma-probe.md#private-album-test) uses
 the console's own decoder. The original comparison started with MP3,
 so this conversion tests compatibility and playback. It cannot establish
 how the encoders compare when starting from a lossless recording.
+
+## Format Battery
+
+Use the [64-row recipe](mixed.tsv) for a single mixed album. Start with the local
+WAV 44100 folder above, including its cover. Install FFmpeg with libfdk_aac,
+libmp3lame and libvorbis, ffprobe, opusenc and atracdenc. From the project root run
+`python3 -B scripts/prepare-mixed.py`. Set `ATRACDENC` to the executable path if
+needed. For rows 57–60 set `AAC_MAIN_FFMPEG` to an FFmpeg executable with
+`-aac_pred` (tested with 7.1.1). A Main label without predicted bands fails the check.
+For 61–64 set `FAAC_LTP` to the [MPEG-4 LTP test encoder](../../specs/aac-ltp.md#recreate-the-encoder).
+The generator refuses to replace an existing Format Battery folder.
+
+Keep the source files, generated recordings and manifest local. Copy the 64
+recordings and cover.jpg together to a new Format Battery folder under MUSIC
+on your own PSP. See the [comparison and function review](../../specs/format-battery.md)
+for what to expect on each platform.

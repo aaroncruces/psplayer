@@ -34,7 +34,8 @@ int song_uses_cpu(AudioFormat format);
  * to distinguish Opus and Vorbis. The CPU warning describes the decoder chosen
  * for the song even before it starts, never an instantaneous load reading.
  *
- * @param format Recognized audio type, or AUDIO_UNKNOWN while loading.
+ * @param format Recognized audio type or AUDIO_UNKNOWN while loading.
+ *        AUDIO_UNSUPPORTED uses up to 91 pixels ending at x + 58.
  * @param rate Source Hz from audio_badge_rate(). Zero leaves the rate blank.
  * @param mono One for single-channel playback, zero for stereo or unknown.
  * @param selected Nonzero for the highlighted Browse row.

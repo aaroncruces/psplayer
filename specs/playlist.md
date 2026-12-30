@@ -640,7 +640,7 @@ void cover_accept_tile(void) {
 
 </details>
 
-### [`update_collections`](../src/screens/file_browser_screen.c#L329)
+### [`update_collections`](../src/screens/file_browser_screen.c#L331)
 
 With two lists the second mix and first album are adjacent choices. One Down crosses the Albums heading. A second press is needed to open the folder.
 
@@ -697,7 +697,7 @@ static int update_collections(unsigned int actions) {
 
 </details>
 
-### [`draw_collection`](../src/screens/file_browser_screen.c#L596)
+### [`draw_collection`](../src/screens/file_browser_screen.c#L602)
 
 Both repeat icons use the same 12-pixel space and five-pixel gap. Only
 the Now Playing heading reserves those 17 pixels, and only while a repeat
@@ -805,7 +805,7 @@ static void draw_collection(int line, int y, int active, CollectionLayout map) {
 
 </details>
 
-### [`checkPlaylists`](../tests/ppsspp-navigation.mjs#L1807)
+### [`checkPlaylists`](../tests/ppsspp-navigation.mjs#L1896)
 
 First create Playlist 01 on the temporary emulator card. Check the header, save the next number and try Cancel on the deletion prompt. Remove that new file and compare every pixel with the original two-mix screen. Then play songs with the same filename from two different albums. The cover changes from blue to red to blue. The paused shortcut highlights row 3 despite the matching name in row 1.
 
@@ -1049,7 +1049,7 @@ async function checkPlaylists() {
 
 </details>
 
-### [`folder_queue_current`](../src/audio/folder_queue.c#L80)
+### [`folder_queue_current`](../src/audio/folder_queue.c#L83)
 
 Stop leaves a valid song number. A new launch without a bookmark has zero instead. Only the first case needs a shortcut.
 
@@ -1066,7 +1066,7 @@ const MusicFolder *folder_queue_current(void) {
 
 </details>
 
-### [`collection_layout`](../src/screens/file_browser_screen.c#L293)
+### [`collection_layout`](../src/screens/file_browser_screen.c#L295)
 
 With one queue, two mixes and one album, the shortcut is on line 1, the mixes start at 3 and the album starts at 6. Removing the mixes moves the album to line 3.
 
@@ -1088,7 +1088,7 @@ static CollectionLayout collection_layout(void) {
 
 </details>
 
-### [`collection_line`](../src/screens/file_browser_screen.c#L313)
+### [`collection_line`](../src/screens/file_browser_screen.c#L315)
 
 Down from the shortcut moves from item −1 to 0. With two mixes the blue bar jumps from line 1 to 3, skipping the Playlists label.
 
@@ -1106,7 +1106,7 @@ static int collection_line(CollectionLayout map, int item) {
 
 </details>
 
-### [`queued_album`](../src/screens/file_browser_screen.c#L566)
+### [`queued_album`](../src/screens/file_browser_screen.c#L572)
 
 A mix points at songs from several folders. Only a folder queue uses this search. The complete path distinguishes two identically named albums.
 
@@ -1133,7 +1133,7 @@ static int queued_album(const char *path) {
 
 </details>
 
-### [`folder_queue_clear`](../src/audio/folder_queue.c#L421)
+### [`folder_queue_clear`](../src/audio/folder_queue.c#L442)
 
 A zero count makes Now Playing use its empty view. Clearing the pointer leaves the album entries intact, so Browse can still highlight a song.
 
@@ -1154,7 +1154,7 @@ void folder_queue_clear(void) {
 
 </details>
 
-### [`file_browser_queue_ended`](../src/screens/file_browser_screen.c#L978)
+### [`file_browser_queue_ended`](../src/screens/file_browser_screen.c#L990)
 
 Try letting a song finish inside the shortcut. Item −1 disappears with the queue. The same song opened through Albums has a real catalog index and can keep its list open.
 

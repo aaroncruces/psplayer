@@ -573,6 +573,10 @@ The GE can use 256 of the 272 rows as a power-of-two texture, giving
 two 32 × 256 RGBA4444 pages. The last 16 rows in each margin stay
 black. Those spare rows account for 2 KiB inside the buffers.
 
+Each 32 × 256 sheet ends in a 32 × 6 AAC-MAIN drawing. Rows 250–255
+hold the normal badge in the button sheet and the selected one in the
+symbol sheet. The last pixel in Browse is LCD column 479.
+
 Each row has 960 visible bytes and 64 hidden bytes. The
 [desktop converter](functions/asset-tools.md#texture) stores four bits
 per channel so the icon still has opacity. The GE mixes the key into
@@ -917,7 +921,7 @@ void theme_cache_select(void) {
 
 </details>
 
-### [`checkDarkMode`](../tests/ppsspp-navigation.mjs#L2706)
+### [`checkDarkMode`](../tests/ppsspp-navigation.mjs#L2795)
 
 The first run fills a new cache. Before the Spanish restart the shell gives each key an old date. A rewritten key would have a modern date even if the picture bytes happened to match. Compare both the dates and every packed page, then check the visible tabs and song menu. The last run hides one required icon and expects Classic.
 
@@ -1307,7 +1311,7 @@ void settings_screen_theme_done(int success) {
 
 </details>
 
-### [`checkThemePicker`](../tests/ppsspp-navigation.mjs#L2787)
+### [`checkThemePicker`](../tests/ppsspp-navigation.mjs#L2876)
 
 Start a long tone, cancel a preview, switch during playback and hide a song icon to force a failed switch. Check that both icon margins change together, then compare the saved folder and the Spanish restart.
 

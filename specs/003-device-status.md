@@ -757,7 +757,7 @@ after the clock reached at least one second. They miss this case.
 **Next isolated check.** Start the test at Play, before the first block.
 The [worker launch](../src/audio/mp3_player.c#L369) starts the thread
 before publishing its wake signal. Main still sends Stop later.
-[Native MP3 setup](../src/audio/decoder.c#L559) can then load both
+[Native MP3 setup](../src/audio/pcm_reader.c#L164) can then load both
 modules, allocate the pool and reserve a handle without checking for
 sleep between those calls. Inject POWER at these boundaries and check
 what actually ran and what was released, including failed setup.

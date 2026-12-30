@@ -2,6 +2,9 @@
  * @file audio_format.h
  * @brief Give each song its own format and speed badges.
  *
+ * A folder can contain an AIFF alongside a WAV. Keep the AIFF row
+ * with AUDIO_UNSUPPORTED. Only AUDIO_UNKNOWN hides a non-music file.
+ * Later a WAV header can also identify an unsupported layout.
  * Browse can recognize Walk.flac by name before the file opens. Read its
  * header with audio_probe() to learn whether one second takes 44,100 or
  * 48,000 pairs of samples. For the label call audio_badge_rate(). An Opus
@@ -17,29 +20,33 @@
 
 /** Zero describes a cleared folder row. AUDIO_AAC checks the packet
  * table shared by M4A and music-only MP4 before accepting the song.
- * AUDIO_ADTS reads inline headers. Both call the same AAC decoder.
+ * AUDIO_ADTS reads inline headers. ADTS accepts LC only.
  * AUDIO_AT3 marks a candidate filename. A successful probe distinguishes
  * ATRAC3 from AUDIO_AT3PLUS before either tab paints the row.
  * AUDIO_CONTAINER admits Ogg, Matroska and WebM names to Browse.
  * Only a successful header check chooses AUDIO_OPUS or AUDIO_VORBIS.
  * HE1 and HE2 describe the profile found inside an AAC file. The
- * filename still selects the same reader and on-demand module.
- * The final group shares ffmpeg.prx. Keep its two endpoints in sync
+ * reader selects aac.prx for HE1 and he2.prx for HE2 stereo.
+ * Main and LTP both use the on-demand FAAD2 module. Keep their IDs
+ * distinct so it knows which prediction instructions to read.
+ * The group from AC3 through TRUEHD shares ffmpeg.prx. Keep its two endpoints in sync
  * with audio_uses_ffmpeg when adding a new fallback. */
 typedef enum audio_format {
     AUDIO_UNKNOWN, AUDIO_MP3, AUDIO_FLAC, AUDIO_WAV, AUDIO_WMA, AUDIO_AAC,
     AUDIO_ADTS, AUDIO_AT3, AUDIO_AT3PLUS, AUDIO_AT1, AUDIO_VORBIS,
-    AUDIO_OPUS, AUDIO_CONTAINER, AUDIO_HE1, AUDIO_HE2,
+    AUDIO_OPUS, AUDIO_CONTAINER, AUDIO_HE1, AUDIO_HE2, AUDIO_AAC_MAIN,
     AUDIO_AC3, AUDIO_EAC3, AUDIO_DTS, AUDIO_ALAC, AUDIO_TTA, AUDIO_WV,
     AUDIO_MPC, AUDIO_APE, AUDIO_WMAPRO, AUDIO_WMAVOICE, AUDIO_WMA1,
-    AUDIO_MP1, AUDIO_MP2, AUDIO_MLP, AUDIO_TRUEHD
+    AUDIO_MP1, AUDIO_MP2, AUDIO_MLP, AUDIO_TRUEHD,
+    AUDIO_AAC_LTP, /**< A type 4 song predicts sound using a delay into earlier samples. */
+    AUDIO_UNSUPPORTED /**< Known music with no playback route. Keep outside the FFmpeg range. */
 } AudioFormat;
 
 /**
  * @brief Check whether a song needs the shared FFmpeg module.
  *
  * Use the verified stream type for shared extensions. An M4A containing
- * ALAC returns one. The same suffix with AAC still uses the Media Engine.
+ * ALAC returns one. AAC in the same wrapper uses a profile-specific module.
  *
  * @param format Candidate or verified codec for one track.
  * @return One for the shared reader, zero for dedicated readers and unknown files.
@@ -50,9 +57,9 @@ int audio_uses_ffmpeg(AudioFormat format);
 typedef struct audio_header {
     unsigned int rate;           /**< Clock for frames and playback, in Hz. Zero on failure. */
     unsigned long long frames;   /**< Total stereo pairs, zero if unknown. */
-    AudioFormat codec;           /**< Stream type verified inside a shared container. Zero keeps the file type. */
+    AudioFormat codec;           /**< Verified codec or AUDIO_UNSUPPORTED. Zero keeps the file type. */
     unsigned int opus_input_rate; /**< Original Hz in OpusHead. Zero means unspecified. */
-    unsigned int mono;           /**< One for a mono source or the PSP's mono HE v2 output. Zero for stereo or unknown. */
+    unsigned int mono;           /**< One for mono output. Reconstructed HE v2 stereo and unknown layouts use zero. */
 } AudioHeader;
 
 /**
@@ -77,7 +84,8 @@ unsigned int audio_badge_rate(AudioHeader header);
  *
  * @param file Caller-owned binary stream at byte zero. Close it on failure.
  * @param frame_bytes Optional output for stored bytes per frame, set only on success.
- * @return Source Hz and the number of playable frames, or zeroes on failure.
+ * @return Hz and frame count on success. On failure both are zero.
+ *         A rejected format section sets codec to AUDIO_UNSUPPORTED.
  */
 AudioHeader audio_wave(FILE *file, unsigned int *frame_bytes);
 
@@ -162,7 +170,8 @@ AudioHeader audio_wma(FILE *file, AudioTags *tags);
  * same reader. A match only identifies a candidate, so still check the data.
  *
  * @param path Borrowed, terminated filename.
- * @return Format to try, or AUDIO_UNKNOWN for another extension.
+ * @return Format to try, AUDIO_UNSUPPORTED for recognized music without
+ *         a reader, or AUDIO_UNKNOWN to leave a non-music item out.
  */
 AudioFormat audio_format(const char *path);
 
@@ -204,7 +213,9 @@ AudioHeader audio_ogg(FILE *file, OggComments *comments);
  *
  * @param file Borrowed binary stream, private to this caller.
  * @param format Reader chosen from the filename.
- * @return Rate and available frame count. Zero rate means no usable header.
+ * @return Rate and available frame count. If the rate is zero, only
+ *         codec == AUDIO_UNSUPPORTED proves a known limitation. A failed
+ *         read by itself must never blacklist a recording.
  */
 AudioHeader audio_probe(FILE *file, AudioFormat format);
 

@@ -77,3 +77,6 @@ ICON(M3U_SELECTED,        2, 40, 100, 16,  8, ui.icon_m3u)
 ICON(LOOP,                2, 52,  60, 12, 10, "")
 /* Fill the gap beside AAC. The 12 × 10 image ends just above M3U. */
 ICON(LOOP_ONE,            2, 52, 110, 12, 10, "")
+/* A full-width profile label fits the last six rows of both margins. */
+ICON(AAC_MAIN,            0,  0, 250, 32,  6, ui.codec_main)
+ICON(AAC_MAIN_SELECTED,   1,  0, 250, 32,  6, ui.codec_main)

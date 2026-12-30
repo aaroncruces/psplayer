@@ -30,8 +30,8 @@ For example, a 24-bit stereo WAV has six bytes for each instant of sound.
 Six bytes times eight bits divided by two channels gives 24 bits. The PSP
 can later play a 16-bit conversion. The recording still reads 24 bits.
 An Opus file can report 44,100 Hz even when its decoder runs at 48,000 Hz.
-HE-AAC v2 output on this PSP is mono. The panel avoids inferring the file's
-channel count from that output.
+HE-AAC v2 carries a mono core and stereo instructions. Song information
+shows two channels and CPU decoding for this profile.
 
 ## How one read reaches the screen
 
@@ -107,7 +107,7 @@ uses a constant-rate MP3. The removal affects only the generated test file.
 
 ## Function walkthrough
 
-### [`mp3_properties`](../src/audio/track_info.c#L624)
+### [`mp3_properties`](../src/audio/track_info.c#L631)
 
 At 48,000 Hz a packet lasts 1,152 / 48,000 seconds. Multiply by the packet count before rounding. With no frame count the reader keeps the length from the tag if present and makes no claim about the total from the first packet.
 
@@ -139,29 +139,44 @@ static void mp3_properties(FILE *file, TrackInfo *info, SongProperties *extra) {
     /* Info identifies constant rate. Xing allows packets of different sizes. */
     if (!memcmp(summary, "Info", 4) || !memcmp(summary, "Xing", 4)) {
         unsigned int flags = read_size(summary + 4, 8);
-        extra->mode = summary[0] == 'I' ? RATE_CONSTANT : RATE_VARIABLE;
+        /* Playback needs the count but has no bitrate field to fill. */
+        if (extra) extra->mode = summary[0] == 'I' ? RATE_CONSTANT : RATE_VARIABLE;
         /* Bit zero puts a count at offset eight. Bit one adds total bytes. */
         if (flags & 1) frames = read_size(summary + 8, 8);
         /* Without the first count, bytes occupy its slot instead. */
         if (flags & 2) bytes = read_size(summary + ((flags & 1) ? 12 : 8), 8);
     } else if (!memcmp(h + 36, "VBRI", 4)) {
         /* This alternate summary uses fixed positions and reversed order. */
-        extra->mode = RATE_VARIABLE;
+        if (extra) extra->mode = RATE_VARIABLE;
         bytes = read_size(h + 46, 8);
         frames = read_size(h + 50, 8);
     }
+    /* The details panel already measured the file. For the clock alone,
+     * check its size only when there is a count worth validating.
+     * Seeking to the end reads no audio and this stream closes next. */
+    unsigned int size = extra ? extra->bytes : 0;
+    /* A seek failure leaves size zero and disqualifies the count below. */
+    if (!extra && frames && !fseek(file, 0, SEEK_END)) {
+        long end = ftell(file);
+        /* Never turn a negative error into a huge unsigned file size. */
+        if (end > 0) size = end;
+    }
     /* Each packet yields 1,152 instants in both mono and stereo.
      * Reject totals that couldn't fit even at 32 kb/s (96 bytes per
-     * frame at 48 kHz). Use wide arithmetic before multiplying by Hz. */
-    if (frames && frames <= extra->bytes / 96) {
+     * frame at 48 kHz). Exclude any large ID3 artwork. Check the size
+     * before subtracting so a failed size lookup cannot wrap around. */
+    if (frames && size > start && frames <= (size - start) / 96) {
         uint64_t samples = (uint64_t)frames * 1152;
         /* Prefer an explicit duration over one that includes encoder padding. */
         if (!info->duration) info->duration = (samples + info->rate / 2) / info->rate;
         /* A valid byte count gives the average across different packet sizes.
          * 125 bytes per second equal one kilobit per second. */
-        if (extra->mode == RATE_VARIABLE && bytes && bytes <= extra->bytes)
+        if (extra && extra->mode == RATE_VARIABLE && bytes && bytes <= size)
             extra->kbps = ((uint64_t)bytes * info->rate + samples * 62) / (samples * 125);
     }
+    /* A missing or impossible count keeps the clock unknown. Leave
+     * bitrate guesses to Song information, which has space for them. */
+    if (!extra) return;
     /* Without an index, label the first packet's rate as an estimate.
      * A variable file without counts gives no dependable average. */
     if (extra->mode != RATE_VARIABLE) {
@@ -174,7 +189,7 @@ static void mp3_properties(FILE *file, TrackInfo *info, SongProperties *extra) {
 
 </details>
 
-### [`read_properties`](../src/audio/track_info.c#L693)
+### [`read_properties`](../src/audio/track_info.c#L715)
 
 Look at a 24-bit FLAC. Its encoded depth is 23. The low bit of byte 20 gives 16 and the upper half of byte 21 gives 7. Adding one restores 24. A short read leaves the field absent.
 
@@ -190,15 +205,15 @@ static void read_properties(FILE *file, TrackInfo *info, SongProperties *extra,
     if (size > 0) extra->bytes = size;
     /* Without a verified header we cannot even distinguish mono from stereo. */
     if (!header.rate) return;
-    /* HE-AAC v2's mono indicator describes PSP output. A fallback codec
-     * may have more than two channels. Never infer stereo in these cases. */
-    if (header.mono && info->format != AUDIO_HE2) extra->channels = 1;
+    /* Report the audible channels. Mono v1 stays mono while v2
+     * reconstructs two channels from one core and stereo instructions. */
+    if (header.mono) extra->channels = 1;
     /* The native and dedicated readers accept only mono or stereo.
      * The M4A reader and WMA probes enforce this for their fallbacks too. */
-    else if (info->format != AUDIO_HE2 && (!audio_uses_ffmpeg(info->format) ||
+    else if (!audio_uses_ffmpeg(info->format) ||
              info->format == AUDIO_ALAC || info->format == AUDIO_WMA1 ||
              info->format == AUDIO_WMAPRO || info->format == AUDIO_WMAVOICE ||
-             info->format == AUDIO_MP2)) extra->channels = 2;
+             info->format == AUDIO_MP2) extra->channels = 2;
     /* MP3 has its own counters that exclude attached artwork. */
     if (info->format == AUDIO_MP3) {
         mp3_properties(file, info, extra);
@@ -319,6 +334,8 @@ static void add_line(const char *label, const char *value) {
 
 ### [`prepare_info`](../src/screens/playlist_menu.c#L443)
 
+Highlight row 63 while row 61 plays. The highlighted song reports AAC-LTP inside MP4 and a mono channel. No decoder is needed to get the label. A rejected layout falls through to the existing unsupported-file description.
+
 Each measurement reuses a short number buffer. add_line copies its contents, so formatting the size cannot overwrite a sample rate that the listener has yet to scroll to.
 
 <details>
@@ -354,6 +371,8 @@ static void prepare_info(const SongDetails *details) {
         [AUDIO_UNKNOWN] = ui.info_unknown, [AUDIO_CONTAINER] = ui.info_unknown,
         [AUDIO_MP3] = ui.info_mp3, [AUDIO_FLAC] = ui.info_flac, [AUDIO_WAV] = ui.info_wave,
         [AUDIO_WMA] = ui.info_wma, [AUDIO_AAC] = ui.info_aac, [AUDIO_ADTS] = ui.info_aac,
+        [AUDIO_AAC_MAIN] = ui.info_main,
+        [AUDIO_AAC_LTP] = ui.info_ltp,
         [AUDIO_HE1] = ui.info_he1, [AUDIO_HE2] = ui.info_he2, [AUDIO_AT1] = ui.info_at1,
         [AUDIO_AT3] = ui.info_at3, [AUDIO_AT3PLUS] = ui.info_plus, [AUDIO_OPUS] = ui.info_opus,
         [AUDIO_VORBIS] = ui.info_vorbis, [AUDIO_AC3] = ui.info_ac3, [AUDIO_EAC3] = ui.info_eac3,
@@ -361,17 +380,31 @@ static void prepare_info(const SongDetails *details) {
         [AUDIO_WV] = ui.info_wv, [AUDIO_MPC] = ui.info_mpc, [AUDIO_APE] = ui.codec_ape,
         [AUDIO_WMAPRO] = ui.info_wmap, [AUDIO_WMAVOICE] = ui.info_wmav, [AUDIO_WMA1] = ui.info_wma1,
         [AUDIO_MP1] = ui.codec_mp1, [AUDIO_MP2] = ui.codec_mp2, [AUDIO_MLP] = ui.codec_mlp,
-        [AUDIO_TRUEHD] = ui.info_thd
+        [AUDIO_TRUEHD] = ui.info_thd,
+        /* Song information also works on a row we cannot play. */
+        [AUDIO_UNSUPPORTED] = ui.unsupported
     };
     AudioFormat codec = track->format;
-    add_line(ui.info_codec, names[codec]);
+    /* A rejected 96 kHz FLAC is still a FLAC. Recover that name from
+     * the path without opening the file again. For AIFF, which has no
+     * reader at all, show its extension and leave the filename below. */
+    if (codec == AUDIO_UNSUPPORTED) {
+        AudioFormat type = audio_format(song);
+        const char *dot = strrchr(song, '.'); /* Borrowed through add_line. */
+        add_line(ui.info_codec, type == AUDIO_UNSUPPORTED && dot ? dot + 1 : names[type]);
+        add_line(ui.info_decoder, ui.unsupported);
+    } else {
+        /* Supported AAC variants share extensions. Preserve the actual profile. */
+        add_line(ui.info_codec, names[codec]);
+    }
     /* A codec can have several wrappers. Prefer the parsed file marker
      * over the filename where the reader can distinguish them. */
     const char *container = NULL;
     /* Use one wrapper per codec family, with no default guess. */
     switch (codec) {
         case AUDIO_VORBIS: case AUDIO_OPUS: container = data->matroska ? ui.info_mkv : ui.info_ogg; break;
-        case AUDIO_AAC: case AUDIO_HE1: case AUDIO_HE2: case AUDIO_ALAC: container = ui.info_mp4; break;
+        case AUDIO_AAC: case AUDIO_AAC_MAIN: case AUDIO_AAC_LTP:
+        case AUDIO_HE1: case AUDIO_HE2: case AUDIO_ALAC: container = ui.info_mp4; break;
         case AUDIO_WMA: case AUDIO_WMAPRO: case AUDIO_WMAVOICE: case AUDIO_WMA1: container = ui.info_asf; break;
         case AUDIO_AT3: case AUDIO_AT3PLUS:
             /* The file keeps its original extension in a playlist. */
@@ -412,7 +445,7 @@ static void prepare_info(const SongDetails *details) {
         add_line(ui.info_bitrate, number);
     }
     /* Use the same dispatch as the CPU and FFmpeg badges. PCM needs no decoder. */
-    if (codec != AUDIO_UNKNOWN && codec != AUDIO_CONTAINER)
+    if (codec != AUDIO_UNKNOWN && codec != AUDIO_CONTAINER && codec != AUDIO_UNSUPPORTED)
         add_line(ui.info_decoder, codec == AUDIO_WAV ? ui.info_pcm :
                  audio_uses_ffmpeg(codec) ? ui.info_ffmpeg :
                  song_uses_cpu(codec) ? ui.info_software : ui.info_native);
@@ -436,7 +469,7 @@ static void prepare_info(const SongDetails *details) {
 
 </details>
 
-### [`checkDetails`](../tests/ppsspp-navigation.mjs#L2170)
+### [`checkDetails`](../tests/ppsspp-navigation.mjs#L2259)
 
 The highlighted recording changes twice. Output from the long tone must grow without a channel release. Removing the disposable file checks that its previous title does not reappear on an unsuccessful read.
 

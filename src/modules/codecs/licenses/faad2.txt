@@ -1,0 +1,10 @@
+Code from FAAD2 is copyright (c) Nero AG, www.nero.com
+
+Thanks to M. Bakker, Nero AG and the FAAD2 contributors.
+https://github.com/knik0/faad2/tree/2.11.2
+
+YAPMP uses FAAD2 2.11.2 in codecs/aac_main.prx for AAC Main prediction.
+The unmodified library is licensed under the GNU General Public License
+version 2 or later. See faad2-GPLv2.txt and faad2-2.11.2.tar.gz.
+The YAPMP adapter and build recipe are src/modules/codecs/aac_main.c and
+src/modules/codecs/faad.mk in the YAPMP source tree.

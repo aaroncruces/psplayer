@@ -30,11 +30,11 @@ typedef struct m4a_stream {
  * Pass either a .m4a or .mp4 opened in binary mode. The reader
  * requires exactly one sound track. It may contain Apple Lossless,
  * so the track name alone cannot choose the decoder. Only a verified
- * AAC-LC or explicit HE-AAC description provides packet positions.
+ * AAC-LC, Main or explicit HE-AAC description provides packet positions.
  * For ALAC, pass NULL for stream and send the path to FFmpeg.
- * The mono flag describes audible output. A one-channel LC recording
- * and the mono core played by the PSP for HE v2 both set it.
- * Use the returned codec to choose 1,024 pairs for LC or 2,048 for HE.
+ * The mono flag describes audible output. One-channel LC and mono
+ * HE v1 set it. HE v2 uses one coded channel to restore two outputs.
+ * Use the returned codec to choose 1,024 pairs for LC or Main and 2,048 for HE.
  * At 48 kHz a ten-second bookmark skips 468 LC packets or 234 HE packets.
  *
  * @param file Borrowed seekable input. Its position changes.

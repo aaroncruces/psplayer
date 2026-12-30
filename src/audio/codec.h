@@ -79,9 +79,9 @@ typedef struct wma_link {
     uint64_t frames;        /**< Approximate total stereo pairs from the ASF duration. */
 } WmaLink;
 
-/* An HE packet produces twice as many stereo pairs as LC. A new
- * AAC-only version prevents an old module from publishing shorter rows. */
-enum { AAC_LINK_VERSION = 2, AAC_HE_PAIRS = 2 * CODEC_PAIRS };
+/* Version 3 passes the core channel count so a stereo-only v1 module
+ * cannot misread mono packets. An HE packet still takes two LC blocks. */
+enum { AAC_LINK_VERSION = 3, AAC_HE_PAIRS = 2 * CODEC_PAIRS };
 
 /**
  * @brief Decode one AAC packet already placed in the borrowed input row.
@@ -107,7 +107,7 @@ typedef struct aac_decoder {
  * to the player's result slot. The module publishes the slot on success.
  *
  * @verbatim
- * player -> startup copy [version, rate, address, profile] -> module_start
+ * player -> startup copy [version, rate, address, profile, channels] -> module_start
  * player <- decoder slot [packet, decode, banks] <- ready module
  * @endverbatim
  */
@@ -115,7 +115,8 @@ typedef struct aac_link {
     unsigned int version; /**< Both modules agree about the layout. */
     unsigned int rate;    /**< Verified stereo pairs per second. */
     AacDecoder *decoder;  /**< Player-owned result, borrowed during startup. */
-    unsigned int profile; /**< AUDIO_AAC for LC, AUDIO_HE1 or AUDIO_HE2 for full-rate HE. */
+    unsigned int profile; /**< Verified LC, Main, HE v1 or HE v2 profile for this packet stream. */
+    unsigned int channels; /**< One or two in the compressed core. Output always has two slots. */
 } AacLink;
 
 /**

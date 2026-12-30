@@ -1158,7 +1158,7 @@ int settings_save_playback(void) {
 
 </details>
 
-### [`checkStartup`](../../tests/ppsspp-navigation.mjs#L2048)
+### [`checkStartup`](../../tests/ppsspp-navigation.mjs#L2137)
 
 A saved queue names song 2 and includes seconds=118. All three startup choices ignore that clock. Visit each choice and verify the selection stays silent and changing preferences leaves the song file alone.
 

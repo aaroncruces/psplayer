@@ -466,7 +466,7 @@ void framebuffer_music(int x, int y, const char *text, int cells, unsigned int c
 
 </details>
 
-### [`checkJapanese`](../tests/ppsspp-navigation.mjs#L2352)
+### [`checkJapanese`](../tests/ppsspp-navigation.mjs#L2441)
 
 A screenshot can contain a perfectly visible but incorrect character. Compare each of the 196 dots against the expected drawing, allowing the selected row to reverse the colors.
 

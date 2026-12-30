@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the MP3 player in a private Linux network namespace. PPSSPP's
 # debugger listens on every interface, so expose only a private loopback.
-# Usage: bash scripts/ppsspp-test.sh [--ffmpeg|--japanese|--embedded|--artwork|--mono|--wav|--flac|--opus|--vorbis|--ogg|--matroska|--webm|--atrac|--he-aac|--mp4|--mp4-mono|--adts-mono|--aac-mono|--adts|--aac|--wma|--formats|--missing-flac|--folders|--psp-music|--tabs|--controls|--picker|--dark|--schwarzwalder|--schwarzwalder-black|--required|--integrity|--cache|--library|--details|--playlists|--shuffle|--settings|--resume|--resume-cbr|--exit] [path/to/EBOOT.PBP]
+# Usage: bash scripts/ppsspp-test.sh [--ffmpeg|--japanese|--embedded|--artwork|--mono|--wav|--flac|--opus|--vorbis|--ogg|--matroska|--webm|--atrac|--aac-main|--aac-ltp|--he-aac|--mp4|--mp4-mono|--adts-mono|--aac-mono|--adts|--aac|--wma|--formats|--missing-flac|--folders|--psp-music|--tabs|--controls|--picker|--dark|--schwarzwalder|--schwarzwalder-black|--required|--integrity|--cache|--library|--details|--playlists|--shuffle|--settings|--resume|--resume-cbr|--exit] [path/to/EBOOT.PBP]
 # For one short, trusted fallback clip use --ffmpeg-file path/to/clip [EBOOT.PBP].
 # The default uses the one-song demo. The optional folder test creates
 # several files to exercise queue behavior. See specs/003-playback-tests.md.
@@ -26,7 +26,7 @@ case ${1:-} in
     --matroska) mode=matroska; shift ;;
     --webm) mode=webm; shift ;;
     --atrac) mode=atrac; shift ;;
-    --he-aac|--aac|--adts|--mp4|--aac-mono|--adts-mono|--mp4-mono) mode=${1#--}; shift ;;
+    --aac-main|--aac-ltp|--he-aac|--aac|--adts|--mp4|--aac-mono|--adts-mono|--mp4-mono) mode=${1#--}; shift ;;
     --wma) mode=wma; shift ;;
     --formats) mode=formats; shift ;;
     --missing-flac) mode=missing-flac; shift ;;
@@ -226,9 +226,13 @@ elif [[ "$mode" == mono ]]; then
     cp "$eboot" "$out/EBOOT.PBP"
     eboot="$out/EBOOT.PBP"
     music="$out/.ppsspp/$music_path"
+    # Neither track has TLEN. Mono gets the constant-rate Info summary
+    # and stereo uses Xing with different sizes for different packets.
     for channels in 1 2; do
+        bitrate=(-b:a 128k)
+        if [[ $channels == 2 ]]; then bitrate=(-q:a 3); fi
         ffmpeg -v error -nostdin -f lavfi -i 'sine=duration=180:sample_rate=44100' \
-            -ac "$channels" -c:a libmp3lame -b:a 128k "$music/$channels Signal.mp3"
+            -ac "$channels" -c:a libmp3lame "${bitrate[@]}" "$music/$channels Signal.mp3"
     done
     # An unusually long name tests clearance before the chip and MONO.
     ffmpeg -v error -nostdin -f lavfi -i 'sine=duration=180:sample_rate=48000' \
@@ -356,29 +360,70 @@ for channels in (2, 1):
 (music / '7 Broken.aa3').write_bytes(oma[:-1])
 PY
     cp tests/fixtures/demo/track.mp3 "$music/8 Recovery.mp3"
+elif [[ $mode == aac-main || $mode == aac-ltp ]]; then
+    # Only the test encoder needs FFmpeg with -aac_pred (for example 7.1).
+    # The PSP receives the original compressed packets and runs FAAD2.
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    music="$out/.ppsspp/$music_path"
+    for row in 1 2 3 4; do
+        hz=44100; ext=m4a
+        if ((row % 2 == 0)); then hz=48000; fi
+        if ((row == 2 || row == 3)); then ext=mp4; fi
+        # Use a whole number of cycles per 1,024 pairs. Distinct
+        # pitches make an accidental mono copy fail the stereo test.
+        signal='0.18*sin(2*PI*21*n/1024)'
+        if ((row < 3)); then signal+='|0.18*sin(2*PI*41*n/1024)'; fi
+        if [[ $mode == aac-ltp ]]; then
+            # Keep FAAC's temporary input and ADTS stream outside MUSIC.
+            # A type-4 header alone cannot prove the tone uses prediction.
+            ffmpeg -v error -nostdin -f lavfi -i "aevalsrc=$signal:s=$hz:d=25" \
+                -c:a pcm_s16le "$out/$row.wav"
+            "${FAAC_LTP:-faac-ltp}" --no-midside -b 128 -o "$out/$row.aac" "$out/$row.wav" 2>"$out/$row.log"
+            ffmpeg -v error -nostdin -i "$out/$row.aac" -c:a copy -bsf:a aac_adtstoasc "$music/$row LTP.$ext"
+            python3 -B -c 'import runpy, sys
+if not runpy.run_path("scripts/prepare-mixed.py")["prediction_count"](sys.argv[1], True):
+    raise SystemExit("No LTP prediction in test audio")' "$music/$row LTP.$ext"
+        else
+            "${AAC_MAIN_FFMPEG:-ffmpeg}" -v error -nostdin -f lavfi \
+                -i "aevalsrc=$signal:s=$hz:d=60" -c:a aac -profile:a aac_main \
+                -aac_pred 1 -b:a 128k "$music/$row Main.$ext"
+        fi
+    done
+    # A damaged container must not start a decoder. Recovery on the
+    # same extension should use the PSP's original LC module again.
+    head -c 40 "$music/1 "*.m4a >"$music/5 Broken.m4a"
+    ffmpeg -v error -nostdin -f lavfi -i 'sine=duration=120:sample_rate=44100' \
+        -ac 2 -c:a aac -profile:a aac_low "$music/6 Recovery.m4a"
 elif [[ $mode == he-aac ]]; then
-    # These tones identify the two ears. The emulator can reconstruct
-    # stereo from v2. The PSP-3000 sends its mono core to both ears.
+    # v2 uses the dedicated stereo module on the emulator and console.
+    # Its low tone belongs on the left and the higher one on the right.
     mkdir -p "$out/codecs"
     cp "$services/aac.prx" "$out/codecs/"
     cp "$eboot" "$out/EBOOT.PBP"
     eboot="$out/EBOOT.PBP"
     music="$out/.ppsspp/$music_path"
     cp tests/fixtures/demo/cover.jpg "$music/"
-    # Test both ways of declaring the profile. A fifth file omits
-    # the extension, so the player should reject its half-rate core.
-    for row in 1 2 3 4 5; do
+    # Two stereo profiles, then explicit mono v1 at each rate.
+    # The seventh file omits the extension and must stay silent.
+    for row in 1 2 3 4 5 6 7; do
         hz=44100; sign=2; suffix=m4a; profile=aac_he; bitrate=64k
         if ((row > 2)); then hz=48000; sign=1; suffix=mp4; fi
         if ((row % 2 == 0)); then profile=aac_he_v2; bitrate=40k; fi
-        if ((row == 5)); then sign=0; fi
+        signal='0.16*sin(440*2*PI*t)|0.16*sin(880*2*PI*t)'
+        if ((row == 5 || row == 6)); then
+            signal='0.16*sin(440*2*PI*t)'
+            profile=aac_he; bitrate=40k
+            if ((row == 5)); then hz=44100; sign=2; suffix=m4a; fi
+        fi
+        if ((row == 7)); then sign=0; fi
         ffmpeg -v error -nostdin -f lavfi \
-            -i "aevalsrc=0.16*sin(440*2*PI*t)|0.16*sin(880*2*PI*t):s=$hz:d=120" \
+            -i "aevalsrc=$signal:s=$hz:d=120" \
             -c:a libfdk_aac -profile:a "$profile" -signaling "$sign" -b:a "$bitrate" \
             -metadata title="Test $row" -metadata artist="YAPMP" -metadata album="HE test" \
             "$music/$row Test.$suffix"
     done
-    cp tests/fixtures/demo/track.mp3 "$music/6 Recovery.mp3"
+    cp tests/fixtures/demo/track.mp3 "$music/8 Recovery.mp3"
 elif [[ ${mode%-mono} == aac || ${mode%-mono} == adts || ${mode%-mono} == mp4 ]]; then
     # Let FFmpeg choose its MP4 writer from the extension. Only a
     # generated sound track goes into either type of file.
@@ -727,12 +772,12 @@ virtual_limit=1800
 # Folder checks also wait on the empty player after the last song.
 # Turbo advances the emulated clock fastest on that stationary screen.
 # The resume check also waits on an idle player while capturing its tabs.
-if [[ "$3" == resume* || "$3" == he-aac || "$3" == folders ]]; then virtual_limit=7200; fi
+if [[ "$3" == resume* || "$3" == folders ]]; then virtual_limit=7200; fi
 # Opening and cancelling several prompts leaves long stretches with
 # no new frames. In turbo mode the emulated clock can run hours ahead.
 if [[ "$3" == details || "$3" == playlists || "$3" == tabs ]]; then virtual_limit=24000; fi
 # The debugger can spend long virtual stretches reading an idle list.
-if [[ "$3" == resume* || "$3" == settings* || "$3" == controls* || "$3" == library* || "$3" == details || "$3" == playlists || "$3" == shuffle* ]]; then virtual_limit=90000; fi
+if [[ "$3" == aac-main || "$3" == aac-ltp || "$3" == he-aac || "$3" == resume* || "$3" == settings* || "$3" == controls* || "$3" == library* || "$3" == details || "$3" == playlists || "$3" == shuffle* ]]; then virtual_limit=90000; fi
 ppsspp-headless --graphics=software --debugger=28701 --log --timeout="$virtual_limit" \
     "$2" > >(grep --line-buffered -E '^E |sceKernel(LoadModule|StartModule|StopModule|UnloadModule|CreateEventFlag|CreateThread|DeleteThread|DeleteEventFlag|ClearEventFlag|SetEventFlag|WaitThreadEnd|ExitGame)|sceKernelWaitEventFlag.*: wait|sceKernelDelayThread\(00004e20|sceAudiocodec|sceAudioSRC|sceMp3(Init|Decode|ReleaseMp3Handle|TermResource)|Setting latched framebuffer|=sceGeListEnQueue' >"$1/ppsspp.log") 2>&1 &
 pid=$!
@@ -745,7 +790,7 @@ done
 # Folder checks also change the directory order and revisit the album.
 # Allow time for those extra captures on a busy host.
 limit=45
-if [[ "$3" == folders || "$3" == playlists || "$3" == tabs || "$3" == opus || "$3" == vorbis ]]; then limit=90; fi
+if [[ "$3" == aac-main || "$3" == aac-ltp || "$3" == folders || "$3" == playlists || "$3" == tabs || "$3" == opus || "$3" == vorbis ]]; then limit=90; fi
 # Saving, replacing and reopening a queue requires extra controller turns.
 if [[ "$3" == resume* || "$3" == settings* || "$3" == tabs || "$3" == controls* || "$3" == library* || "$3" == details || "$3" == playlists || "$3" == shuffle* ]]; then limit=240; fi
 timeout "$limit" node tests/ppsspp-navigation.mjs "$1" "$3"

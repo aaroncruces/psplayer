@@ -40,6 +40,8 @@
  * including the playing song at the bottom. Main handles the shoulder
  * buttons that move one tab at a time. The tab labeled Browse is this
  * screen. It can start at MUSIC or PSP/MUSIC on the Memory Stick.
+ * A known unsupported song keeps its filename and a translated badge.
+ * Confirm leaves the current song alone. START still opens its details.
  * The key shapes come from the Classic sheets loaded at startup. Only
  * their positions and the actions they describe belong to this screen.
  * The same renderer owns the blue selection picture. Scrolling changes
@@ -507,6 +509,10 @@ int file_browser_screen_update(unsigned int actions) {
             /* Right alone must never start, pause or replace a song. If a
              * diagonal press also moved the highlight, redraw just for that. */
             if (!(actions & ACTION_CONFIRM)) return view->selected != previous;
+            /* Keep the current music and cursor intact. In particular
+             * do not replace the queue before discovering there is
+             * nothing to play. START above can still show this file. */
+            if (entry->format == AUDIO_UNSUPPORTED) return 0;
             /* A second Cross on the same file should leave its decoder
              * and playback position intact. Stopped, finished and failed
              * selections must still be able to start normally below. */
@@ -866,8 +872,14 @@ void file_browser_screen_render(void) {
              * At seven pixels per letter, 48 letters end at 396
              * and 45 end at 375. Shorten only the displayed name. */
             if (audio_uses_ffmpeg(entry->format)) limit = entry->mono ? 45 : 48;
-            /* Hide only the final extension. Translate the entire stem
-             * before measuring the space up to the first badge. */
+            /* For a rejected song show the extension too. Spanish needs
+             * 13 × 7 pixels ending at 470. A 45-letter name ends at
+             * 60 + 45 × 7 = 375, four pixels before the warning. */
+            if (entry->format == AUDIO_UNSUPPORTED) {
+                limit = 45;
+                dot = NULL;
+            }
+            /* On playable rows hide only the final extension. */
             size_t bytes = dot ? (size_t)(dot - entry->name) : strlen(entry->name);
             song_badges(entry->format, entry->rate, entry->mono, active, 412, y + 10);
             music_filename(line, sizeof(line), entry->name, bytes);

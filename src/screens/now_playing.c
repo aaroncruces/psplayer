@@ -203,11 +203,11 @@ static void draw_cover(const TrackInfo *track, int themed) {
  * @brief Show the time played and how much of the song is left.
  *
  * The audio thread knows how many seconds it has sent to the PSP. The total
- * length is a separate piece of text inside some MP3s. We can always show
+ * length can come from a tag or an audio frame count. We can always show
  * elapsed time. We can only calculate a fraction when the total is known.
  * That is why you can see a moving clock beside an empty bar.
  *
- * @param duration Whole seconds from TLEN, or zero for unknown duration.
+ * @param duration Whole seconds from the file, or zero for unknown duration.
  * @param elapsed Whole seconds of live playback, zero while idle.
  */
 static void draw_progress(unsigned int duration, unsigned int elapsed) {
@@ -216,7 +216,7 @@ static void draw_progress(unsigned int duration, unsigned int elapsed) {
     char text[24];
     snprintf(text, sizeof(text), "%02u:%02u", elapsed / 60, elapsed % 60);
     framebuffer_text(19, 231, text, INK);
-    /* A zero duration means the tag supplied no usable length. The elapsed
+    /* A zero duration means no reliable length was found. The elapsed
      * clock still works and the total becomes a placeholder. */
     if (duration) snprintf(text, sizeof(text), "%02u:%02u", duration / 60, duration % 60);
     /* A missing duration means unknown length. Show dashes so the user can

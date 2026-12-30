@@ -428,8 +428,27 @@ try {
             await press('cross');
             await openPlayerFromBrowse();
             await capture('monoTrack' + row, expected[row - 1], 'progress');
+            // The normal screenshot comparison masks the moving bar.
+            // Check the fixed 03:00 total separately on the saved image.
+            const total = execFileSync('magick', [process.argv[2] + '/monoTrack' + row + '.png',
+                '-crop', '35x8+423+231', '+repage', '-depth', '8', 'rgb:-']);
+            assert.equal(createHash('sha256').update(total).digest('hex'),
+                         '8684b5100a4248310f3f3b69781812890c8c7ebc854d2839b7e79e383d7d1f3e',
+                         'Missing 03:00 on row ' + row);
             assert.match(log().slice(start), /sceAudioSRCOutputBlocking/);
             await press('square');
+            // Stop returns the two MP3 buffers. Match the same module
+            // ID so another codec unloading cannot make the test pass.
+            const part = log().slice(start);
+            if (row <= 2) {
+                const id = part.match(/sceKernelStartModule\(([0-9a-f]+),.*'YAPMP_MP3'/)?.[1];
+                assert.ok(id && part.includes('0=sceMp3InitResource('));
+                const closed = part.indexOf('0=sceMp3TermResource(');
+                assert.ok(closed >= 0 && part.indexOf(id + '=sceKernelUnloadModule(' + id + ')') > closed);
+            } else {
+                // Mono Opus should never pay for an idle MP3 module.
+                assert.doesNotMatch(part, /YAPMP_MP3|codecs\/mp3\.prx/);
+            }
             await press('circle');
         }
         console.log('PASS mono and stereo MP3, mono Opus in Ogg and Matroska');
@@ -527,18 +546,61 @@ try {
         assert.match(log().slice(before), /sceAudioSRCChReserve\(1152, 44100, 2\)/);
         await press('square');
         console.log('PASS MiniDisc mono and stereo, ATRAC3 and ATRAC3plus in OMA and RIFF, bad tail and MP3 recovery');
+    } else if (['aac-main', 'aac-ltp'].includes(process.argv[3])) {
+        // Browse must identify Main or LTP from the file without loading FAAD2.
+        await capture('mainRows');
+        assert.doesNotMatch(log(), /main_decode|YAPMP_Main/);
+        for (const [row, hz] of [44100, 48000, 44100, 48000].entries()) {
+            const before = log().length;
+            await press('cross');
+            await press('cross');
+            await openPlayerFromBrowse();
+            if (!row) await capture('mainStereo');
+            const part = log().slice(before);
+            assert.match(part, /sceKernelLoadModule\(.*codecs\/aac_main\.prx/);
+            assert.doesNotMatch(part, /PSPlayerAAC|YAPMP_HE2|YAPMPFFmpeg/);
+            assert.ok(part.includes('00000000=sceAudioSRCChReserve(1024, ' + hz + ', 2)'));
+            const worker = part.match(/(\d+)=sceKernelCreateThread\(main_decode, [^,]+, [^,]+, 65536,/);
+            assert.ok(worker);
+            const calls = [...part.matchAll(/00000400=sceAudioSRCOutputBlocking\(00008000, (\w+)\)/g)];
+            assert.ok(calls.length > 10);
+            const address = parseInt(calls.at(-1)[1], 16);
+            const data = await request('memory.read', {address, size: 4096});
+            const pcm = Buffer.from(data.base64, 'base64');
+            // Each pair holds a signed left value then a signed right one.
+            for (const ear of [0, 1]) {
+                const values = Array.from({length: 1024}, (_, j) => pcm.readInt16LE(j * 4 + ear * 2));
+                const cycles = values.filter((v, j) => v > 0 && values[j - 1] <= 0).length;
+                const expected = ear && row < 2 ? 41 : 21;
+                assert.ok(Math.abs(cycles - expected) <= 2 && Math.max(...values) > 1000);
+                if (row >= 2) assert.ok(values.every((v, j) => v === pcm.readInt16LE(j * 4)));
+            }
+            await press('square');
+            await press('circle');
+            assert.ok(log().slice(before).includes('0=sceKernelDeleteThread(' + worker[1] + ')'));
+            console.log('PASS', process.argv[3], row + 1, hz, calls.length, 'blocks, pitch, channels and unload');
+            await press('down');
+        }
+        const before = log().length;
+        await press('cross');
+        assert.doesNotMatch(log().slice(before), /sceAudioSRCOutputBlocking|main_decode|PSPlayerAAC/);
+        await press('down');
+        await press('cross');
+        assert.match(log().slice(before), /PSPlayerAAC/);
+        assert.match(log().slice(before), /00000400=sceAudioSRCOutputBlocking/);
+        await press('square');
     } else if (process.argv[3] === 'he-aac') {
-        await capture('heRows', '484f4c47b5062f86c6e500e0765f87e72d7006b9e03048faa7f1fe79968be0c2');
+        await capture('heRows', '0b2ae76e88c98dadd2c9aa0dd7773f222fbb0f6958ced0709ae76f7ca743a205');
         // Every HE packet gives two ordinary AAC blocks. Counting the
         // crossings of a known tone checks the clock independently of the UI.
-        for (const [i, hz] of [44100, 44100, 48000, 48000].entries()) {
+        for (const [i, hz] of [44100, 44100, 48000, 48000, 44100, 48000].entries()) {
             const start = log().length;
             await press('cross');
             // Pause before changing tabs. At emulator speed the music
             // could otherwise advance to the next row during capture.
             await press('cross');
             await openPlayerFromBrowse();
-            if (i === 1) await capture('heMono', 'cd076fe4537db10d836d89b0c0ba7ae939bbef4115af62f2910c421eb1ae4458', 'progress');
+            if (i === 1) await capture('heStereo', 'df6881173b85ee1a084d7954e5f2cbdb16e958e8731bcb0958f5175016a955f5', 'progress');
             const part = log().slice(start);
             assert.equal((part.match(/00000000=sceAudioSRCChReserve/g) || []).length, 1);
             assert.ok(part.includes('00000000=sceAudioSRCChReserve(2048, ' + hz + ', 2)'));
@@ -550,9 +612,36 @@ try {
             const pcm = Buffer.from(data.base64, 'base64');
             const left = Array.from({length: 2048}, (_, j) => pcm.readInt16LE(j * 4));
             const cycles = left.filter((v, j) => v > 0 && left[j - 1] <= 0).length;
+            // Verify stereo v2 with a different pitch in each ear. Simply
+            // copying the mono core into both slots must fail this check.
+            if (i === 1 || i === 3) {
+                const right = Array.from({length: 2048}, (_, j) => pcm.readInt16LE(j * 4 + 2));
+                const high = right.filter((v, j) => v > 0 && right[j - 1] <= 0).length;
+                console.log('HE stereo', hz, 'right cycles', high, 'peak', Math.max(...right));
+                assert.ok(Math.abs(high - 880 * 2048 / hz) < 3 && Math.max(...right) > 1000);
+                assert.match(part, /sceKernelLoadModule\(.*codecs\/he2\.prx/);
+            } else {
+                assert.doesNotMatch(part, /sceKernelLoadModule\(.*codecs\/he2\.prx/);
+            }
+            // The last two HE files have one recorded channel. The
+            // speaker must get the same non-silent samples in both ears.
+            if (i >= 4) assert.ok(left.every((v, j) => v === pcm.readInt16LE(j * 4 + 2)));
             console.log('HE row', i + 1, hz, 'cycles', cycles, 'peak', Math.max(...left));
             assert.ok(Math.abs(cycles - 440 * 2048 / hz) < 2 && Math.max(...left) > 1000);
             await press('square');
+            // Follow the exact thread ID through Stop. A second opening
+            // must not inherit the first song's larger stack or event.
+            const lifetime = log().slice(start);
+            assert.match(lifetime, /sceKernelCreateThread\(psplayer_audio, [^,]+, [^,]+, 32768,/);
+            const privateStack = lifetime.match(/(\d+)=sceKernelCreateThread\(he2_decode, [^,]+, [^,]+, 65536,/);
+            if (i === 1 || i === 3) {
+                const event = lifetime.match(/(\d+)=sceKernelCreateEventFlag\(he2_packets,/);
+                assert.ok(privateStack && event);
+                assert.ok(lifetime.includes('0=sceKernelDeleteThread(' + privateStack[1] + ')'));
+                assert.ok(lifetime.includes('0=sceKernelDeleteEventFlag(' + event[1] + ')'));
+            } else {
+                assert.doesNotMatch(lifetime, /he2_decode|he2_packets/);
+            }
             await press('circle');
             await press('down');
         }
@@ -680,17 +769,17 @@ try {
         await press('square');
         console.log('PASS WMA rows, missing decoder, MP3 recovery');
     } else if (['flac', 'wav'].includes(process.argv[3])) {
-        // The first three and last rows have badges. The others are
-        // visible filenames, but their layouts cannot reach the speaker.
+        // Four playable rows show their usual format badges. The three
+        // incompatible layouts in the middle should read Unsupported.
         const wav = process.argv[3] === 'wav';
-        if (wav) await capture('wavLayouts', '4edbb5dbf440780c025da32d29deb17468cfa5ad09eeb7434d65c6a712bcc99c');
-        else await capture('flacLayouts', 'feb85196cca93c4cd52fbc598aec34d53e055a8e2775c6eeda2fabb65b4a76ce');
+        if (wav) await capture('wavLayouts', 'd059d4ee7b77bf9762ee1fae5c84b12a56147d9b47ceaf0f6bbc1d1069917a1b');
+        else await capture('flacLayouts', '9e279cbcae67d2fcca9bfe2b6051b1e9617017e92adea77f38d0b52a218cfafc');
         assert.doesNotMatch(log(), /sceKernelLoadModule\(.*codecs\/flac\.prx/);
         const layouts = [
             [44100, 8192, -16384], [48000, -16384, -16384], [44100, 8192, 8192],
             null, null, null, [48000, 8192, -16384],
         ];
-        // The last song also proves that rejecting a file releases its decoder.
+        // The last song checks that blocked rows leave the output available.
         for (const [i, layout] of layouts.entries()) {
             if (i) await press('down');
             const start = log().length;
