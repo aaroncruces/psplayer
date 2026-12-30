@@ -121,7 +121,7 @@ the card before attributing the failure to either startup path.
 
 ### Recover a song after system sleep
 
-Keep the selected song and play intent in RAM. Start at zero on wake. The exit bookmark is
+Keep the selected song, play intent and [elapsed time](#wake-7--protect-decoder-startup-and-resume-at-the-saved-time) in RAM. The exit bookmark is
 still written only when leaving the app. The [power callback](playback-review.md#power_callback)
 follows the [SDK registration example](https://github.com/pspdev/pspsdk/blob/master/src/samples/power/main.c).
 It hands [three flags](playback-review.md#psp_take_power_events) to
@@ -133,8 +133,8 @@ flowchart TD
     B -->|Playing or loading| C[Keep selection and stop audio]
     B -->|Paused| D[Keep selection and stop audio]
     B -->|No| E[Leave selection alone]
-    C -->|Wake| F[Restart same song at zero]
-    D -->|Wake| G[Ready until Cross]
+    C -->|Wake| F[Reopen same song near saved time]
+    D -->|Wake| G[Keep clock paused until Play]
     E -->|Wake| H[Redraw without starting audio]
 ```
 
@@ -150,7 +150,7 @@ bookmark across duplicate sleep notices.
 | Early wake alone | 1 second after that signal |
 | Neither | 2.5 seconds of running clock time after the sleep preparation |
 
-A paused song stays quiet at zero. A failed reopen keeps the selected
+A paused song stays quiet at its saved second. A failed reopen keeps the selected
 song available for the Play button. These waits do not prevent sleep.
 
 **Earlier saved-time check.** A temporary PPSSPP build sent simulated suspend and
@@ -450,13 +450,11 @@ resume without sleep still keep their place. Startup also ignores old
 saved times. See the [three choices](functions/settings.md#playback-on-startup).
 
 The [LightMP3 comparison](#how-other-psp-applications-handle-sleep)
-suggested separating file closure from decoder shutdown. Our native MP3
-[worker](playback-review.md#mp3_prepare_sleep) releases the output
-channel and [closes the song file](playback-review.md#decoder_prepare_sleep)
-while keeping the handle, pool and firmware modules. It waits without
-polling. On wake or exit Stop releases the worker to finish cleanup.
-This avoids relying on a partially consumed decoder stream after wake.
-Other codecs keep their existing shutdown routines.
+suggested separating file closure from decoder shutdown. In Wake 3 and
+v0.2 the native MP3 worker released the output channel and closed the song
+file while keeping the handle, pool and firmware modules. It waited
+without polling until wake or exit. Other codecs kept their usual shutdown
+routines. Wake 4 replaces that MP3 experiment.
 
 ```mermaid
 sequenceDiagram
@@ -515,13 +513,419 @@ the MP3 decoder through the sleep wait did not prevent the failure. This
 build never needs to seek to a saved time, so that operation is unnecessary
 for the failure to occur.
 
-All three trials still release the audio output channel and try to start
-playback again before drawing the first new frame. A black screen cannot
-tell us whether the player ever reached that restart. A useful next
-control would start with music playing, follow the same sleep path and
-return to a visible, silent selection on wake. Wait for manual Play before
-reopening the song. This keeps the conditions at the moment of sleep the
-same while separating automatic restart from the rest of the wake path.
+**Listener follow-up on installed v0.2.** Sleep also failed after starting
+a song and pausing it. Paused playback skips the automatic restart.
+Reopening a song automatically is therefore unnecessary for this symptom.
+A black screen alone cannot tell us whether main ever ran after wake.
+
+### Wake 4 — stop audio before sleep
+
+Pause Kaizin at 00:10. The audio worker is waiting for a signal and
+still owns the decoder. The [power callback](playback-review.md#power_callback)
+can now [wake that worker directly](playback-review.md#mp3_prepare_sleep).
+The worker returns the speaker channel, MP3 handle, shared pool, both
+firmware modules and the song file. It can do so even while the screen
+waits to refresh. Main remembers whether to play again before asking
+for a [full stop](playback-review.md#mp3_shutdown). A slow worker still
+owns its resources if the wait expires. The power callback has its own
+deadline and never forces an unload.
+
+```mermaid
+sequenceDiagram
+    participant P as Power callback
+    participant A as Audio worker
+    participant M as Main and display
+    P->>A: SLEEP wakes even a paused worker
+    P->>M: Sleep requested
+    par Worker can run before the next frame
+        A->>A: Release output, decoder and file
+    and Main records playing or paused
+        M->>A: Stop any remaining worker and wait up to 500 ms
+    end
+    M-->>P: Preparation attempted
+    P->>M: Wake
+    M->>M: Keep paused selection quiet or play from zero
+```
+
+**Comparison.** The temporary test delayed the speaker release by 150 ms
+and sent power notifications without putting the console to sleep.
+The unmodified v0.2 correctly failed the new ordering check in PPSSPP
+and PSPLink. On the PSP it released the decoder handle 676 ms after
+unlock. The new check records successful returns for each MP3 cleanup
+call and requires all of them before unlock. Two cases also delayed
+main by 350 ms, requiring the audio worker to finish before main returned.
+
+| Simulated case | PPSSPP | PSP-3000 with PSPLink |
+| --- | --- | --- |
+| Late wake completion | Played from zero | Played from zero |
+| Early wake only, main delayed | Closed 141 ms before main returned | Closed 147 ms before main returned |
+| Paused, completion only, main delayed | Closed 160 ms before main returned | Closed 163 ms before main returned |
+| No wake notice | Played after fallback wait | Played after fallback wait |
+
+Both paused runs stayed silent until Play, then resumed output at zero.
+PPSSPP simulated successful switch locks. PSPLink used the real locks
+and muted audio. The timing probes run only in the test copies. No
+logging or test input is linked into the standalone player.
+
+**Standalone check.** The separate YAPMP Wake 4 - Audio Stop package
+reached the display loop in PPSSPP. Its two dictionaries and Classic
+files matched the development copies. No wording or artwork changed.
+All 36 installed files matched on readback, including the regular meter
+and HOLD modules. The diagnostic opens Kaizin with Circle for Play and
+Pause. The installed v0.2 and its saves are separate.
+
+**Listener result — intermittent.** The standalone paused check failed
+on one reported attempt. The listener later described rare failures and
+a pattern of repeated success once a wake works. We have no counts or
+record of which attempts followed a fresh app launch or a PSP reboot.
+No trace survived from the failed power cycle.
+The timings above describe simulated notifications, so we cannot claim
+that the firmware delivered the same events or that the decoder actually
+finished closing on the way into physical sleep.
+
+**Compare first and later wakes separately.** Keep the build, song and
+playback state the same. Record whether the PSP was freshly booted,
+whether YAPMP was just launched and which wake this is since launch.
+For example, five successful wakes in a single run give us one first
+wake and four later wakes. Relaunching YAPMP without rebooting the PSP
+helps distinguish state kept by the player from state kept by the system.
+
+**Audio comparison.** Separate a previously played song from a still-open
+audio stream. Let a diagnostic confirm the output, file, decoder and
+thread have all closed while the PSP is awake, before touching POWER.
+Ready alone is insufficient because Stop changes the display before the
+worker finishes. A failure after confirmed cleanup would narrow the
+search beyond the timing of audio shutdown. One successful wake would
+still need confirmation because earlier failures were intermittent.
+
+### Wake 5 — application-managed sleep
+
+Pause Kaizin at 00:10 and flick POWER. We want the PSP to go to sleep
+with the speakers, decoder and file already released. On a successful
+wake Kaizin should be ready at 00:00 and silent. If it was playing,
+it should restart at 00:00. The queue and play decision live in RAM.
+This change makes no extra writes to the session INI. A cold boot
+still loses changes since the last normal save.
+
+**Two separate events matter.** The [power callback](playback-review.md#power_callback)
+can tell us that the switch moved. The [kernel guard](hold-guard.md#guard_query)
+can answer a later question from the PSP about whether sleep may begin.
+A flick protected by HOLD still leaves audio playing. For an ordinary
+press we allow one second for the following exchange.
+
+```mermaid
+sequenceDiagram
+    participant PSP
+    participant Guard
+    participant Main
+    participant Audio
+    PSP->>Guard: Player reports ordinary POWER
+    Guard->>Guard: Remember the press time
+    PSP->>Audio: Player callback signals stop
+    PSP->>Main: Player callback posts sleep
+    Main->>Main: Keep queue and remember Playing or Paused
+    opt PSP asks before cleanup finishes
+        PSP->>Guard: May I sleep?
+        Guard-->>PSP: Busy once
+    end
+    Audio-->>Main: Output and decoder release results
+    Main->>Main: Wait for current file job
+    Main->>Guard: Finish or cancel, clearing the press
+    alt Deferred once and cleanup succeeded in time
+        Main->>PSP: Request suspend once
+    else No query yet
+        PSP->>Guard: May I sleep?
+        Guard-->>PSP: Proceed
+    else Cleanup failed or permission expired
+        Main->>Main: Recover without requesting sleep
+    end
+```
+
+Try a firmware query at 40 ms. If cleanup finished at 20 ms the
+original query goes through. At 80 ms the guard has already said busy
+and [main can request sleep](playback-review.md#psp_sleep_prepared).
+The guard forgets the press first so the replacement can pass through.
+A second query, a battery warning, actual suspend or wake takes
+precedence. A query arriving before the switch notification can pass
+straight through. We cannot guarantee the order on real firmware.
+With no guard the previous bounded power lock remains available.
+
+[Main](003-now-playing.md#service_sleep) allows the [audio worker](playback-review.md#mp3_shutdown)
+500 ms, then the [file worker](005-file-worker.md#file_worker_prepare_sleep)
+250 ms. A pending file reply stays available after wake. An unfinished
+directory scan can restart. A failure reported by the native MP3
+release path, unavailable file worker reply or a service still loaded
+blocks the replacement request. The other decoders have their own
+close routines and do not all report each individual release.
+The PSP itself retains control of actual sleep and wake.
+
+**PPSSPP.** Four simulated cycles with the guard and four without it
+passed. The first run uncovered a shortened timeout when no wake arrived.
+The corrected build starts the full 2.5 s wait after cleanup. The
+standalone package also reached display updates. Its language files,
+Classic theme, volume reader and guard matched the development assets.
+There are no new labels, controls or theme elements.
+
+**PSPLink on PSP-3000.** Both sets of four muted MP3 cycles passed.
+The guarded test used the guard logic in user memory with a supplied
+clock and simulated sleep queries. The fallback used real power locks.
+The test binaries had no import for the real suspend call. These
+results measure preparation while awake. They cannot establish that
+a physical suspend preserves memory.
+
+| Simulated event | Guard result | Wait observed after the first test poll |
+| --- | --- | ---: |
+| Playing, early query, late wake completion | One replacement | 661 ms |
+| Playing, cleanup before query, early wake only | Original query allowed | 1,001 ms |
+| Paused, completion alone | One replacement, silent at zero | 500 ms |
+| Playing, injected MP3 release error, no wake | No replacement | 2,483 ms |
+
+The test added 150 ms before releasing the output to simulate a slow
+driver. The first file close was observed about 208 ms after the POWER
+callback returned. The delay is included in that measurement. The last wait was measured from a poll roughly 20 ms into
+the timeout. Extra checks covered a second query, low battery, wake,
+cancellation, expiry and the clock rolling over. A file job timing out
+on the Memory Stick has yet to be reproduced.
+
+**Standalone.** Both changed files in Game → TOOLS → YAPMP Wake 5 - Manual
+matched on readback. The previous diagnostic files were backed up.
+The installed v0.2 and all settings stayed in place.
+
+**Listener result.** A quick off and on crashed Wake 5. Waiting longer
+before wake worked. We have no measured interval or hardware event log
+for those attempts. This makes the switch timing worth testing. It
+does not establish which part of the system failed.
+
+### Wake 6 — ignore repeated POWER reports
+
+Imagine waking the PSP with Kaizin paused. Firmware can deliver several
+[power flags](https://pspdev.github.io/pspsdk/psppower_8h.html)
+together. Previously a combined POWER and wake report would ask main to
+stop audio again. Now the [callback](playback-review.md#power_callback)
+removes just the switch bit while keeping wake, battery warnings and
+actual suspension. Repeated button reports alone leave the queue, the
+play decision and the wake timer untouched.
+
+| When an extra press arrives | What the player does |
+| --- | --- |
+| Before the first sleep query | Preserve the original request and its deadline |
+| After the guard has deferred sleep | Allow one extra refusal while main finishes cleanup |
+| During announced suspension or wake | Allow one refusal for this push for up to one second |
+| Once main finishes recovery | Clear unused protection and accept normal POWER again |
+
+The last two steps use a separate timestamp from the HOLD setting.
+An actual battery warning clears it. Repeated presses cannot request
+another manual sleep. The guard can answer only a firmware query
+that reaches it, and has no way to identify which switch generated
+that query. The first wake while the CPU is asleep belongs to the
+PSP. This cannot block forced shutdown or fix a crash that happens
+before application code runs again.
+
+**Try the numbers.** With the [guard](hold-guard.md#guard_query),
+a request at 8,000 microseconds becomes 8,001 when the first query
+is deferred. An extra push sets the second bit, making 8,003.
+The next query consumes only that bit, leaving 8,001. Main can still
+finish the first request once. A second query without an extra press
+keeps the earlier behavior of letting the PSP proceed.
+
+**PPSSPP.** Four guarded cycles passed with 12 extra POWER reports.
+They cover a second press during audio cleanup, a press after an actual
+suspend notification was simulated, a combined wake and POWER, and
+a press during the storage wait. The muted harness also checked expiry,
+low battery, completion without an earlier wake, a failed decoder
+release and clock wrap. Four ordinary fallback cycles passed separately.
+The packaged player reached display updates. Both builds use the same
+dictionaries, Classic assets, guard and volume reader.
+
+**PSPLink.** The same four guarded and four fallback cycles passed on
+PSP-3000. The 12 extra reports caused no extra manual sleep requests.
+Three early queries were deferred and two replaced. A simulated MP3
+release error canceled the third. Paused playback stayed silent at
+zero. The tests used the real audio worker at zero volume and a local
+copy of the guard with a supplied clock. Neither test executable
+imports the real suspend call.
+
+**Standalone.** Both updated files in YAPMP Wake 6 - Switch matched
+on readback. The installed v0.2 remains separate.
+
+**Listener result — improved, still open.** The listener reported no
+other issues in the Wake 6 check but could still crash the player by
+opening a song and immediately flicking POWER. There is no trace of
+which startup step was in flight. The eight muted cycles above began
+after the clock reached at least one second. They miss this case.
+
+**Next isolated check.** Start the test at Play, before the first block.
+The [worker launch](../src/audio/mp3_player.c#L369) starts the thread
+before publishing its wake signal. Main still sends Stop later.
+[Native MP3 setup](../src/audio/decoder.c#L559) can then load both
+modules, allocate the pool and reserve a handle without checking for
+sleep between those calls. Inject POWER at these boundaries and check
+what actually ran and what was released, including failed setup.
+These are timing hypotheses. A crash during that interval could also
+precede delivery of the first notification to the player.
+
+### Wake 7 — protect decoder startup and resume at the saved time
+
+Press Play on Kaizin and flick POWER while its decoder is opening.
+The song should keep starting. Once sound is flowing, another press
+should sleep normally. Wake 7 replaces the restart at zero used in
+Wake 3 through Wake 6. This change applies to sleep in the same run.
+Closing YAPMP still uses the existing startup preference.
+
+**Protect initialization.** [Main starts the worker](playback-review.md#start_worker)
+with a fresh event for Stop and sleep. Before the thread can run it
+publishes that event and asks the [guard](hold-guard.md#psplayer_guard_switch)
+to protect MP3, AAC, WMA and ATRAC3 or ATRAC3plus candidates. Filename
+classification needs no card read. It also covers software codecs in a
+shared container such as ALAC in M4A. WAV and FLAC skip this step.
+
+An ordinary switch report during setup leaves the audio thread alone.
+The guard can decline one corresponding sleep query within one second
+of the report. The [first accepted block](playback-review.md#output_track)
+ends protection for new presses. So does a failed start. If the decoder
+stalls, a press three seconds after setup began can still request sleep.
+The timer does not delay playback. Disabling HOLD grace has no effect
+on this policy. Real suspend, wake and low battery take priority. We
+cannot disable the physical switch or stop a firmware action that
+precedes the notification.
+
+**Keep the song in RAM.** For example, at 00:25 the worker has already
+sent about 25 seconds of music to the PSP. Store the whole seconds and
+state before shutdown changes the visible clock. The worker's filename
+and the independent queue stay in memory. No new card write is required.
+A real power loss still loses this position.
+
+```mermaid
+flowchart TD
+    A[First sleep notice] --> B[Remember state and 25 seconds]
+    B --> C[Close audio and finish the current file job]
+    C --> D{State before sleep}
+    D -->|Playing or Loading| E[Wake and reopen at 00:25]
+    D -->|Paused| F[Wake silently with 00:25 displayed]
+    F -->|Play| E
+    F -->|Stop| G[Clear the position]
+    D -->|Idle or error| H[Stay quiet]
+```
+
+[Main](003-now-playing.md#service_sleep) takes that snapshot once.
+[Restoring playback](playback-review.md#mp3_wake) reuses the same
+filename. For a live pause the worker still has the samples. For a
+pause across sleep, [Play](playback-review.md#mp3_toggle_pause) needs a
+fresh worker. The time is approximate because output can be queued and
+a decoder can start at a nearby packet. If fast MP3 positioning fails,
+[the fallback](playback-review.md#recover_position) can count decoded
+samples silently. That can take longer on a long track. A reported
+release failure rules out an automatic retry and an explicit sleep request.
+
+**PPSSPP.** The timed MP3 test passed four guarded and four unguarded
+cycles. Fifteen simulated switch presses covered five starts, each
+before the worker ran, inside MP3 initialization and before the first
+output call. The test also exercised repeated switch reports, a short
+read during the second seek, a failed release and a lost wake notice.
+Startup expiry, a query arriving after the first block, low battery and
+actual suspend flags were tested with a supplied clock. The standalone
+EBOOT reached display updates. English, Spanish, Classic, volume and
+guard files matched their development copies. No interface changes.
+
+**PSPLink on PSP-3000.** The same eight muted cycles and fifteen
+startup presses passed. The caller simulated power notifications using
+a local copy of the guard. The test programs had no actual suspend
+import. The real MP3 worker sent output at zero volume. In each run
+the probe checked 64 sample values from a resumed block against the
+previous 32 blocks. All 64 matched an earlier block in each of the
+eight cases. This checks a short piece of sound, without claiming
+sample-accurate positioning.
+
+| Before sleep | Guarded test after the wake wait |
+| --- | --- |
+| Playing at 00:03 | Sound resumed at 00:03 |
+| Playing at 00:04 | Recovered at 00:04 despite an injected short header read |
+| Paused at 00:05 | Silent at 00:05 until Play, then resumed there |
+| Playing at 00:06 | Failed release blocked the explicit request, recovery returned to 00:06 |
+
+**Standalone.** The EBOOT and guard in Game → TOOLS → YAPMP Wake 7 - Resume
+matched on readback. The separate v0.2 installation stayed unchanged.
+The listener reported good playback and resume but a crash after
+launching the app and immediately flicking POWER. This build protected
+only decoder startup. Physical sleep on other codecs remains untested.
+
+### Wake 8 — half a second after each initialization
+
+Try a short POWER flick as the first usable screen appears. The PSP
+should stay awake. The same rule applies to Play, loading the artwork
+reader and opening the PSP keyboard. Keep ignoring ordinary presses for
+500 ms after each operation completes, including failed starts. Controls,
+sound and drawing remain available. A real suspend or low battery always
+takes precedence.
+
+[Main](003-now-playing.md#main) asks for a temporary power lock while
+connecting the guard and callback. A low or unknown battery skips the
+lock. The [SDK warns](https://github.com/pspdev/pspsdk/blob/master/src/power/psppower.h#L216-L235)
+that the switch can fire at unlock. Connect the [guard](volume-startup.md#psp_status_init)
+before unlocking so a delivered switch notification can be handled.
+If no guard loads, release the lock anyway. No YAPMP code can intercept
+a press while the PSP is still launching the executable before main.
+A firmware query preceding the switch report can still get through.
+
+The [four clocks](hold-guard.md#psplayer_guard_switch) cover independent
+operations. Every future initialization needs the same protection, as
+recorded in [the project instructions](../AGENTS.md#protect-initialization-from-power).
+
+| Owner | Start | Start of the 500 ms interval |
+| --- | --- | --- |
+| App | Switch guard connected | First usable picture displayed after session lookup |
+| [Audio](playback-review.md#start_worker) | Before creating a worker for any format | First accepted block or failed startup |
+| [Artwork](006-artwork.md#make_cover) | Before loading the converter | Module startup finishes or fails |
+| [Keyboard](playlist-menu.md#open_keyboard) | Before asking the PSP to open it | First status past initialization or failed request |
+
+An album scan, ongoing image conversion, typing and ordinary playback
+do not refresh a clock. A new module load starts a new interval.
+The [guard](hold-guard.md#guard_query) can decline one query up to
+one second after a protected flick. An initialization stuck for 30 seconds
+stops blocking new POWER presses. This escape limit is independent of
+the 500 ms completion rule.
+
+**Try it by hand.** Suppose the main screen appears at 100 ms and
+the first song starts at 400 ms. The app clock ends at 600 ms. The
+audio clock still protects a flick at 899 ms. At 900 ms the same
+press can request sleep, assuming HOLD grace is inactive. A tick is 32
+microseconds, so 15,625 ticks give half a second. Four 32-bit words
+cost 16 bytes. The guard checks them on a press, without a polling thread.
+
+```text
+time (ms)     0       100                   400          600               900
+app           [start..|........500 ms....................)
+audio                         [open.........|...........500 ms.............)
+POWER         [ignore......................................................) normal
+```
+
+**PPSSPP.** The simulated checks covered all four timers, overlap,
+a 499 ms press, expiry at 500 ms, duplicate completion and low battery.
+The four guarded and four fallback audio cycles passed, including
+paused resume. The standalone build reached the display. PPSSPP reports
+the power lock as unimplemented. The timing tests simulated that result.
+
+**PSPLink.** The initial test timed out while playing. A rerun showed
+a background artwork load with the test clock still at its completion
+time. The test now advances simulated time between Play and ordinary
+sleep. Both platforms passed again. On the PSP, the real startup lock
+and unlock returned zero. The guarded test counted 23 protected switch
+reports across launch and five decoder starts. All eight resume checks
+matched the earlier audio samples. The switch notifications, clock and
+sleep queries were simulated. The keyboard checks exercised the timer
+without opening a live system dialog. Neither test program can request
+real sleep.
+
+**Standalone.** The player and guard in YAPMP Wake 8 - Startup matched on
+readback. The volume reader, both languages and Classic files match the
+development package. No new interface elements were introduced.
+The installed v0.2 remained untouched.
+
+**Listener result — investigation deferred.** On the first launch,
+a quick POWER flick crashed the app. The second launch with a quick
+flick worked. We do not know whether the first press reached the guard.
+Keep Wake 8 and the 500 ms rule. The listener asked to pause further
+testing. See the [backlog](../TODO.md#investigations) for later work.
 
 ## How both launches read volume
 
@@ -533,7 +937,7 @@ the bar when the reading is unavailable.
 
 The [standalone launch](volume-startup.md) starts the same reader as
 PSPLink. It has no main loop. The player calls one function with no parameters and
-receives an integer. The [export list](../tests/psplink/volume.exp) supplies
+receives an integer. The [export list](../src/modules/system/volume_exports.exp) supplies
 the module lifecycle entries and the single user-callable getter. The build
 generates the matching import from this list. The module opens no files,
 accepts no addresses, changes no settings and installs no persistent plugin.
@@ -544,7 +948,7 @@ Run `./pspdev.sh make all volume-preview volume-test`, then
 [`bash tests/check-device-status.sh`](../tests/check-device-status.sh).
 The test compares the indicator row of six screenshots. Three regular frames
 show speakers without a volume value. The preview simulates muted speakers,
-headphones at 18 and speakers at 30 with HOLD. Both runs play the piano
+headphones at 18 and speakers at 30 with HOLD while paused. Both runs play the piano
 recording at full channel gain. No simulated reading establishes a hardware
 result.
 
@@ -582,7 +986,7 @@ skip PSPLink screenshots until Finished.
 
 ## Function review
 
-### [`psp_status_read`](../src/lib/psp_status.c#L191)
+### [`psp_status_read`](../src/lib/psp_status.c#L212)
 
 The system reads the headphone jack directly. The [input reader](functions/controls.md#controls_read)
 already checked the HOLD switch for this turn. Reusing that value lets
@@ -608,7 +1012,7 @@ PspStatus psp_status_read(int hold) {
 
 </details>
 
-### [`now_playing_poll`](../src/screens/now_playing.c#L64)
+### [`now_playing_poll`](../src/screens/now_playing.c#L68)
 
 These values can change without any of the navigation buttons going down. We
 check right away, then skip five calls and check on the sixth. At about 60
@@ -651,7 +1055,7 @@ int now_playing_poll(int hold) {
 
 </details>
 
-### [`draw_device_status`](../src/screens/now_playing.c#L254)
+### [`draw_device_status`](../src/screens/now_playing.c#L263)
 
 Think of a PSP muted at volume 15. The saved number is still 15, but drawing
 a half-full bar would hide the reason you hear nothing. We show Muted
@@ -679,10 +1083,10 @@ static void draw_device_status(void) {
      *
      *   216  230          312  323   364  390           450  456
      *    |    |            |    |     |    [60 pixels    )    |
-     *   jack Headphones   lock HOLD  Vol   [blue  | gray )   15
+     *   jack Headphones   lock HOLD  Vol   [fill  | rest )   15
      *                                    or mute + Muted
      *
-     * At step 15, blue stops just before x = 420. At step zero
+     * At step 15, the fill stops just before x = 420. At step zero
      * the empty meter is still meaningful. Unknown volume hides it. */
     /* A disconnected wired jack normally means the built-in speakers.
      * Leave unknown readings blank. HOLD is visible only while engaged. */
@@ -717,7 +1121,7 @@ static void draw_device_status(void) {
     if (device.volume < 0 || device.volume > PSP_VOLUME_STEPS) return;
 
     /* Use two pixels per volume step so the lock and output name fit
-     * together. At 15, half the 60-pixel bar is blue. %2d reserves
+     * together. At 15, half the 60-pixel fill is visible. %2d reserves
      * two digits and the final zero needs one more byte. */
     char level[3];
     snprintf(level, sizeof(level), "%2d", device.volume);
@@ -727,14 +1131,19 @@ static void draw_device_status(void) {
     if (!framebuffer_background(BACKGROUND_VOLUME_TRACK, 390, 206)) {
         framebuffer_fill_rect(390, 206, PSP_VOLUME_STEPS * 2, 5, 0xffe7e4e1);
     }
-    framebuffer_fill_rect(390, 206, device.volume * 2, 5, ACCENT);
+    /* Each hardware step exposes two columns. At volume 15 the first
+     * 30 columns appear, leaving the right half of the track exposed. */
+    int filled = device.volume * 2;
+    /* Without a usable sheet, a solid meter still reports the true level. */
+    if (!framebuffer_strip(BACKGROUND_VOLUME_FILL, 390, 206, 0, filled))
+        framebuffer_fill_rect(390, 206, filled, 5, ACCENT);
     framebuffer_text(456, 205, level, INK);
 }
 ```
 
 </details>
 
-### [`module_start`](../tests/psplink/volume_reader.c#L35)
+### [`module_start`](../src/modules/system/volume_reader.c#L35)
 
 The PSP expects a standard entry point when it loads this module. We have no
 files to open or settings to change. Returning zero makes the reader
@@ -754,7 +1163,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`module_stop`](../tests/psplink/volume_reader.c#L53)
+### [`module_stop`](../src/modules/system/volume_reader.c#L53)
 
 Reading a value takes one direct call. No background thread or audio channel
 is left running between calls, so there is nothing to close when the test
@@ -774,7 +1183,7 @@ int module_stop(SceSize args, void *argp) {
 
 </details>
 
-### [`psplayer_system_volume`](../tests/psplink/volume_reader.c#L70)
+### [`psplayer_system_volume`](../src/modules/system/volume_reader.c#L70)
 
 The system can remember level 25 while muted. Asking for mute first avoids
 drawing a nearly full bar while the listener hears silence. If the first
@@ -812,9 +1221,11 @@ int psplayer_system_volume(void) {
 ### [`__wrap_psp_status_read`](../tests/psplink/status_preview.c#L29)
 
 The three numbers in each PspStatus are the headphone reading, HOLD and
-volume, in that order. A playing song gives us a partly filled bar. At the
-end we can see whether the bar reaches its full width and whether HOLD
-appears. The default case checks the distinct Muted label.
+volume, in that order. Ready shows Muted. Play shows headphones and
+18 of 30 steps, so 36 of the 60 pixels should fill. Pause shows the
+full bar and a padlock. The simulated switch only affects the reading
+used to draw the screen. Press Cross again to finish the song. Once
+the queue clears, the whole frame must match the empty player.
 
 <details>
 <summary>Read the full function</summary>
@@ -826,8 +1237,8 @@ PspStatus __wrap_psp_status_read(int hold) {
     PlaybackState state = mp3_state();
     /* The piano frame uses a partial bar with the headphones plugged in. */
     if (state == PLAYBACK_PLAYING) return (PspStatus){1, 0, 18};
-    /* The last frame exercises the maximum width and a held switch. */
-    if (state == PLAYBACK_FINISHED) return (PspStatus){0, 1, PSP_VOLUME_STEPS};
+    /* Pause leaves the meter visible long enough to check the full bar and padlock. */
+    if (state == PLAYBACK_PAUSED) return (PspStatus){0, 1, PSP_VOLUME_STEPS};
     /* Ready and intermediate states show a muted speaker output. */
     return (PspStatus){0, 0, PSP_VOLUME_MUTED};
 }

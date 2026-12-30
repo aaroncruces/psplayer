@@ -31,7 +31,7 @@ PSP_HEAP_SIZE_KB(256);
  * guard  [8192,8256) must remain untouched
  *
  * The longest input window is 1,545 bytes. Round up to a whole
- * 64-byte cache line. The context holds 65 words as in codecs/aac.c. */
+ * 64-byte cache line. The context holds 65 words as in modules/codecs/aac.c. */
 enum { PACKETS = 16, ROW = 1600, BANK = 8192, GUARD = 64 };
 static unsigned char source[PACKETS][ROW];
 static unsigned char input[ROW] __attribute__((aligned(64)));

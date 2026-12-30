@@ -211,7 +211,7 @@ static AudioHeader opus_setup(FILE *file, MkvRange data, uint64_t delay, Matrosk
 
 </details>
 
-### [`opus_close_song`](../src/codecs/opus.c#L61)
+### [`opus_close_song`](../src/modules/codecs/opus.c#L61)
 
 Imagine a failed Matroska open. The file belongs to the movie record, but the decoder may still be missing. Free only the pieces that exist. Clearing the pointer makes another Close harmless and lets the next song open.
 
@@ -235,7 +235,7 @@ static void opus_close_song(void) {
 
 </details>
 
-### [`opus_open_song`](../src/codecs/opus.c#L85)
+### [`opus_open_song`](../src/modules/codecs/opus.c#L85)
 
 Try a bookmark at 00:05 in an Ogg song. Ask the library for pair 240,000. A file with only 200,000 audible pairs cannot satisfy that request. The command handler closes it without starting the clock at the wrong time. For Matroska the first read does the skipping.
 
@@ -287,7 +287,7 @@ static int opus_open_song(const char *path, unsigned int second) {
 
 </details>
 
-### [`opus_next_packet`](../src/codecs/opus.c#L136)
+### [`opus_next_packet`](../src/modules/codecs/opus.c#L136)
 
 Take a 960-pair packet with 312 startup pairs to drop. The unread range becomes [312, 960), leaving 648 pairs for the first speaker buffer. At a bookmark far from the start we can count earlier packets without decoding them. A truncated packet produces an error so a damaged album cannot race to the next song.
 
@@ -337,7 +337,7 @@ static int opus_next_packet(void) {
 
 </details>
 
-### [`opus_read_song`](../src/codecs/opus.c#L185)
+### [`opus_read_song`](../src/modules/codecs/opus.c#L185)
 
 Start with a full 960-pair packet after the lead-in. To fill a 1,024-pair bank take 64 more from the next packet. A second 960-pair packet now has 896 pairs left. Copy those first on the next call. Dropping them would cut a piece from every block of music.
 
@@ -378,7 +378,7 @@ static int opus_read_song(int16_t *output) {
 
 </details>
 
-### [`opus_command`](../src/codecs/opus.c#L227)
+### [`opus_command`](../src/modules/codecs/opus.c#L227)
 
 Read the Open and Close paths together. The worker calls into separately loaded code, so save the player's global pointer before using this module's data and restore it on every path. A failed Open calls Close here, leaving the next attempt a clean start.
 
@@ -411,7 +411,7 @@ static int opus_command(CodecCommand command, const char *path,
 
 </details>
 
-### [`module_start`](../src/codecs/opus.c#L259)
+### [`module_start`](../src/modules/codecs/opus.c#L259)
 
 The player offers a place to write a function address. Check that both sides agree on the size and version of that message before creating the private C runtime. A bad message leaves the address untouched.
 
@@ -432,7 +432,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`module_stop`](../src/codecs/opus.c#L279)
+### [`module_stop`](../src/modules/codecs/opus.c#L279)
 
 Pause keeps an open song so × can continue from the same pair. Refuse to stop then. Once the worker has closed the file the runtime can give the heap back to the PSP.
 

@@ -32,11 +32,9 @@ PARAM.SFO
 !tests/fixtures/demo/track.mp3
 !tests/fixtures/demo/cover.jpg
 
-# Editable PSP button and playback artwork for the Classic theme.
-!src/themes/classic/icons/*.png
-
-# Editable full-width Classic background strips. Packed pages stay in the build.
-!src/themes/classic/backgrounds/*.png
+# Source art belongs to every theme. Packed pages stay in the build.
+!src/themes/*/icons/*.png
+!src/themes/*/backgrounds/*.png
 
 # Private comparison albums generated from the owner’s Memory Stick.
 /tests/fixtures/formats/

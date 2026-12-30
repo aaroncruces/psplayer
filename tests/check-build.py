@@ -33,19 +33,53 @@ with tempfile.TemporaryDirectory() as folder:
         if path.is_file():
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, root / path)
+    # The SDK can generate a C file beside an export list with the same
+    # base name. Catch any such overwrite even if the linker accepts it.
+    modules = root / "src/modules"
+    sources = files(modules)
     make("clean")
     assert not (root / "release/themes").exists()
     make()
+    assert sources == files(modules), "The build changed module sources"
     tmp, release = root / "tmp", root / "release"
     assert (release / "EBOOT.PBP").is_file() and (tmp / "psplayer.elf").is_file()
+    # Catch omissions when a new codec or fallback sheet joins the build.
+    # Compare both launch trees with the PC checksum inputs independently.
+    recorded = {}
+    for line in (tmp / "lib/package.sums").read_text().splitlines():
+        checksum, size, name = line.split()
+        assert name not in recorded
+        recorded[name] = (checksum, int(size))
+    fixed = {str(path.relative_to(release)) for pattern in
+             ("codecs/*.prx", "licenses/*.txt", "themes/classic/*.rgb*")
+             for path in release.glob(pattern)}
+    assert fixed == recorded.keys(), fixed ^ recorded.keys()
+    for name, (checksum, size) in recorded.items():
+        data = (release / name).read_bytes()
+        assert data == (tmp / name).read_bytes() and len(data) == size > 0, name
+        assert subprocess.check_output(["cksum", release / name]).split()[0].decode() == checksum
+    print(f"PASS {len(fixed)} fixed files match on both launch paths", flush=True)
+    # An incremental build must catch a newer, truncated copy even if
+    # make believes that release already contains the correct decoder.
+    assert len([name for name in fixed if name.endswith(".prx")]) == 16
+    for name in ("language/dictionary/en.ini", "themes/classic/theme.ini", "codecs/flac.prx"):
+        target = release / name
+        original = target.read_bytes()
+        target.write_bytes(original[:7] if name.endswith(".prx") else b"")
+        result = subprocess.run(["./pspdev.sh", "make", "all"], cwd=root, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        assert result.returncode and name in result.stdout, result.stdout
+        target.write_bytes(original)
+    make("all")
+    print("PASS required defaults and decoder mismatch caught before packaging", flush=True)
     # Every field must have a usable translation on both launch paths.
     # CP437 counts ñ as one font cell even though UTF-8 uses two bytes.
     labels = (root / "src/languages/labels.def").read_text()
     widths = dict(re.findall(r"^LABEL\((\w+), (\d+)\)$", labels, re.M))
     assert widths
     for code in ("en", "es"):
-        filename = Path("languages") / (code + ".ini")
-        source = (root / "src" / filename).read_bytes()
+        filename = Path("language/dictionary") / (code + ".ini")
+        source = (root / "src/languages" / filename.name).read_bytes()
         assert len(source) <= 8192
         assert (release / filename).read_bytes() == (tmp / filename).read_bytes() == source
         dictionary = configparser.ConfigParser(interpolation=None)
@@ -55,6 +89,14 @@ with tempfile.TemporaryDirectory() as folder:
         for key, value in dictionary["ui"].items():
             assert value and len(value.encode("cp437")) <= int(widths[key]), (code, key)
             assert all(32 <= ord(c) <= 126 or c in "áéíóúüñÑÉ" for c in value), (code, key)
+    # Both installs carry the checked font separately. Even its packed
+    # rows without the four-byte checksum must be absent from the player.
+    font = Path("language/fonts/shinonome14.bin")
+    data = (root / "src/fonts" / font.name).read_bytes()
+    assert len(data) == 6879 * 34 + 4
+    assert (release / font).read_bytes() == (tmp / font).read_bytes() == data
+    assert data[:-4] not in (release / "EBOOT.PBP").read_bytes()
+    assert not (tmp / "languages").exists() and not (release / "languages").exists()
     # The Game menu reads the first section of the installed EBOOT.
     # Bytes 8 and 12 give the start of that section and the next one.
     # Check the packaged title so a stale build cannot ship the old name.
@@ -80,14 +122,14 @@ with tempfile.TemporaryDirectory() as folder:
     assert helper and (release / "codecs/wmb.prx").read_bytes() == helper
     # PSPLink and the Memory Stick need the same optional modules. A
     # missing module must never go unnoticed in a clean release build.
-    for codec in (Path("codecs/opus.prx"), Path("codecs/ogg.prx"), Path("codecs/flac.prx"), Path("codecs/aac.prx"), Path("codecs/at3.prx"), Path("codecs/at1.prx"), Path("codecs/wma.prx"), Path("codecs/wml.prx"), Path("codecs/artwork.prx"), Path("codecs/ffmpeg.prx")):
+    for codec in (Path("codecs/opus.prx"), Path("codecs/ogg.prx"), Path("codecs/flac.prx"), Path("codecs/aac.prx"), Path("codecs/at3.prx"), Path("codecs/at1.prx"), Path("codecs/wma.prx"), Path("codecs/wml.prx"), Path("codecs/artwork.prx"), Path("codecs/theme.prx"), Path("codecs/ffmpeg.prx")):
         assert (release / codec).stat().st_size > 0
         assert (release / codec).read_bytes() == (tmp / codec).read_bytes()
     # The shared FFmpeg module also needs its library license and credits.
     assert (release / "licenses/ffmpeg-LGPLv2.1.txt").read_bytes() == (
         root / "src/third_party/ffmpeg-0.8.2/COPYING.LGPLv2.1").read_bytes()
     for license_name in ("libogg.txt", "libvorbis.txt", "libopus.txt", "libopusfile.txt", "ffmpeg.txt"):
-        assert (release / "licenses" / license_name).read_bytes() == (root / "src/codecs/licenses" / license_name).read_bytes()
+        assert (release / "licenses" / license_name).read_bytes() == (root / "src/modules/codecs/licenses" / license_name).read_bytes()
     assets = files(release / "themes")
     buttons = Path("classic/buttons.rgba4444")
     formats = Path("classic/formats.rgba4444")
@@ -97,8 +139,39 @@ with tempfile.TemporaryDirectory() as folder:
     body = Path("classic/now_playing_a.rgb565")
     header = Path("classic/now_playing_b.rgb565")
     palette = Path("classic/colors.rgba8888")
-    assert set(assets) == {buttons, symbols, formats, page, body, header, palette, menu} and assets == files(tmp / "themes")
-    assert len(assets[palette]) == 40 and assets[palette][:4] == bytes.fromhex("273345ff")
+    originals = {name: data for name, data in files(root / "src/themes").items()
+                 if name.parts[0] == "classic" and name.suffix in (".png", ".ini")}
+    assert len(originals) == 90 and all(assets[key] == data for key, data in originals.items())
+    # All themes have the same layout, including two independent states
+    # per selectable badge. No alternate page may overwrite Classic.
+    native = {buttons, symbols, formats, page, body, header, palette, menu}
+    expected = native | originals.keys()
+    for folder in ("dark_mode", "schwarzwalder", "schwarzwalder_black"):
+        pages = {Path(folder) / name.name for name in native}
+        pictures = {Path(folder) / name.relative_to("classic") for name in originals}
+        expected.update(pages | pictures)
+        for name in pictures:
+            assert assets[name] == (root / "src/themes" / name).read_bytes(), name
+        for name in pages:
+            light = assets[Path("classic") / name.name]
+            assert len(light) == len(assets[name]) and light != assets[name], name
+        print(f"PASS {folder} has separate artwork and the same eight page sizes", flush=True)
+    assert set(assets) == expected
+    assert assets == files(tmp / "themes")
+    assert len(assets[palette]) == 56 and assets[palette][:4] == bytes.fromhex("273345ff")
+    # The last four colors include the exact opacity byte used by
+    # the graphics chip. An opaque menu overlay would hide the list.
+    assert assets[palette][-16:] == bytes.fromhex("00000080 00000050 000000ff 00000070")
+    assert assets[Path("dark_mode/colors.rgba8888")][-16:] == bytes.fromhex("020b1670 000711aa 081422ff 00000070")
+    # A new drawing can occupy padding right beside Play. Verify the
+    # first and last rows of each fill plus the end of the empty tile.
+    for top, height, width in [(31, 8, 348), (39, 5, 60)]:
+        for y in (top, top + height - 1):
+            offset = y * 1024 + 108 * 2
+            assert all(assets[header][offset:offset + 2 * width])
+            assert assets[header][offset + 2 * width:(y + 1) * 1024] == bytes(2 * (404 - width))
+    assert assets[body][240 * 1024 + 960:241 * 1024] == bytes([255]) * 64
+    assert assets[body][241 * 1024 + 960:242 * 1024] == bytes(64)
     # Classic exchanges the two 240-pixel halves of the tab bar.
     # Only the player image includes four white rows below the bar.
     assert [len(assets[file]) for file in (page, body, header)] == [n * 1024 for n in (152, 256, 61)]
@@ -191,6 +264,16 @@ with tempfile.TemporaryDirectory() as folder:
                 word = r // 16 + 16 * (g // 16) + 256 * (b // 16) + 4096 * alpha
                 pos = ((y + row) * (64 if sheet == formats else 32) + x + col) * 2
                 assert assets[sheet][pos:pos + 2] == word.to_bytes(2, "little"), (name, col, row)
+    # Move a fill one pixel over Play and then one pixel past the
+    # end of the 512-column page. Both errors must stop the build.
+    regions = root / "src/themes/classic/backgrounds.def"
+    clean = regions.read_text()
+    for left in (107, 165):
+        regions.write_text(clean.replace("108,  31, 348", f"{left},  31, 348"))
+        rejected = subprocess.run(["python3", "-B", "scripts/runtime_assets.py", "tmp"],
+                                  cwd=root, capture_output=True, text=True)
+        assert rejected.returncode and "Invalid or overlapping strip" in rejected.stderr
+    regions.write_text(clean)
     # Two notes can touch at x=16. Moving the second one a pixel either
     # way must fail without installing a partial sheet.
     layout = root / "src/themes/classic/icons.def"
@@ -270,6 +353,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert (tmp / "store/controls.ini").read_bytes() == (release / "store/controls.ini").read_bytes() == (
         root / "src/store/controls.ini").read_bytes()
     assert (tmp / "store/settings.ini").read_bytes() == (release / "store/settings.ini").read_bytes()
+    assert "active=classic" in (release / "store/settings.ini").read_text().splitlines()
     assert not list((root / "src").rglob("*.rgb565"))
     # A new highlight must replace only the first 20 Browse rows. Restoring the PNG
     # must recover the old cache entry without affecting any icon.
@@ -280,7 +364,8 @@ with tempfile.TemporaryDirectory() as folder:
     replacement = bytearray(assets[page])
     replacement[:20 * 1024] = (bytes([31, 0]) * 480 + bytes(64)) * 20
     assert (tmp / "themes" / page).read_bytes() == replacement
-    assert files(tmp / "themes") == {**assets, page: replacement}
+    assert files(tmp / "themes") == {**assets, page: replacement,
+                                        Path("classic/backgrounds/browse_selection.png"): strip.read_bytes()}
     strip.write_bytes(original_strip)
     make()
     assert assets == files(tmp / "themes") == files(release / "themes")

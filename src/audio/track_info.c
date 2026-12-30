@@ -6,8 +6,11 @@
  * Piano as the album. Later the file thread may find a better title, the
  * artist and the length stored inside the file. That information is called a
  * tag. Read text a frame at a time so labels after large embedded pictures
- * are reachable. UTF-16 names are converted for the current font.
- * The picture comes from cover.c, which checks the song's folder.
+ * are reachable. Keep names in UTF-8 so the screen can draw Japanese without
+ * changing the file path used by the audio thread.
+ * The picture comes from cover.c. When no folder picture works, the
+ * startup worker calls mp3_front_cover() here to locate the picture in the
+ * tag. The sound and label readers never need to unpack its pixels.
  *
  * For M4A, WAV, WMA, Opus, Vorbis and FLAC, read the speed, duration and list of credits.
  * The worker opens each song separately from the sound decoder. Each open file
@@ -17,6 +20,8 @@
  * so browsing another folder leaves the visible picture alone.
  */
 #include "track_info.h"
+#include "lib/music_text.h"
+#include "artwork.h"
 #include "m4a.h"
 #include "matroska.h"
 
@@ -57,7 +62,7 @@ static unsigned int read_size(const unsigned char *bytes, int bits) {
 }
 
 /**
- * @brief Turn one ID3 text field into letters the current font can draw.
+ * @brief Convert a tag into complete UTF-8 characters for the music renderer.
  *
  * An Eve artist field can start with 01 FF FE 45 00 76 00 65 00. The
  * first byte selects UTF-16. FF FE means the low byte comes first. Read
@@ -93,30 +98,138 @@ static void decode_label(char *text, size_t capacity, const unsigned char *data,
     /* Encodings 1 and 2 use two bytes at a time. Start with zero letters. */
     size_t step = encoding == 1 || encoding == 2 ? 2 : 1;
     size_t n = 0;
-    /* Move pos forward by step even when skipping part of a character.
-     * Stop before an incomplete pair or when only the terminator fits. */
-    for (; pos + step <= size && n + 1 < capacity; pos += step) {
+    /* Consume one whole letter each turn. UTF-16 needs pairs and the
+     * UTF-8 reader advances pos by however many bytes it recognized. */
+    while (pos + step <= size && n + 1 < capacity) {
         unsigned int ch = data[pos];
-        /* Multiply the high byte by 256 to move it above the low byte.
-         * Combining them by hand also works at odd addresses on the PSP. */
-        if (step == 2) {
-            ch = little ? ch | (data[pos + 1] << 8) : (ch << 8) | data[pos + 1];
-            /* A second UTF-16 surrogate belongs to the same symbol as
-             * the first. One question mark is enough for the pair. */
+        /* UTF-8 tags can have three bytes for one letter, such as 勇.
+         * A broken sequence consumes a byte and leaves one placeholder. */
+        if (encoding == 3) {
+            int code = music_next((const char *)data, size, &pos);
+            ch = code < 0 ? '?' : (unsigned int)code;
+        } else {
+            /* Latin-1 already supplies a number. UTF-16 needs its high
+             * byte shifted by eight places, even at an odd file address. */
+            if (step == 2) ch = little ? ch | (data[pos + 1] << 8) : (ch << 8) | data[pos + 1];
+            pos += step;
+            /* A second surrogate belongs to the same unsupported symbol.
+             * The first one already produced a question mark. */
             if (ch >= 0xdc00 && ch <= 0xdfff) continue;
-        } else if (encoding == 3 && (ch & 0xc0) == 0x80) {
-            /* UTF-8 continuation bytes start with binary 10. The first
-             * byte already produced a placeholder for this character. */
-            continue;
         }
-        /* Some tags contain multiple names. Display the first one only. */
+        /* A tag may contain several values. Use only the first. */
         if (!ch) break;
-        /* The current font supports printable ASCII. Keep one visible
-         * placeholder for other characters until a wider font is ready. */
-        text[n++] = ch >= 32 && ch <= 126 ? (char)ch : '?';
+        size_t added = music_put(text + n, capacity - n, ch);
+        /* Leave a narrow tail unused instead of splitting a Japanese letter. */
+        if (!added) break;
+        n += added;
     }
     /* All paths that produce text leave room for this final zero. */
     text[n] = 0;
+    /* Even 01.mp3 can have a Japanese title. Only the file worker
+     * decodes these labels, so a first font read cannot block drawing. */
+    music_font_prepare(text);
+}
+
+/**
+ * @brief Find the first byte of the JPEG or PNG after an attached picture's description.
+ *
+ * ID3 calls an attached picture APIC. Type 3 means the front cover. A
+ * description can be empty or contain text like "Sleeve". In UTF-16 an
+ * ordinary letter can contain a zero byte, so test whole pairs for the end.
+ * Read only a bounded prefix even when the picture itself is several MiB.
+ *
+ * @param file Borrowed MP3 positioned just after the frame header.
+ * @param size Bytes belonging to this frame, excluding its ten-byte header.
+ * @param[out] slice Filled only for an image with a supported signature.
+ * @return One if the reader can try the picture, zero to skip this frame.
+ */
+static int picture_range(FILE *file, unsigned int size, ArtworkSlice *slice) {
+    /* Leave room for a description and the first eight signature bytes.
+     * [encoding][MIME][0][type][description][terminator][image ...] */
+    unsigned char prefix[1024];
+    size_t take = size < sizeof(prefix) ? size : sizeof(prefix);
+    long start = ftell(file);
+    /* Stop before indexing an incomplete header or an unknown text encoding. */
+    if (start < 0 || take < 5 || fread(prefix, 1, take, file) != take || prefix[0] > 3) return 0;
+    size_t i = 1; /* The MIME name is always single-byte text. */
+    /* Walk to the first zero without treating the file as a trusted C string. */
+    while (i < take && prefix[i]) ++i;
+    /* Require a type byte and skip pictures such as the back cover (4). */
+    if (i + 1 >= take || prefix[i + 1] != 3) return 0;
+    i += 2;
+    size_t step = prefix[0] == 1 || prefix[0] == 2 ? 2 : 1;
+    /* Stop at the first complete zero character. A missing terminator
+     * reaches the prefix limit without a usable start address. */
+    while (i + step <= take) {
+        int end = !prefix[i] && (step == 1 || !prefix[i + 1]);
+        i += step;
+        /* An ordinary description character leaves another to inspect. */
+        if (!end) continue;
+        /* Check the bytes themselves. A linked URL or unknown image must
+         * never cause a download or load a converter just for its name. */
+        if (i + 8 > take || (memcmp(prefix + i, "\xff\xd8\xff", 3) &&
+                             memcmp(prefix + i, "\x89PNG\r\n\x1a\n", 8))) return 0;
+        slice->start = start + (long)i;
+        slice->bytes = size - i;
+        /* The image ends at the frame boundary, before the next label. */
+        return 1;
+    }
+    /* A description beyond our bounded prefix is unsupported. */
+    return 0;
+}
+
+/**
+ * @brief Look for front artwork without reading the song into RAM.
+ *
+ * Picture frames and text frames share the same size rules. For example,
+ * 00 00 01 00 means 256 bytes in version 3 and 128 in version 4.
+ * Jump to each next header by its absolute position, even after looking
+ * inside a back cover. A broken length cannot send us into the music.
+ *
+ * @param path Borrowed name of the file to inspect on the file worker.
+ * @param size Length of the entire MP3 in bytes.
+ * @param cancelled Stop at the next header if the user chooses another song.
+ * @param[out] slice Start and byte count for the temporary converter.
+ * @return One for a supported front picture, zero for a miss or read failure.
+ */
+int mp3_front_cover(const char *path, unsigned long long size,
+                    const atomic_uint *cancelled, ArtworkSlice *slice) {
+    FILE *file = fopen(path, "rb");
+    /* The song could have been removed after the directory scan. */
+    if (!file) return 0;
+    unsigned char header[10]; /* Both the tag and its frames begin with ten bytes. */
+    int found = 0;
+    /* Reject altered bytes and extended headers, just like the text reader.
+     * Check the declared tag against the actual file before any seeks. */
+    if (fread(header, 1, 10, file) != 10 || memcmp(header, "ID3", 3) ||
+        (header[3] != 3 && header[3] != 4) || (header[5] & 0xc0)) goto close_file;
+    int bits = header[3] == 4 ? 7 : 8;
+    unsigned int limit = 10 + read_size(header + 6, 7);
+    /* Even a valid picture signature cannot rescue a truncated tag. */
+    if (limit > size) goto close_file;
+    unsigned int next = 10; /* Offset of the first frame, always within a 28-bit tag plus ten. */
+    /* Cap work at 128 frames. Each pass advances by one header and its
+     * declared payload. Padding or an incomplete final header ends the walk. */
+    for (int i = 0; i < 128 && next + 10 <= limit; ++i) {
+        /* No reliable next field after a short read, a failed seek or cancellation. */
+        if (atomic_load_explicit(cancelled, memory_order_relaxed) ||
+            fseek(file, next, SEEK_SET) || fread(header, 1, 10, file) != 10 || !header[0]) break;
+        next += 10;
+        unsigned int bytes = read_size(header + 4, bits);
+        /* Subtract first so a corrupt four-byte length cannot wrap an addition. */
+        if (!bytes || bytes > limit - next) break;
+        next += bytes;
+        /* Keep compressed, encrypted or specially encoded frames out of
+         * the ordinary JPEG and PNG readers. Text needs no payload reads. */
+        if (!header[9] && !memcmp(header, "APIC", 4) && picture_range(file, bytes, slice)) {
+            found = 1;
+            break; /* The first supported front picture owns this song. */
+        }
+    }
+close_file:
+    fclose(file);
+    /* A failed probe leaves the music and its text available as usual. */
+    return found;
 }
 
 /**
@@ -487,9 +600,13 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path) 
      * there is no slash, the question mark selects the original path
      * instead. */
     const char *name = strrchr(path, '/');
-    snprintf(info->title, sizeof(info->title), "%s", name ? name + 1 : path);
+    name = name ? name + 1 : path;
+    /* Use display copies only. The firmware still needs the exact bytes
+     * of the original Shift JIS filename when opening the song. */
+    music_filename(info->title, sizeof(info->title), name, strlen(name));
     const char *album = strrchr(folder, '/');
-    snprintf(info->album, sizeof(info->album), "%s", album ? album + 1 : folder);
+    album = album ? album + 1 : folder;
+    music_filename(info->album, sizeof(info->album), album, strlen(album));
 }
 
 /**
@@ -725,8 +842,8 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     fclose(file);
     /* A skip during tag parsing cancels this cache read too. A miss
      * still leaves the title usable. The independent startup walk can
-     * supply the picture later without reading these tags again. */
-    if (!extra) info->cover = cover_load(folder, cancelled);
+     * supply a folder picture or the picture belonging to this exact MP3. */
+    if (!extra) info->cover = cover_load(folder, info->format == AUDIO_MP3 ? path : NULL, cancelled);
     /* Opening the track is enough for success even when artwork is missing. */
     return 1;
 }

@@ -19,9 +19,9 @@
  * @brief Choose the example indicators for the current playback screen.
  *
  * The three numbers in each PspStatus are the headphone reading, HOLD and
- * volume, in that order. A playing song gives us a partly filled bar. At the
- * end we can see whether the bar reaches its full width and whether HOLD
- * appears. The default case checks the distinct Muted label.
+ * volume, in that order. A playing song gives us a partly filled bar. Pause to
+ * see the full bar and HOLD while the song is still visible. Finishing
+ * clears the queue and hides the meter. Ready checks the Muted label.
  *
  * @param hold Actual switch position, ignored for a repeatable preview.
  * @return Example readings chosen to match the current song status.
@@ -32,8 +32,8 @@ PspStatus __wrap_psp_status_read(int hold) {
     PlaybackState state = mp3_state();
     /* The piano frame uses a partial bar with the headphones plugged in. */
     if (state == PLAYBACK_PLAYING) return (PspStatus){1, 0, 18};
-    /* The last frame exercises the maximum width and a held switch. */
-    if (state == PLAYBACK_FINISHED) return (PspStatus){0, 1, PSP_VOLUME_STEPS};
+    /* Pause leaves the meter visible long enough to check the full bar and padlock. */
+    if (state == PLAYBACK_PAUSED) return (PspStatus){0, 1, PSP_VOLUME_STEPS};
     /* Ready and intermediate states show a muted speaker output. */
     return (PspStatus){0, 0, PSP_VOLUME_MUTED};
 }

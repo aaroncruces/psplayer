@@ -7,6 +7,8 @@
  * comes from the same read-only kernel service on the card and in PSPLink.
  * Only the way we reach that service differs.
  *
+ * Main connects the switch guard first, while the PSP power lock
+ * covers the initial load. End launch protection after the first frame.
  * Main connects once before the first album opens. The player borrows a
  * user function until the last screen update. The PSP routes that call
  * to the privileged reader. If startup fails, hide the unknown level and
@@ -15,7 +17,9 @@
  * The power callback also needs a short-lived link to the switch guard.
  * For example, when leaving HOLD, the callback reports the release even
  * if a dark screen has yet to redraw. The guard can then recognize a
- * quick POWER push. Either service can fail independently on the card.
+ * quick POWER push. Main and the audio worker also borrow the guard at
+ * the start and end of native decoder setup. Either service can fail
+ * independently on the card.
  */
 #include "psp_status.h"
 #include "psp_service.h"
@@ -27,9 +31,9 @@
 /* The PSPLink listening launcher starts the reader before our executable,
  * so that build can link its user call directly. The card loads it later. */
 #ifdef PSPLAYER_VOLUME_READER
-#include "volume_reader.h"
+#include "modules/system/volume_reader.h"
 #endif
-#include "codecs/power_guard.h"
+#include "modules/system/power_guard.h"
 #include "state/app_state.h"
 
 /* Main alone calls this function. NULL means nobody can supply a reading.
@@ -45,7 +49,7 @@ static PspService guard = PSP_SERVICE_EMPTY;
 static PspService adapter = PSP_SERVICE_EMPTY;
 static void (*poll_sound)(int); /* Borrowed on main only, until shutdown. */
 static _Atomic(GuardCall) guard_call;
-static atomic_uint borrowers; /* Normally zero, one during a callback. */
+static atomic_uint borrowers; /* Main, callback and audio can briefly overlap. */
 
 /**
  * @brief Report a power change without borrowing code past shutdown.
@@ -54,17 +58,23 @@ static atomic_uint borrowers; /* Normally zero, one during a callback. */
  * caller before reading the address. After main clears that address it
  * either sees the outstanding caller or knows a new call will see NULL.
  * The PSP can switch threads between any two of these atomic operations.
+ * Main can also finish or cancel a pending ordinary sleep. Send zero flags
+ * with these commands. The module can grant at most one replacement.
+ * @param operation GUARD_REPORT for notifications, otherwise a handoff command.
  * @param flags Power service bits, including HOLD and low battery.
- * @return One for a protected press. Zero leaves the normal sleep path.
+ * @return One on a protected report or successful arm or claim, otherwise zero.
  */
-int psp_status_guard(unsigned int flags) {
+int psp_status_guard(unsigned int flags, GuardOperation operation) {
     /* Reserve the code until its answer has been copied into a local. */
     atomic_fetch_add(&borrowers, 1);
     GuardCall report = atomic_load(&guard_call);
-    int ignored = report ? report(flags, atomic_load(&app_state.power_ms)) : 0;
+    /* A report needs the HOLD setting even on a system with no sound
+     * support. Commands pass their own number so Off still allows sleep. */
+    unsigned int option = operation == GUARD_REPORT ? atomic_load(&app_state.power_ms) : operation;
+    int accepted = report ? report(flags, option) : 0;
     atomic_fetch_sub(&borrowers, 1);
     /* No borrowed address is used after giving up the reservation. */
-    return ignored;
+    return accepted;
 }
 
 /**
@@ -77,6 +87,12 @@ int psp_status_guard(unsigned int flags) {
 void psp_status_shutdown(void) {
     /* Prevent new calls. If the callback still uses this code, leave
      * the pair to game exit. Never unload a live call or delay shutdown. */
+    /* Exiting during preparation must not leave a deferred switch with
+     * a PSPLink-owned guard that outlives this player. */
+    psp_status_guard(0, GUARD_CANCEL);
+    /* A wake interrupted by exit may still have an unused switch report. */
+    psp_status_guard(0, GUARD_END);
+    psp_status_guard(0, GUARD_CLEAR); /* Discard all four startup clocks on exit. */
     poll_sound = NULL;
     atomic_store(&guard_call, NULL);
     /* Only a completely idle adapter can safely disappear now. */
@@ -117,6 +133,8 @@ void psp_status_init(void) {
     read_volume = psplayer_system_volume;
     poll_sound = psplayer_guard_sound;
     atomic_store(&guard_call, psplayer_guard_switch);
+    /* Match card startup as soon as the linked service is reachable. */
+    psp_status_guard(0, GUARD_LAUNCH);
 #else
     /* This scratch space lives only until startup returns. Reserve enough
      * for the longest suffix, a possible slash and the final zero. */
@@ -147,6 +165,9 @@ void psp_status_init(void) {
             if (psp_service_start(&adapter, path, sceKernelLoadModule, &calls) && calls.power) {
                 poll_sound = calls.sound;
                 atomic_store(&guard_call, calls.power);
+                /* Arm before loading even the volume reader. Main can
+                 * then release the temporary launch lock on return. */
+                psp_status_guard(0, GUARD_LAUNCH);
             }
         }
         strcpy(suffix, longest);

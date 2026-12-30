@@ -788,7 +788,7 @@ int m4a_packet(FILE *index, FILE *data, M4aStream *stream, unsigned char *packet
 
 ## Functions in aac.c
 
-### [`aac_decode`](../src/codecs/aac.c#L54)
+### [`aac_decode`](../src/modules/codecs/aac.c#L54)
 
 Feed a 300-byte HE packet. The seven-byte prefix makes 307 bytes for
 the Media Engine. A result of 8,192 bytes on PSP or 2,048 pairs in
@@ -832,7 +832,7 @@ static int aac_decode(int16_t *output, unsigned int bytes) {
 
 </details>
 
-### [`module_start`](../src/codecs/aac.c#L96)
+### [`module_start`](../src/modules/codecs/aac.c#L96)
 
 Try Ao No Waltz at 48 kHz. Word 10 receives the 24 kHz core rate.
 Setting both option bytes in word 11 enables framed input and a full
@@ -891,7 +891,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`module_stop`](../src/codecs/aac.c#L151)
+### [`module_stop`](../src/modules/codecs/aac.c#L151)
 
 The audio worker has already drained the channel. A failed release leaves the module present so its context survives a cleanup retry.
 

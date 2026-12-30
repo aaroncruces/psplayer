@@ -6,6 +6,11 @@
  * Cross opens a folder. Swap confirm and back in [navigation] and the
  * same action comes from Circle. Draw the NAV_CONFIRM prompt to follow
  * the edit automatically. Menu and list controls share that section.
+ * Settings can also arm controls_listen() for one action. The next
+ * single button belongs to the prompt, even SELECT. Main calls
+ * controls_save() at normal exit. All changes stay on the main thread.
+ * The worker can call controls_check() on a separate scratch map.
+ * A failed inspection warns about the file without resetting a button.
  * The examples below use the original assignments.
  *
  * Main asks for one reading per turn, before changing screens. For example,
@@ -36,10 +41,10 @@ typedef enum control_role {
     NAV_CONFIRM, NAV_BACK, NAV_PLAY_PAUSE,
     NAV_STOP, NAV_UP, NAV_DOWN,
     NAV_PARENT, NAV_OPEN_FOLDER, NAV_TAB_LEFT,
-    NAV_TAB_RIGHT, NAV_CONTEXT, NAV_EXIT,
+    NAV_TAB_RIGHT, NAV_CONTEXT,
     PLAYER_PLAY_PAUSE, PLAYER_BACK, PLAYER_STOP,
     PLAYER_PREVIOUS, PLAYER_NEXT, PLAYER_TAB_LEFT,
-    PLAYER_TAB_RIGHT, PLAYER_CONTEXT, PLAYER_EXIT,
+    PLAYER_TAB_RIGHT, PLAYER_CONTEXT,
     CONTROL_ROLE_COUNT
 } ControlRole;
 
@@ -58,9 +63,19 @@ typedef enum control_button {
  * Call once on main before input, drawing or starting the file worker.
  * A missing file gets an editable copy if writable. A conflicting or
  * unknown key leaves the entire affected section on familiar defaults.
- * Neither saving a bookmark nor changing a preference touches this file.
+ * Keep the accepted bindings for comparison at normal exit.
  */
 void controls_load(void);
+
+/**
+ * @brief Check store/controls.ini on the worker without changing a key.
+ *
+ * Confirm and Play may both use Cross. Confirm and Back in the same
+ * group may not. The worker evaluates a temporary map with the same
+ * rules as startup, even if the listener has unsaved edits.
+ * @return One for a usable saved map, zero to identify this file in Settings.
+ */
+int controls_check(void);
 
 /**
  * @brief Choose the physical picture for an action on a particular screen.
@@ -68,9 +83,37 @@ void controls_load(void);
  * For a menu over the player use NAV_CONFIRM, even when the underlying
  * blue button uses PLAYER_PLAY_PAUSE. The two can have different keys.
  * @param role One of the named roles above, excluding CONTROL_ROLE_COUNT.
- * @return Physical button assigned at launch. No file or texture is opened.
+ * @return Physical button currently assigned. No file or texture is opened.
  */
 ControlButton controls_button(ControlRole role);
+
+/**
+ * @brief Give the next single game button to a Settings row.
+ *
+ * Call on main after the opening press has been handled. For example,
+ * listen for PLAYER_PLAY_PAUSE, then press Square. Stop inherits the
+ * old Play key. Press the original Play key instead to leave both alone.
+ * @param role Row in Navigation or Now Playing, excluding CONTROL_ROLE_COUNT.
+ */
+void controls_listen(ControlRole role);
+
+/**
+ * @brief Check whether Settings still needs its button prompt.
+ *
+ * A held opening key, HOLD and simultaneous presses cannot complete
+ * the assignment. Draw the prompt again if a background task repaints.
+ * @return One while waiting for a new key, zero during normal navigation.
+ */
+int controls_listening(void);
+
+/**
+ * @brief Save both lists to store/controls.ini on normal exit.
+ *
+ * Call on main after stopping file work. Returning every key to its
+ * original action leaves the listener's existing file untouched.
+ * @return One when unchanged or written, zero if the card failed.
+ */
+int controls_save(void);
 
 /** Each action gets one bit. Shifting 1 left by two places gives 4.
  * Combining that with 8 gives 12, so a single reading can ask Files to
@@ -85,10 +128,11 @@ typedef enum input_action {
     ACTION_STOP        = 1u << 6, /**< Stop and keep the selection for replay. */
     ACTION_PREVIOUS    = 1u << 7, /**< Request the preceding song in the queue. */
     ACTION_NEXT        = 1u << 8, /**< Request the following song in the queue. */
-    ACTION_EXIT        = 1u << 9, /**< Leave the app, even during startup. */
     ACTION_OPEN_FOLDER = 1u << 10, /**< Enter a directory without activating a song. */
     ACTION_TAB_RIGHT   = 1u << 11, /**< R moves to the tab on the right. */
-    ACTION_CONTEXT     = 1u << 12  /**< START requests the highlighted item's menu. */
+    ACTION_CONTEXT     = 1u << 12, /**< START requests the highlighted item's menu. */
+    ACTION_REMAPPED    = 1u << 13, /**< A new binding is already active. */
+    ACTION_KEPT        = 1u << 14  /**< The original button closed the prompt. */
 } InputAction;
 
 /** A successful reading can have zero actions and still report HOLD. */
@@ -129,7 +173,7 @@ HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now);
  * about whether the listener released a button. It also cancels any
  * switch change still being checked. HOLD blocks commands immediately.
  * The picture dims after 30 ms of consistent lock readings and returns
- * after 60 ms of consistent open readings. A held SELECT cannot exit on
+ * after 60 ms of consistent open readings. A held Cross cannot confirm on
  * release. Fresh presses work from the reading after the screen wakes.
  *
  * @param menu Nonzero when a context menu owns Cross and the arrows.

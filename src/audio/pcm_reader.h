@@ -41,8 +41,9 @@ void pcm_release(void);
  * Call from main only after the worker has ended. This includes the
  * ordinary decoder cleanup and the two standalone WMA services. For a
  * track change use pcm_release instead so the next WMA can reuse them.
+ * @return One when all owned services are released, zero to skip manual sleep.
  */
-void pcm_shutdown(void);
+int pcm_shutdown(void);
 
 /**
  * @brief Start one recording for 16-bit stereo output at 44.1 or 48 kHz.

@@ -1,6 +1,6 @@
 /**
  * @file cover.h
- * @brief Get a square cover for the selected song's folder.
+ * @brief Get a square picture for the selected album or MP3.
  *
  * A 1200 by 1200 cover.jpg can supply a 300 by 300 image during decoding.
  * The screen shows a 168-pixel square.
@@ -12,7 +12,12 @@
  * drawing code where to find the square. It does not give the caller another
  * copy. If there is no usable picture, the screen can draw the empty cover
  * instead. After library refresh, one pass tries cover.jpg, cover.jpeg and cover.png
- * in order. During that walk the worker has a separate scratch page.
+ * in order. If none works, try the front cover in each MP3 instead.
+ * Main calls cover_publish() after a track reply, before showing its title.
+ * During the walk the worker has a separate scratch page. Settings
+ * can restart the walk with cover_rebuild() to replace good files too.
+ * Main also calls cover_publish() for artwork replies so that replacing
+ * the current song's cover never overlaps a draw.
  * Album files stay untouched. The player keeps one page in RAM and
  * saves reusable rows under cache/artwork/ beside the executable.
  *
@@ -46,16 +51,17 @@
  * @brief Find the best available cover or report that the screen needs a
  *        placeholder.
  *
- * Call from the file thread. A second song in the same folder can keep
- * showing the finished picture because that lookup reads no new pixels.
+ * Call from the file thread. A second song can keep a shared folder
+ * picture without reading any pixels. Embedded pictures belong to one MP3.
  * Coming back after another album checks the file sizes and dates first.
  * A miss returns immediately. If the startup walk reaches this folder
  * later, cover_step() can supply the picture through a separate reply.
- * Before requesting a different folder, let the graphics chip finish and
- * clear the screen's reference to the picture. The new request can replace
- * every color at that address. The storage belongs to cover.c for the
- * life of the player, so callers never free it.
+ * For an MP3 without a folder cover, look up its full name. The worker
+ * stages new colors separately until main accepts the track reply.
+ * The display page belongs to cover.c for the life of the player. Callers
+ * never free it.
  *
+ * @param song Full path for an MP3, NULL for other formats. Borrowed for the call.
  * @param folder Nonempty folder path shorter than MUSIC_PATH_SIZE, valid for
  *        the whole call.
  * @param cancelled Address of the number main sets to 1 when a newer song
@@ -63,31 +69,53 @@
  * @return Address of the finished square, or NULL on cancellation or if
  *        no picture worked.
  */
-const TextureRegion *cover_load(const char *folder, const atomic_uint *cancelled);
+const TextureRegion *cover_load(const char *folder, const char *song, const atomic_uint *cancelled);
+
+/**
+ * @brief Accept or discard one complete set of cached colors between frames.
+ *
+ * Call on main after the file worker finishes a song or artwork job.
+ * A rapid skip can leave a complete picture for the wrong track. Pass zero
+ * then to discard its temporary rows. Never call during a worker read.
+ *
+ * @param accept Nonzero only while this track is still selected.
+ */
+void cover_publish(int accept);
 
 /** Main keeps scheduling short steps until DONE. WAIT means the current
  * album still needs memory, so let other jobs run before trying again. */
-typedef enum cover_progress { COVER_MORE, COVER_WAIT, COVER_DONE } CoverProgress;
+typedef enum cover_progress { COVER_MORE, COVER_WAIT, COVER_DONE, COVER_PARTIAL } CoverProgress;
 
 /**
  * @brief Give startup one turn on the file worker between user requests.
  *
- * Begin after the library has settled on its final album numbers. Keep the walk alive across song changes
- * and stop scheduling it after COVER_DONE. On a low memory reply, space
+ * Begin once the library has assigned final album numbers. Keep the walk
+ * alive across song changes and stop scheduling it after COVER_DONE. On a low memory reply, space
  * out retries. The caller can still queue a song immediately.
  *
  * @param cancelled Borrow main's request to yield to a newer job or exit.
  * @param[out] ready Borrowed screen square only if the selected album just
  *        gained a cover. NULL leaves the current song and picture alone.
- * @return Whether to continue, wait for RAM or finish for this launch.
+ * @return Continue, wait for RAM or finish. PARTIAL ends a manual pass with a warning.
  */
 CoverProgress cover_step(const atomic_uint *cancelled, const TextureRegion **ready);
 
 /**
- * @brief Release the startup walk when the file worker exits.
+ * @brief Force the next complete picture walk to regenerate healthy entries too.
  *
- * Call on the worker after any conversion returns. The scratch page can
- * go away while the display keeps its own picture. Safe after normal completion.
+ * Call once on main between jobs, after closing the previous walk.
+ * For example, replacing a JPEG with another of the same size and date
+ * normally leaves its cache valid. A rebuild reads the JPEG regardless.
+ * Playback can still borrow the old picture while conversion runs.
+ */
+void cover_rebuild(void);
+
+/**
+ * @brief Close the current folder and release the startup walk.
+ *
+ * Call on the worker when finished or on main once the worker is quiet
+ * before sleep. Releasing the temporary page leaves the displayed cover
+ * intact. A later turn can restart from the first album.
  */
 void cover_scan_close(void);
 

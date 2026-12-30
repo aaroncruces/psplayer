@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the MP3 player in a private Linux network namespace. PPSSPP's
 # debugger listens on every interface, so expose only a private loopback.
-# Usage: bash scripts/ppsspp-test.sh [--ffmpeg|--artwork|--mono|--wav|--flac|--opus|--vorbis|--ogg|--matroska|--webm|--atrac|--he-aac|--mp4|--mp4-mono|--adts-mono|--aac-mono|--adts|--aac|--wma|--formats|--missing-flac|--folders|--psp-music|--tabs|--controls|--library|--details|--playlists|--shuffle|--settings|--resume|--resume-cbr|--exit] [path/to/EBOOT.PBP]
+# Usage: bash scripts/ppsspp-test.sh [--ffmpeg|--japanese|--embedded|--artwork|--mono|--wav|--flac|--opus|--vorbis|--ogg|--matroska|--webm|--atrac|--he-aac|--mp4|--mp4-mono|--adts-mono|--aac-mono|--adts|--aac|--wma|--formats|--missing-flac|--folders|--psp-music|--tabs|--controls|--picker|--dark|--schwarzwalder|--schwarzwalder-black|--required|--integrity|--cache|--library|--details|--playlists|--shuffle|--settings|--resume|--resume-cbr|--exit] [path/to/EBOOT.PBP]
 # For one short, trusted fallback clip use --ffmpeg-file path/to/clip [EBOOT.PBP].
 # The default uses the one-song demo. The optional folder test creates
 # several files to exercise queue behavior. See specs/003-playback-tests.md.
@@ -18,7 +18,7 @@ case ${1:-} in
         clip=$(realpath -- "${2:?Supply a short local audio clip}")
         test -f "$clip" || { echo "Expected a regular file." >&2; exit 1; }
         shift 2 ;;
-    --artwork) mode=artwork; shift ;;
+    --japanese|--embedded|--artwork) mode=${1#--}; shift ;;
     --mono|--flac|--wav) mode=${1#--}; shift ;;
     --opus) mode=opus; shift ;;
     --vorbis) mode=vorbis; shift ;;
@@ -34,14 +34,14 @@ case ${1:-} in
     # Only the constant-rate file has an Info record for a direct jump.
     --resume) mode=resume; encoding=(-q:a 5); shift ;;
     --resume-cbr) mode=resume; encoding=(-b:a 320k); shift ;;
-    --tabs|--controls|--library|--details|--playlists|--shuffle|--settings) mode=${1#--}; shift ;;
+    --tabs|--controls|--picker|--dark|--schwarzwalder|--schwarzwalder-black|--required|--integrity|--cache|--library|--details|--playlists|--shuffle|--settings) mode=${1#--}; shift ;;
     --folders) mode=folders; shift ;;
     # Run the same playback and Back checks with only PSP/MUSIC present.
     --psp-music) mode=folders; music_path=PSP/MUSIC; shift ;;
     --exit) mode=exit; shift ;;
 esac
 eboot=$(realpath "${1:-release/EBOOT.PBP}")
-languages="$(dirname "$eboot")/languages"
+language="$(dirname "$eboot")/language"
 theme="$(dirname "$eboot")/themes/classic"
 services="$(dirname "$eboot")/codecs"
 artwork="$(dirname "$eboot")/codecs/artwork.prx"
@@ -52,8 +52,14 @@ done
 mkdir -p tmp/ppsspp-tests
 out=$(mktemp -d "$PWD/tmp/ppsspp-tests/run.XXXXXXXX")
 mkdir -p "$out/.ppsspp/$music_path"
-if [[ "$mode" == controls ]]; then
-    # Boot all three runs on the same silent song. A mapping error can
+if [[ "$mode" == required ]]; then
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    mkdir -p "$out/store"
+    printf '[session]\npath=ms0:/MUSIC/Saved.mp3\nseconds=29\n' > "$out/store/session.ini"
+    cp "$out/store/session.ini" "$out/original.ini"
+elif [[ "$mode" == controls || "$mode" == picker || "$mode" == dark || "$mode" == schwarzwalder* ]]; then
+    # Boot every controls run on the same silent song. A mapping error can
     # then be distinguished from an empty queue ignoring the Play button.
     cp "$eboot" "$out/EBOOT.PBP"
     eboot="$out/EBOOT.PBP"
@@ -63,7 +69,7 @@ if [[ "$mode" == controls ]]; then
     printf '[session]\npath=ms0:/MUSIC/Eve/One.mp3\nseconds=0\n' > "$out/store/session.ini"
     ffmpeg -nostdin -v error -f lavfi -i 'sine=duration=300:sample_rate=44100' \
         -ac 2 -b:a 64k "$music/Eve/One.mp3"
-elif [[ "$mode" == library ]]; then
+elif [[ "$mode" == library || "$mode" == cache || "$mode" == integrity ]]; then
     # Keep the test library and its cache in a disposable installation.
     cp "$eboot" "$out/EBOOT.PBP"
     eboot="$out/EBOOT.PBP"
@@ -74,6 +80,15 @@ elif [[ "$mode" == library ]]; then
         -ac 2 -b:a 64k "$music/Eve/One.mp3"
     cp "$music/Eve/One.mp3" "$music/Old/Two.mp3"
     printf 'Eve/One.mp3\n' > "$music/A.m3u8"
+    if [[ "$mode" == cache ]]; then
+        # Turbo can run several minutes during the menu sequence.
+        ffmpeg -nostdin -y -v error -f lavfi -i 'sine=duration=2400:sample_rate=44100' \
+            -ac 2 -b:a 64k "$music/Eve/One.mp3"
+        # Use two albums to distinguish a targeted repair from a full rebuild.
+        magick -size 32x32 xc:red "$music/Eve/cover.png"
+        magick -size 32x32 xc:blue "$music/Old/cover.png"
+        sha256sum "$music"/{Eve/One.mp3,Old/Two.mp3,A.m3u8} > "$out/sources"
+    fi
 elif [[ "$mode" == ffmpeg-file ]]; then
     # The desktop decoder gives us a reference length even when a container
     # reports no duration. Two signed 16-bit channels use four bytes per pair.
@@ -106,6 +121,55 @@ elif [[ "$mode" == ffmpeg ]]; then
     # This clip must end naturally so the next song opens without a skip.
     head -c 96000 "$music/03 Layer II.mp2" >"$music/05 Short.mp2"
     cp tests/fixtures/demo/track.mp3 "$music/06 Piano.mp3"
+elif [[ "$mode" == japanese ]]; then
+    # Turbo can return to Now Playing before the test presses R twice.
+    # Keep the title captures on the same tab in all four launches.
+    mkdir -p "$out/store"
+    printf '[display]\nreturn_seconds=0\n' > "$out/store/display.ini"
+    # Keep both tracks silent. Their filenames are UTF-8 on the emulator.
+    # The first tag is UTF-16 little endian, the second is UTF-8.
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    album="$out/.ppsspp/$music_path/音楽"
+    mkdir -p "$album"
+    ffmpeg -nostdin -v error -f lavfi -i anullsrc=r=44100:cl=stereo -t 160 -b:a 64k "$out/silent.mp3"
+    ffmpeg -nostdin -v error -i "$out/silent.mp3" -c copy -id3v2_version 3 \
+        -metadata title="勇者" -metadata artist="歌手" -metadata album="音楽" "$album/01 - 勇者.mp3"
+    ffmpeg -nostdin -v error -i "$out/silent.mp3" -c copy -id3v2_version 4 \
+        -metadata title="アイドル" -metadata artist="Singer" -metadata album="音楽" "$album/02 - アイドル.mp3"
+elif [[ "$mode" == embedded ]]; then
+    # Silent music lets us reuse these same MP3s on the console. Only
+    # their tags differ. Make the PNG large enough to test seven-bit sizes.
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    album="$out/.ppsspp/$music_path/Tags"
+    mkdir -p "$album"
+    magick -size 64x64 xc:red "$out/red.jpg"
+    magick -size 64x64 xc:blue "png24:$out/blue.png"
+    magick -size 64x64 xc:lime "png24:$album/cover.png"
+    ffmpeg -v error -nostdin -f lavfi -i anullsrc=r=44100:cl=stereo -t 150 -b:a 64k "$out/silent.mp3"
+    # Cover (back) is intentionally ineligible. Its song still plays.
+    for item in '1 3 red.jpg front' '2 4 blue.png front' '3 3 red.jpg back'; do
+        read -r number version picture side <<< "$item"
+        ffmpeg -v error -nostdin -i "$out/silent.mp3" -i "$out/$picture" -map 0:a -map 1:v \
+            -c copy -id3v2_version "$version" -metadata title="Sample $number" \
+            -metadata:s:v title="Sleeve" -metadata:s:v comment="Cover ($side)" "$album/$number.mp3"
+    done
+    # Declare just the first eight JPEG bytes. The rest of the valid
+    # picture still follows on disk. A reader that leaks past APIC would
+    # wrongly display red. The tag size and audio remain unchanged.
+    python3 - "$album" <<'PYTHON'
+from pathlib import Path
+import sys
+
+album = Path(sys.argv[1])
+song = bytearray((album / '1.mp3').read_bytes())
+frame = song.index(b'APIC')
+image = song.index(b'\xff\xd8\xff', frame)
+song[frame+4:frame+8] = (image + 8 - frame - 10).to_bytes(4, 'big')
+(album / '4.mp3').write_bytes(song)
+PYTHON
+    sha256sum "$album"/*.mp3 >"$out/originals"
 elif [[ "$mode" == artwork ]]; then
     # Multiple nested albums give the test time to start audio during
     # conversion. One extra folder has a picture but no song.
@@ -348,13 +412,13 @@ elif [[ ${mode%-mono} == aac || ${mode%-mono} == adts || ${mode%-mono} == mp4 ]]
             mv "$music/1 Test $hz.$suffix" "$out/"
         fi
     done
-    # Leave out ffmpeg.prx to check a missing fallback. ALAC still has
+    # The debugger removes FFmpeg after launch. ALAC still has
     # its own badge and must never be sent to the AAC hardware.
     ffmpeg -v error -nostdin -f lavfi -i 'sine=frequency=440:duration=1' -ac 2 -c:a alac "$music/2 Lossless.${suffix,,}"
     cp tests/fixtures/demo/track.mp3 "$music/3 Recovery.mp3"
 elif [[ "$mode" == wma ]]; then
-    # The emulator lacks the firmware ASF reader. Leave out the module
-    # so selecting a WMA must fail safely. An MP3 below it must still play.
+    # The emulator lacks the firmware ASF reader. With the module installed,
+    # selecting a WMA must fail safely. An MP3 below it must still play.
     cp "$eboot" "$out/EBOOT.PBP"
     eboot="$out/EBOOT.PBP"
     music="$out/.ppsspp/$music_path"
@@ -398,6 +462,14 @@ elif [[ "$mode" == formats || "$mode" == missing-flac ]]; then
             fi
         done
     done
+elif [[ "$mode" == exit ]]; then
+    # Turbo can finish the 94-second demo while we navigate two menu
+    # levels. Repeat the local recording in the private test folder so
+    # shutdown always has an active decoder to release.
+    cp "$eboot" "$out/EBOOT.PBP"
+    eboot="$out/EBOOT.PBP"
+    cp -R tests/fixtures/demo "$out/demo"
+    ffmpeg -nostdin -v error -y -stream_loop 9 -i tests/fixtures/demo/track.mp3 -c copy "$out/demo/track.mp3"
 elif [[ "$mode" != folders && "$mode" != tabs && "$mode" != details && "$mode" != playlists && "$mode" != shuffle && "$mode" != settings && "$mode" != resume ]]; then
     if [[ ! -f "$(dirname "$eboot")/demo/track.mp3" ]]; then
         cp "$eboot" "$out/EBOOT.PBP"
@@ -414,6 +486,12 @@ else
         -b:a 192k "$music/Album/First song.mp3"
     # In turbo mode a screenshot can take several simulated minutes.
     # Keep one song playing through both root waits and the fade.
+    if [[ "$mode" == folders ]]; then
+        # Keep Square mapped to Browse pause until the test enters
+        # Now Playing explicitly. The tabs test covers the idle fade.
+        mkdir -p "$out/store"
+        printf '[display]\nreturn_seconds=0\n' > "$out/store/display.ini"
+    fi
     duration=600
     if [[ "$mode" == tabs || "$mode" == details ]]; then duration=1800; fi
     ffmpeg -nostdin -v error -f lavfi -i "sine=frequency=440:duration=$duration:sample_rate=44100" \
@@ -476,44 +554,108 @@ return_seconds=0
     printf 'ID3\004\000\000\177\177\177\177' > "$music/Unsupported.mp3"
     printf 'invalid' > "$music/Wrong.mp3"
 fi
-# The emulator changes the working directory to the executable's folder.
-# The installed demo may deliberately omit the reader to test a cache hit.
-if [[ "$eboot" == "$out/EBOOT.PBP" && -f "$artwork" ]]; then
-    mkdir -p "$out/codecs"
-    cp "$artwork" "$out/codecs/"
-fi
-# Exercise the complete package on the ordinary tab test. Keep the
-# resume test without the reader to check graceful fallback as well.
-if [[ "$mode" == tabs || "$mode" == settings ]]; then
-    mkdir -p "$out/codecs"
-    cp "$services"/{wml,volume-reader,volume,power-guard,guard}.prx "$out/codecs/"
-fi
-# The third shuffle launch reads the Spanish dictionary. Keep resume
-# without the language files to exercise built-in English as well.
-if [[ "$mode" == tabs || "$mode" == settings || "$mode" == shuffle || "$mode" == details ]]; then
-    mkdir -p "$out/languages"
-    cp "$languages"/{en,es}.ini "$out/languages/"
-fi
-# Copy the same per-tab files as the PSP, including incomplete test themes.
-# The debugger also uses these copies to verify their VRAM locations.
-for atlas in "$theme/buttons.rgba4444" "$theme/symbols.rgba4444" "$theme/formats.rgba4444" "$theme/"*.rgb565 "$theme/colors.rgba8888"; do
-    if [[ -f "$atlas" ]]; then
-        mkdir -p "$out/themes/classic"
-        cp "$atlas" "$out/themes/classic/"
-    fi
-done
+# Every ordinary launch gets the same required files as a card install.
+# Missing-module playback tests remove a copy only after startup.
+mkdir -p "$out/codecs" "$out/themes" "$out/language"
+cp "$services"/*.prx "$out/codecs/"
+cp -R "$theme" "$out/themes/"
+cp -R "$language"/. "$out/language/"
+cp -R "$(dirname "$services")/licenses" "$out/"
 echo "Test screenshots and log in $out"
-# Relaunch the same private installation to read the file actually saved
-# by SELECT. A silent second launch also checks that a saved INI can
-# be opened and closed without rewriting the bookmark.
 runs=("$mode")
-if [[ "$mode" == controls ]]; then runs=(controls controls-circle controls-conflict); fi
+if [[ "$mode" == picker ]]; then
+    # Turbo can finish a five-minute tone before the third screenshot.
+    # Extend the private test stream without encoding the same tone again.
+    ffmpeg -nostdin -v error -stream_loop 11 -i "$music/Eve/One.mp3" -c copy "$out/long.mp3"
+    mv "$out/long.mp3" "$music/Eve/One.mp3"
+    # Use the same four folders as a full install. On restart use the
+    # settings written by the player, with only the language changed.
+    cp -R "$(dirname "$theme")"/{dark_mode,schwarzwalder,schwarzwalder_black} "$out/themes/"
+    runs=(library-picker library-picker-reload)
+fi
+if [[ "$mode" == dark || "$mode" == schwarzwalder* ]]; then
+    design=${mode//-/_}
+    if [[ "$mode" == dark ]]; then design=dark_mode; fi
+    cp -R "$(dirname "$theme")/$design" "$out/themes/"
+    printf '[theme]\nactive=%s\n' "$design" > "$out/store/settings.ini"
+    cp "$music/Eve/One.mp3" "$music/Eve/Two.mp3"
+    cp tests/fixtures/demo/cover.jpg "$music/Eve/"
+    runs=("library-$mode-en" "library-$mode-es" "library-$mode-fallback")
+fi
+if [[ "$mode" == required ]]; then
+    runs=(library-noEnglish library-noClassic library-noHeader library-noFlac library-noGuard library-restored)
+fi
+if [[ "$mode" == integrity ]]; then
+    # Damage only the inactive dictionary. The player must check it
+    # even though startup uses the complete English file.
+    sed -i '/^settings=/d' "$out/language/dictionary/es.ini"
+    runs=(library-integrity)
+fi
+if [[ "$mode" == controls ]]; then runs=(controls controls-circle controls-remap controls-reload controls-conflict); fi
+if [[ "$mode" == cache ]]; then runs=(library-cold library-rebuild library-warm library-delta library-repair-page library-failure); fi
 if [[ "$mode" == library ]]; then runs=(library library-change library-same library-full library-backup library-repair); fi
 if [[ "$mode" == details ]]; then runs=(details details-es); fi
 if [[ "$mode" == shuffle ]]; then runs=(shuffle shuffle-restore shuffle-one); fi
 if [[ "$mode" == settings ]]; then runs=(settings settings-off settings-15 settings-language settings-spanish settings-begin settings-empty settings-first); fi
 if [[ "$mode" == resume ]]; then runs=(resume-import resume-silent resume resume-end resume-empty); fi
+if [[ "$mode" == embedded ]]; then runs=(embedded-folder embedded-tracks embedded-cache embedded-broken); fi
+if [[ "$mode" == japanese ]]; then runs=(japanese japanese-tags japanese-missing japanese-broken); fi
 for run in "${runs[@]}"; do
+# Only the first launch has a Japanese folder. On the second, leave
+# just the tags in Japanese and supply the font after Browse opens.
+# Keep every original outside its normal location for just one launch.
+case "$run" in
+    library-picker-reload)
+        printf '[language]\nchoice=es\n' > "$out/store/language.ini" ;;
+    library-dark-es|library-schwarzwalder*-es)
+        printf '[language]\nchoice=es\n' > "$out/store/language.ini"
+        touch -t 200101010101 "$out/cache/themes/$design/"*.key ;;
+    library-dark-fallback|library-schwarzwalder*-fallback)
+        # Leave a healthy cache behind. An incomplete optional theme
+        # must still use Classic for both its pictures and its text.
+        printf '[language]\nchoice=en\n' > "$out/store/language.ini"
+        mv "$out/themes/$design/icons/song.png" "$out/absent.png" ;;
+    library-noEnglish) mv "$out/language/dictionary/en.ini" "$out/english" ;;
+    library-noClassic)
+        mv "$out/english" "$out/language/dictionary/en.ini"
+        printf '[language]\nchoice=es\n' > "$out/store/language.ini"
+        mv "$out/themes/classic" "$out/classic" ;;
+    library-noHeader)
+        mv "$out/classic" "$out/themes/classic"
+        mv "$out/themes/classic/backgrounds/now_playing_header.png" "$out/header" ;;
+    library-noFlac)
+        mv "$out/header" "$out/themes/classic/backgrounds/now_playing_header.png"
+        printf '[language]\nchoice=en\n' > "$out/store/language.ini"
+        mv "$out/codecs/flac.prx" "$out/flac" ;;
+    library-noGuard)
+        mv "$out/flac" "$out/codecs/flac.prx"
+        mv "$out/codecs/power-guard.prx" "$out/guard" ;;
+    library-restored)
+        mv "$out/guard" "$out/codecs/power-guard.prx"
+        # A selected drawing is optional. Its normal counterpart remains.
+        mv "$out/themes/classic/icons/folder_selected.png" "$out/alternate" ;;
+esac
+if [[ "$run" == japanese-tags ]]; then
+    mv "$album/01 - 勇者.mp3" "$album/01.mp3"
+    mv "$album/02 - アイドル.mp3" "$album/02.mp3"
+    mv "$album" "$out/.ppsspp/$music_path/Album"
+    # The old index can briefly show 音楽 at startup, which correctly
+    # requests the pack. Use a fresh index for the Latin-only check.
+    mv "$out/cache/library.dat" "$out/first-library.dat"
+    mv "$out/language/fonts/shinonome14.bin" "$out/late.bin"
+    sed -i 's/^now_playing=.*/now_playing=Listening/' "$out/language/dictionary/en.ini"
+elif [[ "$run" == japanese-broken ]]; then
+    # Keep the right length but damage the first record.
+    cp "$out/late.bin" "$out/language/fonts/shinonome14.bin"
+    printf 'x' | dd of="$out/language/fonts/shinonome14.bin" conv=notrunc status=none
+fi
+# Keep the same album and cache. A damaged cover should yield to the
+# same two song pictures as a missing cover. Check all MP3s after each run.
+if [[ "$run" == embedded-tracks ]]; then
+    mv "$album/cover.png" "$out/green.png"
+elif [[ "$run" == embedded-broken ]]; then
+    printf 'damaged' >"$album/cover.png"
+fi
 # Change the real filenames between launches. A full scan must notice
 # a same-count rename, ignore an incomplete walk and recover a bad cache.
 if [[ "$run" == controls-circle ]]; then
@@ -521,9 +663,28 @@ if [[ "$run" == controls-circle ]]; then
     cmp src/store/controls.ini "$out/store/controls.ini"
     sed 's/=CROSS$/=SWAP/;s/=CIRCLE$/=CROSS/;s/=SWAP$/=CIRCLE/' \
         src/store/controls.ini > "$out/store/controls.ini"
+elif [[ "$run" == controls-reload ]]; then
+    # Check the same edited bindings under the Spanish labels.
+    printf '[language]\nchoice=es\n' > "$out/store/language.ini"
 elif [[ "$run" == controls-conflict ]]; then
+    printf '[language]\nchoice=en\n' > "$out/store/language.ini"
     # Both navigation actions claim Circle. Playback remains customized.
     printf '[navigation]\nconfirm=CIRCLE\nback=CIRCLE\n[now_playing]\nplay_pause=SQUARE\nstop=CROSS\n' > "$out/store/controls.ini"
+elif [[ "$mode" == cache && "$run" != library-cold ]]; then
+    # Old timestamps make a rewrite visible even on a two-second FAT clock.
+    touch -t 200101010101 "$out/cache/package.key" "$out/cache/library.dat" "$out/cache/artwork/"*.art "$out/cache/themes/classic/"*
+    stat -c %Y "$out/cache/library.dat" > "$out/stamp"
+    if [[ "$run" == library-delta ]]; then
+        magick -size 50x50 xc:green "$music/Old/cover.png"
+        cp "$theme/backgrounds/menu_selected.png" "$out/themes/classic/backgrounds/menu_normal.png"
+    elif [[ "$run" == library-repair-page ]]; then
+        # A damaged page with exactly the right size must still be repaired.
+        printf 'xx' | dd of="$out/cache/themes/classic/symbols.rgba4444" conv=notrunc status=none
+    elif [[ "$run" == library-failure ]]; then
+        cp "$theme/backgrounds/menu_normal.png" "$out/themes/classic/backgrounds/menu_normal.png"
+        # A directory in place of a temporary file simulates a failed write.
+        mkdir "$out/cache/artwork/pending.tmp"
+    fi
 elif [[ "$run" == library-change ]]; then
     mv "$music/Old" "$music/New"
     mv "$music/A.m3u8" "$music/B.m3u"
@@ -589,4 +750,7 @@ if [[ "$3" == folders || "$3" == playlists || "$3" == tabs || "$3" == opus || "$
 if [[ "$3" == resume* || "$3" == settings* || "$3" == tabs || "$3" == controls* || "$3" == library* || "$3" == details || "$3" == playlists || "$3" == shuffle* ]]; then limit=240; fi
 timeout "$limit" node tests/ppsspp-navigation.mjs "$1" "$3"
 TEST
+if [[ "$run" == library-no* ]]; then cmp "$out/original.ini" "$out/store/session.ini"; fi
+if [[ "$mode" == cache ]]; then sha256sum --check --quiet "$out/sources"; fi
+if [[ "$mode" == embedded ]]; then sha256sum --check --quiet "$out/originals"; fi
 done

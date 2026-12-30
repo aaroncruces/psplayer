@@ -29,7 +29,7 @@ async function request(event, fields = {}) {
 
 ## Reading a stable screen
 
-[`capture`](../../tests/ppsspp-navigation.mjs#L46) reads the prototype's two
+[`capture`](../../tests/ppsspp-navigation.mjs#L83) reads the prototype's two
 framebuffers. Each row stores 512 pixels, of which 480 are visible. Each pixel
 uses four bytes. The emulator can pause while the CPU is drawing part of the
 menu, so we compare both buffers across successive samples and accept a stable

@@ -21,10 +21,11 @@ speakers=6690707b9e95de1dacc6f6ad1c1c89e389675606be9ff4e0789ea25267bc6654
 for app in psplayer psplayer-preview; do
     # Place each PRX alongside the demo so both get the same music.
     cp "tmp/$app.prx" "$work/"
-    bash scripts/ppsspp-test.sh "$work/$app.prx" | tee "$work/$app.log"
+    YAPMP_TEST_METER=1 bash scripts/ppsspp-test.sh "$work/$app.prx" | tee "$work/$app.log"
     run=$(sed -n 's/^Test screenshots and log in //p' "$work/$app.log")
     index=0
-    for frame in ready playing finished; do
+    # Finished clears the queue. The navigation test checks that full frame.
+    for frame in ready playing paused; do
         expected=$speakers
         if [[ $app == psplayer-preview ]]; then expected=${preview[index]}; fi
         # Compare the three color channels, independent of PNG metadata.

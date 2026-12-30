@@ -34,7 +34,9 @@ int now_playing_poll(int hold);
  *
  * Send each press once. A zero result can still mean the player received a
  * command. Main checks playback separately and draws when that command
- * actually changes the state.
+ * actually changes the state. From Ready or Pause a successful skip
+ * selects a silent song and updates the in-memory exit bookmark.
+ * A blocked skip leaves the old selection and pause intact.
  *
  * @param action One Now Playing action from controls_read().
  * @return 1 for navigation or a changed selection. Main detects playback changes.

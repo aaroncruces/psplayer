@@ -203,7 +203,7 @@ AudioHeader audio_ogg(FILE *file, OggComments *comments) {
 
 </details>
 
-### [`ogg_length`](../src/audio/track_info.c#L351)
+### [`ogg_length`](../src/audio/track_info.c#L464)
 
 Start with a three-minute recording at 48 kHz. Its last page should report 8,640,000 pairs. The reader works backwards in 4 KiB windows. The 26 extra bytes let a 27-byte header straddle the join. Without the end marker, the clock stays unknown.
 
@@ -259,7 +259,7 @@ static uint64_t ogg_length(FILE *file, unsigned int serial) {
 
 </details>
 
-### [`ogg_details`](../src/audio/track_info.c#L410)
+### [`ogg_details`](../src/audio/track_info.c#L523)
 
 The first music page after identification can contain several packets. Lengths 255, 12 and 90 put the first boundary at 267 bytes. For Vorbis, skip its seven-byte signature and give the remaining 260 bytes to the FLAC comment reader. OpusTags takes eight bytes, leaving 259. A missing artist leaves the normal fallback.
 
@@ -289,7 +289,7 @@ static uint64_t ogg_details(TrackInfo *info, FILE *file, OggComments comments, S
 
 </details>
 
-### [`vorbis_open`](../src/codecs/ogg.c#L250)
+### [`vorbis_open`](../src/modules/codecs/ogg.c#L250)
 
 Select a song saved at 00:05. At 44.1 kHz the first wanted pair is 220,500. For Ogg, libvorbisfile finds that pair from the page positions and rejects a bookmark past the end. For Matroska, [movie_decode](matroska.md#movie_decode) counts overlap while reading packets. A bookmark beyond the end fails during that read.
 
@@ -339,7 +339,7 @@ static int vorbis_open(const char *path, unsigned int second) {
 
 </details>
 
-### [`vorbis_read`](../src/codecs/ogg.c#L299)
+### [`vorbis_read`](../src/modules/codecs/ogg.c#L299)
 
 One bank holds 1,024 pairs or 4,096 bytes. If the first call gives 512 bytes, ask for up to 3,584 more in the same bank. A damaged packet returns an error so the player cannot mistake it for permission to advance.
 
@@ -371,7 +371,7 @@ static int vorbis_read(int16_t *output) {
 
 </details>
 
-### [`vorbis_command`](../src/codecs/ogg.c#L333)
+### [`vorbis_command`](../src/modules/codecs/ogg.c#L333)
 
 Follow one press of Stop. After the last block drains, the worker calls Close. The command switches to this module's data, closes the stream once and restores the worker's global pointer before returning.
 
@@ -406,7 +406,7 @@ static int vorbis_command(CodecCommand command, const char *path,
 
 </details>
 
-### [`module_start`](../src/codecs/ogg.c#L367)
+### [`module_start`](../src/modules/codecs/ogg.c#L367)
 
 A compatible startup message points at a slot in the player. Filling that slot gives the worker a callable address. A missing slot or different version fails before the module creates a heap.
 
@@ -427,7 +427,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`module_stop`](../src/codecs/ogg.c#L387)
+### [`module_stop`](../src/modules/codecs/ogg.c#L387)
 
 A paused file still owns decoder memory. Stop refuses to unload until Close releases that file. After the runtime returns its heap the PSP can unload the module.
 

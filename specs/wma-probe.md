@@ -291,7 +291,7 @@ Start at [main](#main) in the ordinary program. Follow the small call to
 [psplayer_wma_boot_result](#psplayer_wma_boot_result) into the helper. All the file
 reading and sample counting happens back in the ordinary program.
 
-### [`module_start`](../tests/psplink/wma_helper.c#L38)
+### [`module_start`](../src/modules/system/wma_helper.c#L38)
 
 Loading the helper requests mode 3 once on the startup thread. On a different firmware the check rejects the module before the driver call.
 
@@ -312,7 +312,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`psplayer_wma_boot_result`](../tests/psplink/wma_helper.c#L56)
+### [`psplayer_wma_boot_result`](../src/modules/system/wma_helper.c#L56)
 
 The number 3 selects a Media Engine mode. The separate number 0x1005 tells the audio library which type of compressed sound it will receive. The caller cannot choose another driver operation.
 
@@ -328,7 +328,7 @@ int psplayer_wma_boot_result(void) {
 
 </details>
 
-### [`module_stop`](../tests/psplink/wma_helper.c#L71)
+### [`module_stop`](../src/modules/system/wma_helper.c#L71)
 
 The reader owns every file and sample. By the time PSPLink removes this helper, there is no reader thread inside it to stop.
 
@@ -667,7 +667,7 @@ done:
 
 ### [`draw_song`](../tests/psplink/wma_probe.c#L318)
 
-Press Cross on Kaizin. The picture retains its album and title while the action becomes Pause. At 30 seconds of a 59-second song, the progress bar fills 176 of 348 pixels. The pointer to the selected song also gives its place in the album.
+Press Cross on Kaizin. The picture retains its album and title while the action becomes Pause. At 30 seconds of a 59-second song, the progress bar fills 176 of 348 pixels. The pointer to the selected song also gives its place in the album. The last call passes `NULL` because the test has no menu to draw on top of the song. The player can supply a drawing function there when START opens a menu.
 
 <details>
 <summary>Read the full function</summary>
@@ -735,7 +735,7 @@ static void draw_song(const Track *track, unsigned int seconds, int paused, int 
     framebuffer_text(19, 257, "WMA playback test", gray);
     framebuffer_icon(ICON_SELECT, 417, 261);
     framebuffer_text(439, 257, "Exit", gray);
-    framebuffer_swap_buffers();
+    framebuffer_swap_buffers(NULL); /* The probe has no menu to draw over the song. */
 }
 ```
 

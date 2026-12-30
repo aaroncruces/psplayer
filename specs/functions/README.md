@@ -1,5 +1,6 @@
 # Function index
 
+Follow [a Japanese filename from the card to the screen](../japanese.md#function-walkthrough).
 Start with the [background library refresh](../library-refresh.md#function-review).
 Try [opening an album or mix](../playlist.md#function-review) in Playlist.
 Start with an action you recognize. Each link below opens one explanation.
@@ -27,6 +28,9 @@ Expand **Read the full function** to see the code alongside it.
 See [how two .ogg songs reach different decoders](../opus-playback.md#from-cross-to-sound).
 
 ### Where do I look next?
+
+Use the [module map](../architecture.md#where-to-find-loadable-modules)
+to trace a cover, a song or a HOLD press from its C file to the PRX on the PSP.
 
 | Question | Follow this example |
 | --- | --- |
@@ -96,91 +100,99 @@ next iteration.
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`service_sleep`](../003-now-playing.md#service_sleep) | [L86](../../src/main.c#L86) | — |
-| [`update_current_screen`](../003-now-playing.md#update_current_screen) | [L173](../../src/main.c#L173) | — |
-| [`render_current_screen`](../003-now-playing.md#render_current_screen) | [L348](../../src/main.c#L348) | — |
-| [`render_art_status`](../003-now-playing.md#render_art_status) | [L305](../../src/main.c#L305) | — |
-| [`main`](../003-now-playing.md#main) | [L394](../../src/main.c#L394) | — |
+| [`service_sleep`](../003-now-playing.md#service_sleep) | [L101](../../src/main.c#L101) | — |
+| [`installation_problem`](../integrity.md#installation_problem) | [L421](../../src/main.c#L421) | — |
+| [`require_repair`](../integrity.md#require_repair) | [L444](../../src/main.c#L444) | — |
+| [`update_current_screen`](../003-now-playing.md#update_current_screen) | [L198](../../src/main.c#L198) | — |
+| [`render_current_screen`](../003-now-playing.md#render_current_screen) | [L379](../../src/main.c#L379) | — |
+| [`render_art_status`](../003-now-playing.md#render_art_status) | [L344](../../src/main.c#L344) | — |
+| [`main`](../003-now-playing.md#main) | [L517](../../src/main.c#L517) | — |
 
 ### `src/audio/folder_queue.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`folder_queue_scan_target`](../002-folder-playback.md#folder_queue_scan_target) | [L91](../../src/audio/folder_queue.c#L91) | [L42](../../src/audio/folder_queue.h#L42) |
-| [`folder_queue_current`](../playlist.md#folder_queue_current) | [L76](../../src/audio/folder_queue.c#L76) | [L31](../../src/audio/folder_queue.h#L31) |
-| [`folder_queue_prepare_demo`](../003-now-playing.md#folder_queue_prepare_demo) | [L113](../../src/audio/folder_queue.c#L113) | [L53](../../src/audio/folder_queue.h#L53) |
-| [`folder_queue_path`](../002-folder-playback.md#folder_queue_path) | [L135](../../src/audio/folder_queue.c#L135) | [L71](../../src/audio/folder_queue.h#L71) |
-| [`play_track`](../002-folder-playback.md#play_track) | [L164](../../src/audio/folder_queue.c#L164) | — |
-| [`folder_queue_play`](../003-now-playing.md#folder_queue_play) | [L211](../../src/audio/folder_queue.c#L211) | [L61](../../src/audio/folder_queue.h#L61) |
-| [`folder_queue_matches`](../002-folder-playback.md#folder_queue_matches) | [L228](../../src/audio/folder_queue.c#L228) | [L84](../../src/audio/folder_queue.h#L84) |
-| [`folder_queue_select`](../002-folder-playback.md#folder_queue_select) | [L265](../../src/audio/folder_queue.c#L265) | [L97](../../src/audio/folder_queue.h#L97) |
-| [`folder_queue_start`](../002-folder-playback.md#folder_queue_start) | [L301](../../src/audio/folder_queue.c#L301) | [L112](../../src/audio/folder_queue.h#L112) |
-| [`folder_queue_skip`](../002-folder-playback.md#folder_queue_skip) | [L338](../../src/audio/folder_queue.c#L338) | [L130](../../src/audio/folder_queue.h#L130) |
-| [`folder_queue_clear`](../playlist.md#folder_queue_clear) | [L386](../../src/audio/folder_queue.c#L386) | [L140](../../src/audio/folder_queue.h#L140) |
-| [`private_order`](../playlist-menu.md#private_order) | [L405](../../src/audio/folder_queue.c#L405) | — |
-| [`folder_queue_add_local`](../playlist-menu.md#folder_queue_add_local) | [L448](../../src/audio/folder_queue.c#L448) | [L153](../../src/audio/folder_queue.h#L153) |
-| [`folder_queue_extend`](../playlist-menu.md#folder_queue_extend) | [L479](../../src/audio/folder_queue.c#L479) | [L164](../../src/audio/folder_queue.h#L164) |
-| [`folder_queue_remove`](../playlist-menu.md#folder_queue_remove) | [L518](../../src/audio/folder_queue.c#L518) | [L176](../../src/audio/folder_queue.h#L176) |
-| [`swap_songs`](../playlist-menu.md#swap_songs) | [L557](../../src/audio/folder_queue.c#L557) | — |
-| [`folder_queue_shuffle`](../playlist-menu.md#folder_queue_shuffle) | [L576](../../src/audio/folder_queue.c#L576) | [L188](../../src/audio/folder_queue.h#L188) |
+| [`folder_queue_scan_target`](../002-folder-playback.md#folder_queue_scan_target) | [L95](../../src/audio/folder_queue.c#L95) | [L44](../../src/audio/folder_queue.h#L44) |
+| [`folder_queue_current`](../playlist.md#folder_queue_current) | [L80](../../src/audio/folder_queue.c#L80) | [L33](../../src/audio/folder_queue.h#L33) |
+| [`folder_queue_prepare_demo`](../003-now-playing.md#folder_queue_prepare_demo) | [L117](../../src/audio/folder_queue.c#L117) | [L55](../../src/audio/folder_queue.h#L55) |
+| [`folder_queue_path`](../002-folder-playback.md#folder_queue_path) | [L139](../../src/audio/folder_queue.c#L139) | [L73](../../src/audio/folder_queue.h#L73) |
+| [`request_details`](../002-folder-playback.md#request_details) | [L163](../../src/audio/folder_queue.c#L163) | — |
+| [`play_track`](../002-folder-playback.md#play_track) | [L193](../../src/audio/folder_queue.c#L193) | — |
+| [`folder_queue_play`](../003-now-playing.md#folder_queue_play) | [L229](../../src/audio/folder_queue.c#L229) | [L63](../../src/audio/folder_queue.h#L63) |
+| [`folder_queue_matches`](../002-folder-playback.md#folder_queue_matches) | [L246](../../src/audio/folder_queue.c#L246) | [L86](../../src/audio/folder_queue.h#L86) |
+| [`folder_queue_select`](../002-folder-playback.md#folder_queue_select) | [L283](../../src/audio/folder_queue.c#L283) | [L99](../../src/audio/folder_queue.h#L99) |
+| [`folder_queue_start`](../002-folder-playback.md#folder_queue_start) | [L319](../../src/audio/folder_queue.c#L319) | [L114](../../src/audio/folder_queue.h#L114) |
+| [`folder_queue_skip`](../002-folder-playback.md#folder_queue_skip) | [L359](../../src/audio/folder_queue.c#L359) | [L133](../../src/audio/folder_queue.h#L133) |
+| [`folder_queue_clear`](../playlist.md#folder_queue_clear) | [L421](../../src/audio/folder_queue.c#L421) | [L143](../../src/audio/folder_queue.h#L143) |
+| [`private_order`](../playlist-menu.md#private_order) | [L440](../../src/audio/folder_queue.c#L440) | — |
+| [`folder_queue_add_local`](../playlist-menu.md#folder_queue_add_local) | [L483](../../src/audio/folder_queue.c#L483) | [L156](../../src/audio/folder_queue.h#L156) |
+| [`folder_queue_extend`](../playlist-menu.md#folder_queue_extend) | [L514](../../src/audio/folder_queue.c#L514) | [L167](../../src/audio/folder_queue.h#L167) |
+| [`folder_queue_remove`](../playlist-menu.md#folder_queue_remove) | [L553](../../src/audio/folder_queue.c#L553) | [L179](../../src/audio/folder_queue.h#L179) |
+| [`swap_songs`](../playlist-menu.md#swap_songs) | [L592](../../src/audio/folder_queue.c#L592) | — |
+| [`folder_queue_shuffle`](../playlist-menu.md#folder_queue_shuffle) | [L611](../../src/audio/folder_queue.c#L611) | [L191](../../src/audio/folder_queue.h#L191) |
 
 ### `src/audio/mp3_player.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`wait_for_playback`](../playback-review.md#wait_for_playback) | [L78](../../src/audio/mp3_player.c#L78) | — |
-| [`output_track`](../playback-review.md#output_track) | [L116](../../src/audio/mp3_player.c#L116) | — |
-| [`recover_position`](../playback-review.md#recover_position) | [L190](../../src/audio/mp3_player.c#L190) | — |
-| [`audio_thread`](../playback-review.md#audio_thread) | [L233](../../src/audio/mp3_player.c#L233) | — |
-| [`collect_worker`](../playback-review.md#collect_worker) | [L301](../../src/audio/mp3_player.c#L301) | — |
-| [`start_worker`](../playback-review.md#start_worker) | [L321](../../src/audio/mp3_player.c#L321) | — |
-| [`mp3_update`](../playback-review.md#mp3_update) | [L369](../../src/audio/mp3_player.c#L369) | [L73](../../src/audio/mp3_player.h#L73) |
-| [`mp3_stop`](../playback-review.md#mp3_stop) | [L421](../../src/audio/mp3_player.c#L421) | [L63](../../src/audio/mp3_player.h#L63) |
-| [`mp3_shutdown`](../playback-review.md#mp3_shutdown) | [L471](../../src/audio/mp3_player.c#L471) | [L93](../../src/audio/mp3_player.h#L93) |
-| [`mp3_prepare_sleep`](../playback-review.md#mp3_prepare_sleep) | [L445](../../src/audio/mp3_player.c#L445) | [L83](../../src/audio/mp3_player.h#L83) |
-| [`mp3_play`](../playback-review.md#mp3_play) | [L500](../../src/audio/mp3_player.c#L500) | [L44](../../src/audio/mp3_player.h#L44) |
-| [`mp3_toggle_pause`](../playback-review.md#mp3_toggle_pause) | [L548](../../src/audio/mp3_player.c#L548) | [L54](../../src/audio/mp3_player.h#L54) |
-| [`mp3_state`](../playback-review.md#mp3_state) | [L572](../../src/audio/mp3_player.c#L572) | [L104](../../src/audio/mp3_player.h#L104) |
-| [`mp3_seconds`](../playback-review.md#mp3_seconds) | [L586](../../src/audio/mp3_player.c#L586) | [L116](../../src/audio/mp3_player.h#L116) |
-| [`mp3_name`](../playback-review.md#mp3_name) | [L607](../../src/audio/mp3_player.c#L607) | [L128](../../src/audio/mp3_player.h#L128) |
+| [`wait_for_playback`](../playback-review.md#wait_for_playback) | [L100](../../src/audio/mp3_player.c#L100) | — |
+| [`output_track`](../playback-review.md#output_track) | [L137](../../src/audio/mp3_player.c#L137) | — |
+| [`recover_position`](../playback-review.md#recover_position) | [L220](../../src/audio/mp3_player.c#L220) | — |
+| [`audio_thread`](../playback-review.md#audio_thread) | [L262](../../src/audio/mp3_player.c#L262) | — |
+| [`collect_worker`](../playback-review.md#collect_worker) | [L329](../../src/audio/mp3_player.c#L329) | — |
+| [`start_worker`](../playback-review.md#start_worker) | [L358](../../src/audio/mp3_player.c#L358) | — |
+| [`mp3_update`](../playback-review.md#mp3_update) | [L424](../../src/audio/mp3_player.c#L424) | [L77](../../src/audio/mp3_player.h#L77) |
+| [`mp3_stop`](../playback-review.md#mp3_stop) | [L481](../../src/audio/mp3_player.c#L481) | [L67](../../src/audio/mp3_player.h#L67) |
+| [`mp3_shutdown`](../playback-review.md#mp3_shutdown) | [L523](../../src/audio/mp3_player.c#L523) | [L98](../../src/audio/mp3_player.h#L98) |
+| [`mp3_wake`](../playback-review.md#mp3_wake) | [L606](../../src/audio/mp3_player.c#L606) | [L111](../../src/audio/mp3_player.h#L111) |
+| [`mp3_prepare_sleep`](../playback-review.md#mp3_prepare_sleep) | [L501](../../src/audio/mp3_player.c#L501) | [L87](../../src/audio/mp3_player.h#L87) |
+| [`mp3_play`](../playback-review.md#mp3_play) | [L555](../../src/audio/mp3_player.c#L555) | [L47](../../src/audio/mp3_player.h#L47) |
+| [`mp3_toggle_pause`](../playback-review.md#mp3_toggle_pause) | [L633](../../src/audio/mp3_player.c#L633) | [L58](../../src/audio/mp3_player.h#L58) |
+| [`mp3_state`](../playback-review.md#mp3_state) | [L663](../../src/audio/mp3_player.c#L663) | [L122](../../src/audio/mp3_player.h#L122) |
+| [`mp3_seconds`](../playback-review.md#mp3_seconds) | [L677](../../src/audio/mp3_player.c#L677) | [L134](../../src/audio/mp3_player.h#L134) |
+| [`mp3_name`](../playback-review.md#mp3_name) | [L701](../../src/audio/mp3_player.c#L701) | [L146](../../src/audio/mp3_player.h#L146) |
 
 ### `src/audio/cover.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`read_cover`](../006-artwork.md#read_cover) | [L317](../../src/audio/cover.c#L317) | — |
-| [`make_cover`](../006-artwork.md#make_cover) | [L412](../../src/audio/cover.c#L412) | — |
-| [`save_cover`](../006-artwork.md#save_cover) | [L345](../../src/audio/cover.c#L345) | — |
-| [`index_covers`](../006-artwork.md#index_covers) | [L244](../../src/audio/cover.c#L244) | — |
-| [`remember_cover`](../006-artwork.md#remember_cover) | [L282](../../src/audio/cover.c#L282) | — |
-| [`cover_hash`](../006-artwork.md#cover_hash) | [L131](../../src/audio/cover.c#L131) | — |
-| [`cover_tile`](../playlist.md#cover_tile) | [L155](../../src/audio/cover.c#L155) | [L118](../../src/audio/cover.h#L118) |
-| [`cover_request_tile`](../playlist.md#cover_request_tile) | [L171](../../src/audio/cover.c#L171) | [L127](../../src/audio/cover.h#L127) |
-| [`cover_read_tile`](../playlist.md#cover_read_tile) | [L194](../../src/audio/cover.c#L194) | [L135](../../src/audio/cover.h#L135) |
-| [`cover_accept_tile`](../playlist.md#cover_accept_tile) | [L221](../../src/audio/cover.c#L221) | [L143](../../src/audio/cover.h#L143) |
-| [`cover_step`](../006-artwork.md#cover_step) | [L597](../../src/audio/cover.c#L597) | [L84](../../src/audio/cover.h#L84) |
-| [`cover_has_room`](../006-artwork.md#cover_has_room) | [L390](../../src/audio/cover.c#L390) | — |
-| [`fetch_cover`](../006-artwork.md#fetch_cover) | [L474](../../src/audio/cover.c#L474) | — |
-| [`cover_scan_close`](../006-artwork.md#cover_scan_close) | [L581](../../src/audio/cover.c#L581) | [L92](../../src/audio/cover.h#L92) |
-| [`cover_spinner`](../006-artwork.md#cover_spinner) | [L659](../../src/audio/cover.c#L659) | [L102](../../src/audio/cover.h#L102) |
-| [`cover_load`](../006-artwork.md#cover_load) | [L546](../../src/audio/cover.c#L546) | [L66](../../src/audio/cover.h#L66) |
+| [`read_cover`](../006-artwork.md#read_cover) | [L351](../../src/audio/cover.c#L351) | — |
+| [`make_cover`](../006-artwork.md#make_cover) | [L473](../../src/audio/cover.c#L473) | — |
+| [`save_cover`](../006-artwork.md#save_cover) | [L394](../../src/audio/cover.c#L394) | — |
+| [`index_covers`](../006-artwork.md#index_covers) | [L278](../../src/audio/cover.c#L278) | — |
+| [`remember_cover`](../006-artwork.md#remember_cover) | [L316](../../src/audio/cover.c#L316) | — |
+| [`cover_hash`](../006-artwork.md#cover_hash) | [L158](../../src/audio/cover.c#L158) | — |
+| [`cover_tile`](../playlist.md#cover_tile) | [L182](../../src/audio/cover.c#L182) | [L146](../../src/audio/cover.h#L146) |
+| [`cover_request_tile`](../playlist.md#cover_request_tile) | [L198](../../src/audio/cover.c#L198) | [L155](../../src/audio/cover.h#L155) |
+| [`cover_read_tile`](../playlist.md#cover_read_tile) | [L221](../../src/audio/cover.c#L221) | [L163](../../src/audio/cover.h#L163) |
+| [`cover_accept_tile`](../playlist.md#cover_accept_tile) | [L255](../../src/audio/cover.c#L255) | [L171](../../src/audio/cover.h#L171) |
+| [`cover_step`](../006-artwork.md#cover_step) | [L793](../../src/audio/cover.c#L793) | [L101](../../src/audio/cover.h#L101) |
+| [`next_picture_song`](../006-artwork.md#next_picture_song) | [L750](../../src/audio/cover.c#L750) | — |
+| [`cover_has_room`](../006-artwork.md#cover_has_room) | [L450](../../src/audio/cover.c#L450) | — |
+| [`fetch_cover`](../006-artwork.md#fetch_cover) | [L547](../../src/audio/cover.c#L547) | — |
+| [`cover_scan_close`](../006-artwork.md#cover_scan_close) | [L713](../../src/audio/cover.c#L713) | [L120](../../src/audio/cover.h#L120) |
+| [`cover_rebuild`](../cache-rebuild.md#cover_rebuild) | [L728](../../src/audio/cover.c#L728) | [L111](../../src/audio/cover.h#L111) |
+| [`cover_spinner`](../006-artwork.md#cover_spinner) | [L889](../../src/audio/cover.c#L889) | [L130](../../src/audio/cover.h#L130) |
+| [`cover_load`](../006-artwork.md#cover_load) | [L632](../../src/audio/cover.c#L632) | [L72](../../src/audio/cover.h#L72) |
+| [`cover_publish`](../006-artwork.md#cover_publish) | [L676](../../src/audio/cover.c#L676) | [L83](../../src/audio/cover.h#L83) |
 
-### `src/codecs/artwork.c`
+### `src/modules/graphics/artwork.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`module_start`](../006-artwork.md#module_start) | [L603](../../src/codecs/artwork.c#L603) | — |
-| [`read_artwork`](../006-artwork.md#read_artwork) | [L553](../../src/codecs/artwork.c#L553) | — |
-| [`make_album_tile`](../playlist.md#make_album_tile) | [L516](../../src/codecs/artwork.c#L516) | — |
-| [`module_stop`](../006-artwork.md#module_stop) | [L625](../../src/codecs/artwork.c#L625) | — |
-| [`prepare_crop`](../006-artwork.md#prepare_crop) | [L78](../../src/codecs/artwork.c#L78) | — |
-| [`sample_row`](../006-artwork.md#sample_row) | [L163](../../src/codecs/artwork.c#L163) | — |
-| [`cover_pixel`](../006-artwork.md#cover_pixel) | [L123](../../src/codecs/artwork.c#L123) | — |
-| [`decode_jpeg`](../006-artwork.md#decode_jpeg) | [L290](../../src/codecs/artwork.c#L290) | — |
-| [`jpeg_error`](../006-artwork.md#jpeg_error) | [L211](../../src/codecs/artwork.c#L211) | — |
-| [`jpeg_progress`](../006-artwork.md#jpeg_progress) | [L230](../../src/codecs/artwork.c#L230) | — |
-| [`cmyk_to_rgb`](../006-artwork.md#cmyk_to_rgb) | [L255](../../src/codecs/artwork.c#L255) | — |
-| [`decode_png`](../006-artwork.md#decode_png) | [L425](../../src/codecs/artwork.c#L425) | — |
+| [`module_start`](../006-artwork.md#module_start) | [L655](../../src/modules/graphics/artwork.c#L655) | — |
+| [`read_artwork`](../006-artwork.md#read_artwork) | [L589](../../src/modules/graphics/artwork.c#L589) | — |
+| [`read_picture_bytes`](../006-artwork.md#read_picture_bytes) | [L564](../../src/modules/graphics/artwork.c#L564) | — |
+| [`make_album_tile`](../playlist.md#make_album_tile) | [L520](../../src/modules/graphics/artwork.c#L520) | — |
+| [`module_stop`](../006-artwork.md#module_stop) | [L677](../../src/modules/graphics/artwork.c#L677) | — |
+| [`prepare_crop`](../006-artwork.md#prepare_crop) | [L82](../../src/modules/graphics/artwork.c#L82) | — |
+| [`sample_row`](../006-artwork.md#sample_row) | [L167](../../src/modules/graphics/artwork.c#L167) | — |
+| [`cover_pixel`](../006-artwork.md#cover_pixel) | [L127](../../src/modules/graphics/artwork.c#L127) | — |
+| [`decode_jpeg`](../006-artwork.md#decode_jpeg) | [L294](../../src/modules/graphics/artwork.c#L294) | — |
+| [`jpeg_error`](../006-artwork.md#jpeg_error) | [L215](../../src/modules/graphics/artwork.c#L215) | — |
+| [`jpeg_progress`](../006-artwork.md#jpeg_progress) | [L234](../../src/modules/graphics/artwork.c#L234) | — |
+| [`cmyk_to_rgb`](../006-artwork.md#cmyk_to_rgb) | [L259](../../src/modules/graphics/artwork.c#L259) | — |
+| [`decode_png`](../006-artwork.md#decode_png) | [L429](../../src/modules/graphics/artwork.c#L429) | — |
 
 ### `src/audio/flac_format.c`
 
@@ -240,36 +252,36 @@ next iteration.
 | [`m4a_position`](../aac-playback.md#m4a_position) | [L465](../../src/audio/m4a.c#L465) | [L60](../../src/audio/m4a.h#L60) |
 | [`m4a_packet`](../aac-playback.md#m4a_packet) | [L493](../../src/audio/m4a.c#L493) | [L74](../../src/audio/m4a.h#L74) |
 
-### `src/codecs/aac.c`
+### `src/modules/codecs/aac.c`
 
 | Function | Source | Declaration |
 | --- | --- | --- |
-| [`aac_decode`](../aac-playback.md#aac_decode) | [L54](../../src/codecs/aac.c#L54) | — |
-| [`module_start`](../aac-playback.md#module_start) | [L96](../../src/codecs/aac.c#L96) | — |
-| [`module_stop`](../aac-playback.md#module_stop) | [L151](../../src/codecs/aac.c#L151) | — |
+| [`aac_decode`](../aac-playback.md#aac_decode) | [L54](../../src/modules/codecs/aac.c#L54) | — |
+| [`module_start`](../aac-playback.md#module_start) | [L96](../../src/modules/codecs/aac.c#L96) | — |
+| [`module_stop`](../aac-playback.md#module_stop) | [L151](../../src/modules/codecs/aac.c#L151) | — |
 
-### `src/codecs/at3.c`
-
-| Function | Source | Declaration |
-| --- | --- | --- |
-| [`atrac_decode`](../atrac-playback.md#atrac_decode) | [L74](../../src/codecs/at3.c#L74) | — |
-| [`module_start`](../atrac-playback.md#module_start) | [L112](../../src/codecs/at3.c#L112) | — |
-| [`module_stop`](../atrac-playback.md#module_stop) | [L145](../../src/codecs/at3.c#L145) | — |
-
-### `src/codecs/at1.c`
+### `src/modules/codecs/at3.c`
 
 | Function | Source | Declaration |
 | --- | --- | --- |
-| [`prepare`](../minidisc.md#prepare) | [L73](../../src/codecs/at1.c#L73) | — |
-| [`rotate`](../minidisc.md#rotate) | [L120](../../src/codecs/at1.c#L120) | — |
-| [`synthesize`](../minidisc.md#synthesize) | [L138](../../src/codecs/at1.c#L138) | — |
-| [`join_bands`](../minidisc.md#join_bands) | [L208](../../src/codecs/at1.c#L208) | — |
-| [`bits`](../minidisc.md#bits) | [L243](../../src/codecs/at1.c#L243) | — |
-| [`unpack`](../minidisc.md#unpack) | [L264](../../src/codecs/at1.c#L264) | — |
-| [`render`](../minidisc.md#render) | [L331](../../src/codecs/at1.c#L331) | — |
-| [`at1_decode`](../minidisc.md#at1_decode) | [L370](../../src/codecs/at1.c#L370) | — |
-| [`module_start`](../minidisc.md#module_start) | [L390](../../src/codecs/at1.c#L390) | — |
-| [`module_stop`](../minidisc.md#module_stop) | [L413](../../src/codecs/at1.c#L413) | — |
+| [`atrac_decode`](../atrac-playback.md#atrac_decode) | [L74](../../src/modules/codecs/at3.c#L74) | — |
+| [`module_start`](../atrac-playback.md#module_start) | [L112](../../src/modules/codecs/at3.c#L112) | — |
+| [`module_stop`](../atrac-playback.md#module_stop) | [L145](../../src/modules/codecs/at3.c#L145) | — |
+
+### `src/modules/codecs/at1.c`
+
+| Function | Source | Declaration |
+| --- | --- | --- |
+| [`prepare`](../minidisc.md#prepare) | [L73](../../src/modules/codecs/at1.c#L73) | — |
+| [`rotate`](../minidisc.md#rotate) | [L120](../../src/modules/codecs/at1.c#L120) | — |
+| [`synthesize`](../minidisc.md#synthesize) | [L138](../../src/modules/codecs/at1.c#L138) | — |
+| [`join_bands`](../minidisc.md#join_bands) | [L208](../../src/modules/codecs/at1.c#L208) | — |
+| [`bits`](../minidisc.md#bits) | [L243](../../src/modules/codecs/at1.c#L243) | — |
+| [`unpack`](../minidisc.md#unpack) | [L264](../../src/modules/codecs/at1.c#L264) | — |
+| [`render`](../minidisc.md#render) | [L331](../../src/modules/codecs/at1.c#L331) | — |
+| [`at1_decode`](../minidisc.md#at1_decode) | [L370](../../src/modules/codecs/at1.c#L370) | — |
+| [`module_start`](../minidisc.md#module_start) | [L390](../../src/modules/codecs/at1.c#L390) | — |
+| [`module_stop`](../minidisc.md#module_stop) | [L413](../../src/modules/codecs/at1.c#L413) | — |
 
 ### `tests/check-atrac1.c`
 
@@ -277,110 +289,109 @@ next iteration.
 | --- | --- | --- |
 | [`main`](../minidisc.md#main) | [L28](../../tests/check-atrac1.c#L28) | — |
 
-### `src/codecs/wml.c`
+### `src/modules/system/wml.c`
 
 | Function | Source | Declaration |
 | --- | --- | --- |
-| [`module_start`](../wma-startup.md#module_start) | [L37](../../src/codecs/wml.c#L37) | — |
-| [`module_stop`](../wma-startup.md#module_stop) | [L60](../../src/codecs/wml.c#L60) | — |
+| [`module_start`](../wma-startup.md#module_start) | [L37](../../src/modules/system/wml.c#L37) | — |
+| [`module_stop`](../wma-startup.md#module_stop) | [L60](../../src/modules/system/wml.c#L60) | — |
 
-### `src/codecs/wma.c`
-
-| Function | Source | Declaration |
-| --- | --- | --- |
-| [`wma_bytes`](../wma-playback.md#wma_bytes) | [L65](../../src/codecs/wma.c#L65) | — |
-| [`wma_seek`](../wma-playback.md#wma_seek) | [L83](../../src/codecs/wma.c#L83) | — |
-| [`wma_close`](../wma-playback.md#wma_close) | [L99](../../src/codecs/wma.c#L99) | — |
-| [`wma_fill`](../wma-playback.md#wma_fill) | [L120](../../src/codecs/wma.c#L120) | — |
-| [`wma_read`](../wma-playback.md#wma_read) | [L168](../../src/codecs/wma.c#L168) | — |
-| [`wma_open`](../wma-playback.md#wma_open) | [L201](../../src/codecs/wma.c#L201) | — |
-| [`module_start`](../wma-playback.md#module_start) | [L252](../../src/codecs/wma.c#L252) | — |
-| [`module_stop`](../wma-playback.md#module_stop) | [L277](../../src/codecs/wma.c#L277) | — |
-
-### `src/codecs/opus.c`
+### `src/modules/codecs/wma.c`
 
 | Function | Source | Declaration |
 | --- | --- | --- |
-| [`opus_close_song`](../opus-playback.md#opus_close_song) | [L61](../../src/codecs/opus.c#L61) | — |
-| [`opus_open_song`](../opus-playback.md#opus_open_song) | [L85](../../src/codecs/opus.c#L85) | — |
-| [`opus_next_packet`](../opus-playback.md#opus_next_packet) | [L136](../../src/codecs/opus.c#L136) | — |
-| [`opus_read_song`](../opus-playback.md#opus_read_song) | [L185](../../src/codecs/opus.c#L185) | — |
-| [`opus_command`](../opus-playback.md#opus_command) | [L227](../../src/codecs/opus.c#L227) | — |
-| [`module_start`](../opus-playback.md#module_start) | [L259](../../src/codecs/opus.c#L259) | — |
-| [`module_stop`](../opus-playback.md#module_stop) | [L279](../../src/codecs/opus.c#L279) | — |
+| [`wma_bytes`](../wma-playback.md#wma_bytes) | [L65](../../src/modules/codecs/wma.c#L65) | — |
+| [`wma_seek`](../wma-playback.md#wma_seek) | [L83](../../src/modules/codecs/wma.c#L83) | — |
+| [`wma_close`](../wma-playback.md#wma_close) | [L99](../../src/modules/codecs/wma.c#L99) | — |
+| [`wma_fill`](../wma-playback.md#wma_fill) | [L120](../../src/modules/codecs/wma.c#L120) | — |
+| [`wma_read`](../wma-playback.md#wma_read) | [L168](../../src/modules/codecs/wma.c#L168) | — |
+| [`wma_open`](../wma-playback.md#wma_open) | [L201](../../src/modules/codecs/wma.c#L201) | — |
+| [`module_start`](../wma-playback.md#module_start) | [L252](../../src/modules/codecs/wma.c#L252) | — |
+| [`module_stop`](../wma-playback.md#module_stop) | [L277](../../src/modules/codecs/wma.c#L277) | — |
 
-### `src/codecs/ogg.c`
-
-| Function | Source | Declaration |
-| --- | --- | --- |
-| [`movie_close`](../matroska.md#movie_close) | [L67](../../src/codecs/ogg.c#L67) | — |
-| [`movie_packet`](../matroska.md#movie_packet) | [L92](../../src/codecs/ogg.c#L92) | — |
-| [`movie_open`](../matroska.md#movie_open) | [L113](../../src/codecs/ogg.c#L113) | — |
-| [`movie_decode`](../matroska.md#movie_decode) | [L157](../../src/codecs/ogg.c#L157) | — |
-| [`movie_read`](../matroska.md#movie_read) | [L197](../../src/codecs/ogg.c#L197) | — |
-| [`vorbis_open`](../vorbis-playback.md#vorbis_open) | [L250](../../src/codecs/ogg.c#L250) | — |
-| [`vorbis_read`](../vorbis-playback.md#vorbis_read) | [L299](../../src/codecs/ogg.c#L299) | — |
-| [`vorbis_command`](../vorbis-playback.md#vorbis_command) | [L333](../../src/codecs/ogg.c#L333) | — |
-| [`module_start`](../vorbis-playback.md#module_start) | [L367](../../src/codecs/ogg.c#L367) | — |
-| [`module_stop`](../vorbis-playback.md#module_stop) | [L387](../../src/codecs/ogg.c#L387) | — |
-
-### `src/codecs/ffmpeg.c`
+### `src/modules/codecs/opus.c`
 
 | Function | Source | Declaration |
 | --- | --- | --- |
-| [`module_start`](../ffmpeg-08.md#module_start) | [L273](../../src/codecs/ffmpeg.c#L273) | — |
-| [`ffmpeg_command`](../ffmpeg-08.md#ffmpeg_command) | [L237](../../src/codecs/ffmpeg.c#L237) | — |
-| [`ffmpeg_open`](../ffmpeg-08.md#ffmpeg_open) | [L123](../../src/codecs/ffmpeg.c#L123) | — |
-| [`ffmpeg_next`](../ffmpeg-08.md#ffmpeg_next) | [L61](../../src/codecs/ffmpeg.c#L61) | — |
-| [`ffmpeg_sample`](../ffmpeg-08.md#ffmpeg_sample) | [L165](../../src/codecs/ffmpeg.c#L165) | — |
-| [`ffmpeg_read`](../ffmpeg-08.md#ffmpeg_read) | [L189](../../src/codecs/ffmpeg.c#L189) | — |
-| [`module_stop`](../ffmpeg-08.md#module_stop) | [L295](../../src/codecs/ffmpeg.c#L295) | — |
+| [`opus_close_song`](../opus-playback.md#opus_close_song) | [L61](../../src/modules/codecs/opus.c#L61) | — |
+| [`opus_open_song`](../opus-playback.md#opus_open_song) | [L85](../../src/modules/codecs/opus.c#L85) | — |
+| [`opus_next_packet`](../opus-playback.md#opus_next_packet) | [L136](../../src/modules/codecs/opus.c#L136) | — |
+| [`opus_read_song`](../opus-playback.md#opus_read_song) | [L185](../../src/modules/codecs/opus.c#L185) | — |
+| [`opus_command`](../opus-playback.md#opus_command) | [L227](../../src/modules/codecs/opus.c#L227) | — |
+| [`module_start`](../opus-playback.md#module_start) | [L259](../../src/modules/codecs/opus.c#L259) | — |
+| [`module_stop`](../opus-playback.md#module_stop) | [L279](../../src/modules/codecs/opus.c#L279) | — |
 
-### `src/codecs/flac.c`
+### `src/modules/codecs/ogg.c`
+
+| Function | Source | Declaration |
+| --- | --- | --- |
+| [`movie_close`](../matroska.md#movie_close) | [L67](../../src/modules/codecs/ogg.c#L67) | — |
+| [`movie_packet`](../matroska.md#movie_packet) | [L92](../../src/modules/codecs/ogg.c#L92) | — |
+| [`movie_open`](../matroska.md#movie_open) | [L113](../../src/modules/codecs/ogg.c#L113) | — |
+| [`movie_decode`](../matroska.md#movie_decode) | [L157](../../src/modules/codecs/ogg.c#L157) | — |
+| [`movie_read`](../matroska.md#movie_read) | [L197](../../src/modules/codecs/ogg.c#L197) | — |
+| [`vorbis_open`](../vorbis-playback.md#vorbis_open) | [L250](../../src/modules/codecs/ogg.c#L250) | — |
+| [`vorbis_read`](../vorbis-playback.md#vorbis_read) | [L299](../../src/modules/codecs/ogg.c#L299) | — |
+| [`vorbis_command`](../vorbis-playback.md#vorbis_command) | [L333](../../src/modules/codecs/ogg.c#L333) | — |
+| [`module_start`](../vorbis-playback.md#module_start) | [L367](../../src/modules/codecs/ogg.c#L367) | — |
+| [`module_stop`](../vorbis-playback.md#module_stop) | [L387](../../src/modules/codecs/ogg.c#L387) | — |
+
+### `src/modules/codecs/ffmpeg.c`
+
+| Function | Source | Declaration |
+| --- | --- | --- |
+| [`module_start`](../ffmpeg-08.md#module_start) | [L273](../../src/modules/codecs/ffmpeg.c#L273) | — |
+| [`ffmpeg_command`](../ffmpeg-08.md#ffmpeg_command) | [L237](../../src/modules/codecs/ffmpeg.c#L237) | — |
+| [`ffmpeg_open`](../ffmpeg-08.md#ffmpeg_open) | [L123](../../src/modules/codecs/ffmpeg.c#L123) | — |
+| [`ffmpeg_next`](../ffmpeg-08.md#ffmpeg_next) | [L61](../../src/modules/codecs/ffmpeg.c#L61) | — |
+| [`ffmpeg_sample`](../ffmpeg-08.md#ffmpeg_sample) | [L165](../../src/modules/codecs/ffmpeg.c#L165) | — |
+| [`ffmpeg_read`](../ffmpeg-08.md#ffmpeg_read) | [L189](../../src/modules/codecs/ffmpeg.c#L189) | — |
+| [`module_stop`](../ffmpeg-08.md#module_stop) | [L295](../../src/modules/codecs/ffmpeg.c#L295) | — |
+
+### `src/modules/codecs/flac.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`flac_header`](../playback-review.md#flac_header) | [L58](../../src/codecs/flac.c#L58) | — |
-| [`flac_frame`](../playback-review.md#flac_frame) | [L92](../../src/codecs/flac.c#L92) | — |
-| [`flac_open`](../playback-review.md#flac_open) | [L155](../../src/codecs/flac.c#L155) | — |
-| [`flac_read`](../playback-review.md#flac_read) | [L190](../../src/codecs/flac.c#L190) | — |
-| [`flac_command`](../playback-review.md#flac_command) | [L240](../../src/codecs/flac.c#L240) | — |
-| [`module_start`](../playback-review.md#module_start) | [L274](../../src/codecs/flac.c#L274) | — |
-| [`module_stop`](../playback-review.md#module_stop) | [L296](../../src/codecs/flac.c#L296) | — |
-| [`flac_error`](../playback-review.md#flac_error) | [L136](../../src/codecs/flac.c#L136) | — |
+| [`flac_header`](../playback-review.md#flac_header) | [L58](../../src/modules/codecs/flac.c#L58) | — |
+| [`flac_frame`](../playback-review.md#flac_frame) | [L92](../../src/modules/codecs/flac.c#L92) | — |
+| [`flac_open`](../playback-review.md#flac_open) | [L155](../../src/modules/codecs/flac.c#L155) | — |
+| [`flac_read`](../playback-review.md#flac_read) | [L190](../../src/modules/codecs/flac.c#L190) | — |
+| [`flac_command`](../playback-review.md#flac_command) | [L240](../../src/modules/codecs/flac.c#L240) | — |
+| [`module_start`](../playback-review.md#module_start) | [L274](../../src/modules/codecs/flac.c#L274) | — |
+| [`module_stop`](../playback-review.md#module_stop) | [L296](../../src/modules/codecs/flac.c#L296) | — |
+| [`flac_error`](../playback-review.md#flac_error) | [L136](../../src/modules/codecs/flac.c#L136) | — |
 
 ### `src/audio/pcm_reader.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`pcm_init`](../playback-review.md#pcm_init) | [L85](../../src/audio/pcm_reader.c#L85) | [L27](../../src/audio/pcm_reader.h#L27) |
-| [`pcm_release`](../playback-review.md#pcm_release) | [L111](../../src/audio/pcm_reader.c#L111) | [L36](../../src/audio/pcm_reader.h#L36) |
-| [`load_software`](../playback-review.md#load_software) | [L151](../../src/audio/pcm_reader.c#L151) | — |
-| [`prepare_wma`](../playback-review.md#prepare_wma) | [L194](../../src/audio/pcm_reader.c#L194) | — |
-| [`pcm_shutdown`](../playback-review.md#pcm_shutdown) | [L230](../../src/audio/pcm_reader.c#L230) | [L45](../../src/audio/pcm_reader.h#L45) |
-| [`open_wma`](../playback-review.md#open_wma) | [L252](../../src/audio/pcm_reader.c#L252) | — |
-| [`open_atrac`](../playback-review.md#open_atrac) | [L302](../../src/audio/pcm_reader.c#L302) | — |
-| [`open_aac`](../playback-review.md#open_aac) | [L358](../../src/audio/pcm_reader.c#L358) | — |
-| [`read_aac`](../playback-review.md#read_aac) | [L424](../../src/audio/pcm_reader.c#L424) | — |
-| [`pcm_close`](../playback-review.md#pcm_close) | [L449](../../src/audio/pcm_reader.c#L449) | [L83](../../src/audio/pcm_reader.h#L83) |
-| [`pcm_open`](../playback-review.md#pcm_open) | [L480](../../src/audio/pcm_reader.c#L480) | [L59](../../src/audio/pcm_reader.h#L59) |
-| [`read_wave`](../playback-review.md#read_wave) | [L537](../../src/audio/pcm_reader.c#L537) | — |
-| [`pcm_read`](../playback-review.md#pcm_read) | [L585](../../src/audio/pcm_reader.c#L585) | [L74](../../src/audio/pcm_reader.h#L74) |
+| [`pcm_init`](../playback-review.md#pcm_init) | [L86](../../src/audio/pcm_reader.c#L86) | [L27](../../src/audio/pcm_reader.h#L27) |
+| [`pcm_release`](../playback-review.md#pcm_release) | [L112](../../src/audio/pcm_reader.c#L112) | [L36](../../src/audio/pcm_reader.h#L36) |
+| [`load_software`](../playback-review.md#load_software) | [L152](../../src/audio/pcm_reader.c#L152) | — |
+| [`prepare_wma`](../playback-review.md#prepare_wma) | [L195](../../src/audio/pcm_reader.c#L195) | — |
+| [`pcm_shutdown`](../playback-review.md#pcm_shutdown) | [L232](../../src/audio/pcm_reader.c#L232) | [L46](../../src/audio/pcm_reader.h#L46) |
+| [`open_wma`](../playback-review.md#open_wma) | [L257](../../src/audio/pcm_reader.c#L257) | — |
+| [`open_atrac`](../playback-review.md#open_atrac) | [L307](../../src/audio/pcm_reader.c#L307) | — |
+| [`open_aac`](../playback-review.md#open_aac) | [L363](../../src/audio/pcm_reader.c#L363) | — |
+| [`read_aac`](../playback-review.md#read_aac) | [L429](../../src/audio/pcm_reader.c#L429) | — |
+| [`pcm_close`](../playback-review.md#pcm_close) | [L454](../../src/audio/pcm_reader.c#L454) | [L84](../../src/audio/pcm_reader.h#L84) |
+| [`pcm_open`](../playback-review.md#pcm_open) | [L485](../../src/audio/pcm_reader.c#L485) | [L60](../../src/audio/pcm_reader.h#L60) |
+| [`read_wave`](../playback-review.md#read_wave) | [L542](../../src/audio/pcm_reader.c#L542) | — |
+| [`pcm_read`](../playback-review.md#pcm_read) | [L590](../../src/audio/pcm_reader.c#L590) | [L75](../../src/audio/pcm_reader.h#L75) |
 
 ### `src/audio/decoder.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`stream_start`](../playback-review.md#stream_start) | [L90](../../src/audio/decoder.c#L90) | — |
-| [`packet_size`](../playback-review.md#packet_size) | [L140](../../src/audio/decoder.c#L140) | — |
-| [`info_start`](../playback-review.md#info_start) | [L178](../../src/audio/decoder.c#L178) | — |
-| [`prime_history`](../playback-review.md#prime_history) | [L262](../../src/audio/decoder.c#L262) | — |
-| [`resume_start`](../playback-review.md#resume_start) | [L324](../../src/audio/decoder.c#L324) | — |
-| [`refill`](../playback-review.md#refill) | [L390](../../src/audio/decoder.c#L390) | — |
-| [`decoder_close`](../playback-review.md#decoder_close) | [L458](../../src/audio/decoder.c#L458) | [L90](../../src/audio/decoder.h#L90) |
-| [`decoder_prepare_sleep`](../playback-review.md#decoder_prepare_sleep) | [L438](../../src/audio/decoder.c#L438) | [L81](../../src/audio/decoder.h#L81) |
-| [`decoder_open`](../playback-review.md#decoder_open) | [L502](../../src/audio/decoder.c#L502) | [L45](../../src/audio/decoder.h#L45) |
-| [`decoder_read`](../playback-review.md#decoder_read) | [L675](../../src/audio/decoder.c#L675) | [L69](../../src/audio/decoder.h#L69) |
+| [`stream_start`](../playback-review.md#stream_start) | [L89](../../src/audio/decoder.c#L89) | — |
+| [`packet_size`](../playback-review.md#packet_size) | [L139](../../src/audio/decoder.c#L139) | — |
+| [`info_start`](../playback-review.md#info_start) | [L177](../../src/audio/decoder.c#L177) | — |
+| [`prime_history`](../playback-review.md#prime_history) | [L261](../../src/audio/decoder.c#L261) | — |
+| [`resume_start`](../playback-review.md#resume_start) | [L323](../../src/audio/decoder.c#L323) | — |
+| [`refill`](../playback-review.md#refill) | [L389](../../src/audio/decoder.c#L389) | — |
+| [`decoder_close`](../playback-review.md#decoder_close) | [L439](../../src/audio/decoder.c#L439) | [L85](../../src/audio/decoder.h#L85) |
+| [`decoder_open`](../playback-review.md#decoder_open) | [L484](../../src/audio/decoder.c#L484) | [L49](../../src/audio/decoder.h#L49) |
+| [`decoder_read`](../playback-review.md#decoder_read) | [L661](../../src/audio/decoder.c#L661) | [L73](../../src/audio/decoder.h#L73) |
 
 ### `src/audio/audio_output.c`
 
@@ -393,142 +404,214 @@ next iteration.
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`read_size`](../003-now-playing.md#read_size) | [L41](../../src/audio/track_info.c#L41) | — |
-| [`decode_label`](../003-now-playing.md#decode_label) | [L72](../../src/audio/track_info.c#L72) | — |
-| [`read_tags`](../003-now-playing.md#read_tags) | [L136](../../src/audio/track_info.c#L136) | — |
-| [`track_info_defaults`](../003-now-playing.md#track_info_defaults) | [L481](../../src/audio/track_info.c#L481) | [L60](../../src/audio/track_info.h#L60) |
-| [`read_credits`](../003-now-playing.md#read_credits) | [L257](../../src/audio/track_info.c#L257) | — |
-| [`ogg_length`](../vorbis-playback.md#ogg_length) | [L351](../../src/audio/track_info.c#L351) | — |
-| [`ogg_details`](../vorbis-playback.md#ogg_details) | [L410](../../src/audio/track_info.c#L410) | — |
-| [`find_credits`](../003-now-playing.md#find_credits) | [L440](../../src/audio/track_info.c#L440) | — |
-| [`mp3_properties`](../song-information.md#mp3_properties) | [L507](../../src/audio/track_info.c#L507) | — |
-| [`read_properties`](../song-information.md#read_properties) | [L576](../../src/audio/track_info.c#L576) | — |
-| [`track_info_load`](../003-now-playing.md#track_info_load) | [L642](../../src/audio/track_info.c#L642) | [L84](../../src/audio/track_info.h#L84) |
+| [`read_size`](../003-now-playing.md#read_size) | [L46](../../src/audio/track_info.c#L46) | — |
+| [`picture_range`](../006-artwork.md#picture_range) | [L146](../../src/audio/track_info.c#L146) | — |
+| [`mp3_front_cover`](../006-artwork.md#mp3_front_cover) | [L195](../../src/audio/track_info.c#L195) | [L53](../../src/audio/artwork.h#L53) |
+| [`decode_label`](../003-now-playing.md#decode_label) | [L77](../../src/audio/track_info.c#L77) | — |
+| [`find_letter`](../japanese.md#find_letter) | [L255](../../src/lib/music_text.c#L255) | — |
+| [`read_music_font`](../japanese.md#read_music_font) | [L164](../../src/lib/music_text.c#L164) | — |
+| [`check_tables`](../integrity.md#check_tables) | [L44](../../src/lib/music_text.c#L44) | — |
+| [`music_font_check`](../integrity.md#music_font_check) | [L113](../../src/lib/music_text.c#L113) | [L33](../../src/lib/music_text.h#L33) |
+| [`music_font_prepare`](../japanese.md#music_font_prepare) | [L191](../../src/lib/music_text.c#L191) | [L45](../../src/lib/music_text.h#L45) |
+| [`music_font_publish`](../japanese.md#music_font_publish) | [L236](../../src/lib/music_text.c#L236) | [L54](../../src/lib/music_text.h#L54) |
+| [`music_put`](../japanese.md#music_put) | [L302](../../src/lib/music_text.c#L302) | [L67](../../src/lib/music_text.h#L67) |
+| [`music_next`](../japanese.md#music_next) | [L332](../../src/lib/music_text.c#L332) | [L80](../../src/lib/music_text.h#L80) |
+| [`music_filename`](../japanese.md#music_filename) | [L369](../../src/lib/music_text.c#L369) | [L93](../../src/lib/music_text.h#L93) |
+| [`music_prefix`](../japanese.md#music_prefix) | [L428](../../src/lib/music_text.c#L428) | [L106](../../src/lib/music_text.h#L106) |
+| [`music_bitmap`](../japanese.md#music_bitmap) | [L283](../../src/lib/music_text.c#L283) | [L117](../../src/lib/music_text.h#L117) |
+| [`read_tags`](../003-now-playing.md#read_tags) | [L249](../../src/audio/track_info.c#L249) | — |
+| [`track_info_defaults`](../003-now-playing.md#track_info_defaults) | [L594](../../src/audio/track_info.c#L594) | [L60](../../src/audio/track_info.h#L60) |
+| [`read_credits`](../003-now-playing.md#read_credits) | [L370](../../src/audio/track_info.c#L370) | — |
+| [`ogg_length`](../vorbis-playback.md#ogg_length) | [L464](../../src/audio/track_info.c#L464) | — |
+| [`ogg_details`](../vorbis-playback.md#ogg_details) | [L523](../../src/audio/track_info.c#L523) | — |
+| [`find_credits`](../003-now-playing.md#find_credits) | [L553](../../src/audio/track_info.c#L553) | — |
+| [`mp3_properties`](../song-information.md#mp3_properties) | [L624](../../src/audio/track_info.c#L624) | — |
+| [`read_properties`](../song-information.md#read_properties) | [L693](../../src/audio/track_info.c#L693) | — |
+| [`track_info_load`](../003-now-playing.md#track_info_load) | [L759](../../src/audio/track_info.c#L759) | [L84](../../src/audio/track_info.h#L84) |
 
 ### `src/files/file_worker.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`compare_entries`](../005-file-worker.md#compare_entries) | [L130](../../src/files/file_worker.c#L130) | — |
-| [`read_badges`](../005-file-worker.md#read_badges) | [L289](../../src/files/file_worker.c#L289) | — |
-| [`scan_folder`](../005-file-worker.md#scan_folder) | [L160](../../src/files/file_worker.c#L160) | — |
-| [`file_thread`](../005-file-worker.md#file_thread) | [L426](../../src/files/file_worker.c#L426) | — |
-| [`file_worker_start`](../005-file-worker.md#file_worker_start) | [L564](../../src/files/file_worker.c#L564) | [L64](../../src/files/file_worker.h#L64) |
-| [`file_worker_cancel_scan`](../005-file-worker.md#file_worker_cancel_scan) | [L605](../../src/files/file_worker.c#L605) | [L88](../../src/files/file_worker.h#L88) |
-| [`file_worker_scan`](../005-file-worker.md#file_worker_scan) | [L628](../../src/files/file_worker.c#L628) | [L79](../../src/files/file_worker.h#L79) |
-| [`file_worker_track`](../005-file-worker.md#file_worker_track) | [L670](../../src/files/file_worker.c#L670) | [L104](../../src/files/file_worker.h#L104) |
-| [`file_worker_inspect`](../song-information.md#file_worker_inspect) | [L702](../../src/files/file_worker.c#L702) | [L123](../../src/files/file_worker.h#L123) |
-| [`file_worker_information`](../song-information.md#file_worker_information) | [L722](../../src/files/file_worker.c#L722) | [L134](../../src/files/file_worker.h#L134) |
-| [`file_worker_publish`](../library-refresh.md#file_worker_publish) | [L736](../../src/files/file_worker.c#L736) | [L172](../../src/files/file_worker.h#L172) |
-| [`file_worker_indexing`](../library-refresh.md#file_worker_indexing) | [L755](../../src/files/file_worker.c#L755) | [L181](../../src/files/file_worker.h#L181) |
-| [`file_worker_poll`](../005-file-worker.md#file_worker_poll) | [L777](../../src/files/file_worker.c#L777) | [L151](../../src/files/file_worker.h#L151) |
-| [`write_playlist`](../playlist-menu.md#write_playlist) | [L349](../../src/files/file_worker.c#L349) | — |
-| [`file_worker_edit`](../playlist-menu.md#file_worker_edit) | [L534](../../src/files/file_worker.c#L534) | [L53](../../src/files/file_worker.h#L53) |
-| [`file_worker_shutdown`](../005-file-worker.md#file_worker_shutdown) | [L961](../../src/files/file_worker.c#L961) | [L161](../../src/files/file_worker.h#L161) |
+| [`compare_entries`](../005-file-worker.md#compare_entries) | [L170](../../src/files/file_worker.c#L170) | — |
+| [`read_badges`](../005-file-worker.md#read_badges) | [L329](../../src/files/file_worker.c#L329) | — |
+| [`scan_folder`](../005-file-worker.md#scan_folder) | [L200](../../src/files/file_worker.c#L200) | — |
+| [`file_thread`](../005-file-worker.md#file_thread) | [L466](../../src/files/file_worker.c#L466) | — |
+| [`file_worker_start`](../005-file-worker.md#file_worker_start) | [L682](../../src/files/file_worker.c#L682) | [L90](../../src/files/file_worker.h#L90) |
+| [`file_worker_cancel_scan`](../005-file-worker.md#file_worker_cancel_scan) | [L723](../../src/files/file_worker.c#L723) | [L114](../../src/files/file_worker.h#L114) |
+| [`file_worker_scan`](../005-file-worker.md#file_worker_scan) | [L746](../../src/files/file_worker.c#L746) | [L105](../../src/files/file_worker.h#L105) |
+| [`file_worker_track`](../005-file-worker.md#file_worker_track) | [L788](../../src/files/file_worker.c#L788) | [L130](../../src/files/file_worker.h#L130) |
+| [`file_worker_inspect`](../song-information.md#file_worker_inspect) | [L820](../../src/files/file_worker.c#L820) | [L149](../../src/files/file_worker.h#L149) |
+| [`file_worker_information`](../song-information.md#file_worker_information) | [L840](../../src/files/file_worker.c#L840) | [L160](../../src/files/file_worker.h#L160) |
+| [`file_worker_publish`](../library-refresh.md#file_worker_publish) | [L854](../../src/files/file_worker.c#L854) | [L208](../../src/files/file_worker.h#L208) |
+| [`file_worker_indexing`](../library-refresh.md#file_worker_indexing) | [L873](../../src/files/file_worker.c#L873) | [L217](../../src/files/file_worker.h#L217) |
+| [`file_worker_rebuild`](../cache-rebuild.md#file_worker_rebuild) | [L903](../../src/files/file_worker.c#L903) | [L235](../../src/files/file_worker.h#L235) |
+| [`file_worker_theme`](../theme-design.md#file_worker_theme) | [L887](../../src/files/file_worker.c#L887) | [L68](../../src/files/file_worker.h#L68) |
+| [`file_worker_cache_status`](../cache-rebuild.md#file_worker_cache_status) | [L917](../../src/files/file_worker.c#L917) | [L244](../../src/files/file_worker.h#L244) |
+| [`file_worker_problem`](../integrity.md#file_worker_problem) | [L930](../../src/files/file_worker.c#L930) | [L253](../../src/files/file_worker.h#L253) |
+| [`file_worker_poll`](../005-file-worker.md#file_worker_poll) | [L951](../../src/files/file_worker.c#L951) | [L177](../../src/files/file_worker.h#L177) |
+| [`write_playlist`](../playlist-menu.md#write_playlist) | [L389](../../src/files/file_worker.c#L389) | — |
+| [`file_worker_edit`](../playlist-menu.md#file_worker_edit) | [L652](../../src/files/file_worker.c#L652) | [L79](../../src/files/file_worker.h#L79) |
+| [`file_worker_shutdown`](../005-file-worker.md#file_worker_shutdown) | [L1246](../../src/files/file_worker.c#L1246) | [L197](../../src/files/file_worker.h#L197) |
+| [`file_worker_prepare_sleep`](../005-file-worker.md#file_worker_prepare_sleep) | [L1214](../../src/files/file_worker.c#L1214) | [L187](../../src/files/file_worker.h#L187) |
 
 ### `src/files/collections.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`collections_add`](../playlist.md#collections_add) | [L97](../../src/files/collections.c#L97) | — |
-| [`clear_index`](../library-refresh.md#clear_index) | [L141](../../src/files/collections.c#L141) | — |
-| [`collections_discard`](../library-refresh.md#collections_discard) | [L157](../../src/files/collections.c#L157) | [L123](../../src/files/collections.h#L123) |
-| [`sort_index`](../library-refresh.md#sort_index) | [L176](../../src/files/collections.c#L176) | — |
-| [`read_index`](../library-refresh.md#read_index) | [L243](../../src/files/collections.c#L243) | — |
-| [`cache_rename`](../library-refresh.md#cache_rename) | [L329](../../src/files/collections.c#L329) | [L105](../../src/files/collections.h#L105) |
-| [`collections_save`](../library-refresh.md#collections_save) | [L354](../../src/files/collections.c#L354) | [L114](../../src/files/collections.h#L114) |
-| [`collections_scan`](../library-refresh.md#collections_scan) | [L425](../../src/files/collections.c#L425) | [L83](../../src/files/collections.h#L83) |
-| [`compare_collection`](../playlist.md#compare_collection) | [L81](../../src/files/collections.c#L81) | — |
-| [`collections_publish`](../playlist.md#collections_publish) | [L192](../../src/files/collections.c#L192) | [L93](../../src/files/collections.h#L93) |
-| [`collections_ready`](../playlist.md#collections_ready) | [L549](../../src/files/collections.c#L549) | [L132](../../src/files/collections.h#L132) |
-| [`collections_path`](../playlist-menu.md#collections_path) | [L562](../../src/files/collections.c#L562) | [L143](../../src/files/collections.h#L143) |
-| [`collections_reserve`](../playlist-menu.md#collections_reserve) | [L577](../../src/files/collections.c#L577) | [L153](../../src/files/collections.h#L153) |
-| [`collections_commit`](../playlist-menu.md#collections_commit) | [L603](../../src/files/collections.c#L603) | [L165](../../src/files/collections.h#L165) |
-| [`resolve_song`](../playlist.md#resolve_song) | [L645](../../src/files/collections.c#L645) | — |
-| [`next_mix_song`](../playlist-menu.md#next_mix_song) | [L704](../../src/files/collections.c#L704) | — |
-| [`format_mix_line`](../playlist-menu.md#format_mix_line) | [L772](../../src/files/collections.c#L772) | — |
-| [`collections_append`](../playlist-menu.md#collections_append) | [L812](../../src/files/collections.c#L812) | [L190](../../src/files/collections.h#L190) |
-| [`collections_export`](../playlist-menu.md#collections_export) | [L1101](../../src/files/collections.c#L1101) | [L203](../../src/files/collections.h#L203) |
-| [`copy_prefix`](../playlist-menu.md#copy_prefix) | [L908](../../src/files/collections.c#L908) | — |
-| [`copy_range`](../playlist-menu.md#copy_range) | [L977](../../src/files/collections.c#L977) | — |
-| [`shuffle_mix`](../playlist-menu.md#shuffle_mix) | [L1008](../../src/files/collections.c#L1008) | — |
-| [`collections_read_mix`](../playlist.md#collections_read_mix) | [L856](../../src/files/collections.c#L856) | [L178](../../src/files/collections.h#L178) |
+| [`collections_add`](../playlist.md#collections_add) | [L101](../../src/files/collections.c#L101) | — |
+| [`clear_index`](../library-refresh.md#clear_index) | [L150](../../src/files/collections.c#L150) | — |
+| [`collections_discard`](../library-refresh.md#collections_discard) | [L166](../../src/files/collections.c#L166) | [L127](../../src/files/collections.h#L127) |
+| [`sort_index`](../library-refresh.md#sort_index) | [L185](../../src/files/collections.c#L185) | — |
+| [`read_index`](../library-refresh.md#read_index) | [L252](../../src/files/collections.c#L252) | — |
+| [`cache_rename`](../library-refresh.md#cache_rename) | [L338](../../src/files/collections.c#L338) | [L108](../../src/files/collections.h#L108) |
+| [`collections_save`](../library-refresh.md#collections_save) | [L364](../../src/files/collections.c#L364) | [L118](../../src/files/collections.h#L118) |
+| [`collections_scan`](../library-refresh.md#collections_scan) | [L438](../../src/files/collections.c#L438) | [L86](../../src/files/collections.h#L86) |
+| [`compare_collection`](../playlist.md#compare_collection) | [L85](../../src/files/collections.c#L85) | — |
+| [`collections_publish`](../playlist.md#collections_publish) | [L201](../../src/files/collections.c#L201) | [L96](../../src/files/collections.h#L96) |
+| [`collections_ready`](../playlist.md#collections_ready) | [L563](../../src/files/collections.c#L563) | [L136](../../src/files/collections.h#L136) |
+| [`collections_path`](../playlist-menu.md#collections_path) | [L576](../../src/files/collections.c#L576) | [L147](../../src/files/collections.h#L147) |
+| [`collections_reserve`](../playlist-menu.md#collections_reserve) | [L591](../../src/files/collections.c#L591) | [L157](../../src/files/collections.h#L157) |
+| [`collections_commit`](../playlist-menu.md#collections_commit) | [L617](../../src/files/collections.c#L617) | [L169](../../src/files/collections.h#L169) |
+| [`resolve_song`](../playlist.md#resolve_song) | [L659](../../src/files/collections.c#L659) | — |
+| [`next_mix_song`](../playlist-menu.md#next_mix_song) | [L718](../../src/files/collections.c#L718) | — |
+| [`format_mix_line`](../playlist-menu.md#format_mix_line) | [L786](../../src/files/collections.c#L786) | — |
+| [`collections_append`](../playlist-menu.md#collections_append) | [L826](../../src/files/collections.c#L826) | [L194](../../src/files/collections.h#L194) |
+| [`collections_export`](../playlist-menu.md#collections_export) | [L1115](../../src/files/collections.c#L1115) | [L207](../../src/files/collections.h#L207) |
+| [`copy_prefix`](../playlist-menu.md#copy_prefix) | [L922](../../src/files/collections.c#L922) | — |
+| [`copy_range`](../playlist-menu.md#copy_range) | [L991](../../src/files/collections.c#L991) | — |
+| [`shuffle_mix`](../playlist-menu.md#shuffle_mix) | [L1022](../../src/files/collections.c#L1022) | — |
+| [`collections_read_mix`](../playlist.md#collections_read_mix) | [L870](../../src/files/collections.c#L870) | [L182](../../src/files/collections.h#L182) |
 
 ### `src/input/controls.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`controls_hold_phase`](controls.md#controls_hold_phase) | [L281](../../src/input/controls.c#L281) | [L121](../../src/input/controls.h#L121) |
-| [`write_controls`](controls.md#write_controls) | [L112](../../src/input/controls.c#L112) | — |
-| [`validate_controls`](controls.md#validate_controls) | [L140](../../src/input/controls.c#L140) | — |
-| [`controls_load`](controls.md#controls_load) | [L163](../../src/input/controls.c#L163) | [L63](../../src/input/controls.h#L63) |
-| [`controls_button`](controls.md#controls_button) | [L252](../../src/input/controls.c#L252) | [L73](../../src/input/controls.h#L73) |
-| [`key_mask`](controls.md#key_mask) | [L264](../../src/input/controls.c#L264) | — |
-| [`controls_read`](controls.md#controls_read) | [L310](../../src/input/controls.c#L310) | [L139](../../src/input/controls.h#L139) |
+| [`controls_hold_phase`](controls.md#controls_hold_phase) | [L450](../../src/input/controls.c#L450) | [L165](../../src/input/controls.h#L165) |
+| [`write_controls`](controls.md#write_controls) | [L129](../../src/input/controls.c#L129) | — |
+| [`controls_save`](controls.md#controls_save) | [L157](../../src/input/controls.c#L157) | [L116](../../src/input/controls.h#L116) |
+| [`controls_listen`](controls.md#controls_listen) | [L194](../../src/input/controls.c#L194) | [L98](../../src/input/controls.h#L98) |
+| [`controls_listening`](controls.md#controls_listening) | [L205](../../src/input/controls.c#L205) | [L107](../../src/input/controls.h#L107) |
+| [`capture_button`](controls.md#capture_button) | [L219](../../src/input/controls.c#L219) | — |
+| [`validate_controls`](controls.md#validate_controls) | [L264](../../src/input/controls.c#L264) | — |
+| [`read_controls`](../integrity.md#read_controls) | [L291](../../src/input/controls.c#L291) | — |
+| [`controls_check`](../integrity.md#controls_check) | [L396](../../src/input/controls.c#L396) | [L78](../../src/input/controls.h#L78) |
+| [`controls_load`](controls.md#controls_load) | [L407](../../src/input/controls.c#L407) | [L68](../../src/input/controls.h#L68) |
+| [`controls_button`](controls.md#controls_button) | [L421](../../src/input/controls.c#L421) | [L88](../../src/input/controls.h#L88) |
+| [`key_mask`](controls.md#key_mask) | [L433](../../src/input/controls.c#L433) | — |
+| [`controls_read`](controls.md#controls_read) | [L479](../../src/input/controls.c#L479) | [L183](../../src/input/controls.h#L183) |
 
 ### `src/lib/graphics/framebuffer.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`prepare_font`](framebuffer.md#prepare_font) | [L311](../../src/lib/graphics/framebuffer.c#L311) | — |
-| [`finish_list`](framebuffer.md#finish_list) | [L358](../../src/lib/graphics/framebuffer.c#L358) | — |
-| [`read_atlas`](framebuffer.md#read_atlas) | [L377](../../src/lib/graphics/framebuffer.c#L377) | — |
-| [`upload_page`](framebuffer.md#upload_page) | [L421](../../src/lib/graphics/framebuffer.c#L421) | — |
-| [`load_theme`](framebuffer.md#load_theme) | [L462](../../src/lib/graphics/framebuffer.c#L462) | — |
-| [`reserve_draw`](framebuffer.md#reserve_draw) | [L516](../../src/lib/graphics/framebuffer.c#L516) | — |
-| [`framebuffer_rgb`](framebuffer.md#framebuffer_rgb) | [L540](../../src/lib/graphics/framebuffer.c#L540) | [L169](../../src/lib/graphics/framebuffer.h#L169) |
-| [`framebuffer_begin_frame`](framebuffer.md#framebuffer_begin_frame) | [L555](../../src/lib/graphics/framebuffer.c#L555) | [L194](../../src/lib/graphics/framebuffer.h#L194) |
-| [`framebuffer_init`](framebuffer.md#framebuffer_init) | [L582](../../src/lib/graphics/framebuffer.c#L582) | [L185](../../src/lib/graphics/framebuffer.h#L185) |
-| [`framebuffer_swap_buffers`](framebuffer.md#framebuffer_swap_buffers) | [L657](../../src/lib/graphics/framebuffer.c#L657) | [L225](../../src/lib/graphics/framebuffer.h#L225) |
-| [`framebuffer_shutdown`](framebuffer.md#framebuffer_shutdown) | [L687](../../src/lib/graphics/framebuffer.c#L687) | [L204](../../src/lib/graphics/framebuffer.h#L204) |
-| [`framebuffer_clear`](framebuffer.md#framebuffer_clear) | [L716](../../src/lib/graphics/framebuffer.c#L716) | [L235](../../src/lib/graphics/framebuffer.h#L235) |
-| [`framebuffer_fill_rect`](framebuffer.md#framebuffer_fill_rect) | [L745](../../src/lib/graphics/framebuffer.c#L745) | [L251](../../src/lib/graphics/framebuffer.h#L251) |
-| [`bind_page`](framebuffer.md#bind_page) | [L797](../../src/lib/graphics/framebuffer.c#L797) | — |
-| [`write_sprite`](framebuffer.md#write_sprite) | [L858](../../src/lib/graphics/framebuffer.c#L858) | — |
-| [`framebuffer_draw_region`](framebuffer.md#framebuffer_draw_region) | [L891](../../src/lib/graphics/framebuffer.c#L891) | [L274](../../src/lib/graphics/framebuffer.h#L274) |
-| [`select_backgrounds`](framebuffer.md#select_backgrounds) | [L958](../../src/lib/graphics/framebuffer.c#L958) | — |
-| [`framebuffer_background`](framebuffer.md#framebuffer_background) | [L1018](../../src/lib/graphics/framebuffer.c#L1018) | [L105](../../src/lib/graphics/framebuffer.h#L105) |
-| [`framebuffer_icon`](framebuffer.md#framebuffer_icon) | [L1054](../../src/lib/graphics/framebuffer.c#L1054) | [L154](../../src/lib/graphics/framebuffer.h#L154) |
-| [`framebuffer_button`](framebuffer.md#framebuffer_button) | [L1096](../../src/lib/graphics/framebuffer.c#L1096) | [L117](../../src/lib/graphics/framebuffer.h#L117) |
-| [`framebuffer_text`](framebuffer.md#framebuffer_text) | [L1142](../../src/lib/graphics/framebuffer.c#L1142) | [L289](../../src/lib/graphics/framebuffer.h#L289) |
-| [`framebuffer_tab_header`](framebuffer.md#framebuffer_tab_header) | [L1212](../../src/lib/graphics/framebuffer.c#L1212) | [L305](../../src/lib/graphics/framebuffer.h#L305) |
+| [`prepare_font`](framebuffer.md#prepare_font) | [L320](../../src/lib/graphics/framebuffer.c#L320) | — |
+| [`finish_list`](framebuffer.md#finish_list) | [L367](../../src/lib/graphics/framebuffer.c#L367) | — |
+| [`read_atlas`](framebuffer.md#read_atlas) | [L388](../../src/lib/graphics/framebuffer.c#L388) | — |
+| [`upload_page`](framebuffer.md#upload_page) | [L439](../../src/lib/graphics/framebuffer.c#L439) | — |
+| [`load_theme`](framebuffer.md#load_theme) | [L482](../../src/lib/graphics/framebuffer.c#L482) | — |
+| [`framebuffer_install_theme`](../cache-rebuild.md#framebuffer_install_theme) | [L538](../../src/lib/graphics/framebuffer.c#L538) | [L374](../../src/lib/graphics/framebuffer.h#L374) |
+| [`reserve_draw`](framebuffer.md#reserve_draw) | [L579](../../src/lib/graphics/framebuffer.c#L579) | — |
+| [`framebuffer_rgb`](framebuffer.md#framebuffer_rgb) | [L603](../../src/lib/graphics/framebuffer.c#L603) | [L211](../../src/lib/graphics/framebuffer.h#L211) |
+| [`framebuffer_begin_frame`](framebuffer.md#framebuffer_begin_frame) | [L618](../../src/lib/graphics/framebuffer.c#L618) | [L236](../../src/lib/graphics/framebuffer.h#L236) |
+| [`framebuffer_init`](framebuffer.md#framebuffer_init) | [L645](../../src/lib/graphics/framebuffer.c#L645) | [L227](../../src/lib/graphics/framebuffer.h#L227) |
+| [`framebuffer_swap_buffers`](framebuffer.md#framebuffer_swap_buffers) | [L720](../../src/lib/graphics/framebuffer.c#L720) | [L267](../../src/lib/graphics/framebuffer.h#L267) |
+| [`framebuffer_shutdown`](framebuffer.md#framebuffer_shutdown) | [L750](../../src/lib/graphics/framebuffer.c#L750) | [L246](../../src/lib/graphics/framebuffer.h#L246) |
+| [`framebuffer_clear`](framebuffer.md#framebuffer_clear) | [L779](../../src/lib/graphics/framebuffer.c#L779) | [L277](../../src/lib/graphics/framebuffer.h#L277) |
+| [`framebuffer_fill_rect`](framebuffer.md#framebuffer_fill_rect) | [L808](../../src/lib/graphics/framebuffer.c#L808) | [L293](../../src/lib/graphics/framebuffer.h#L293) |
+| [`bind_page`](framebuffer.md#bind_page) | [L860](../../src/lib/graphics/framebuffer.c#L860) | — |
+| [`write_sprite`](framebuffer.md#write_sprite) | [L921](../../src/lib/graphics/framebuffer.c#L921) | — |
+| [`framebuffer_draw_region`](framebuffer.md#framebuffer_draw_region) | [L954](../../src/lib/graphics/framebuffer.c#L954) | [L316](../../src/lib/graphics/framebuffer.h#L316) |
+| [`select_backgrounds`](framebuffer.md#select_backgrounds) | [L1021](../../src/lib/graphics/framebuffer.c#L1021) | — |
+| [`framebuffer_background`](framebuffer.md#framebuffer_background) | [L1081](../../src/lib/graphics/framebuffer.c#L1081) | [L115](../../src/lib/graphics/framebuffer.h#L115) |
+| [`framebuffer_strip`](../theme-design.md#framebuffer_strip) | [L1110](../../src/lib/graphics/framebuffer.c#L1110) | [L133](../../src/lib/graphics/framebuffer.h#L133) |
+| [`framebuffer_icon`](framebuffer.md#framebuffer_icon) | [L1158](../../src/lib/graphics/framebuffer.c#L1158) | [L196](../../src/lib/graphics/framebuffer.h#L196) |
+| [`framebuffer_button`](framebuffer.md#framebuffer_button) | [L1235](../../src/lib/graphics/framebuffer.c#L1235) | [L145](../../src/lib/graphics/framebuffer.h#L145) |
+| [`framebuffer_binding`](framebuffer.md#framebuffer_binding) | [L1211](../../src/lib/graphics/framebuffer.c#L1211) | [L158](../../src/lib/graphics/framebuffer.h#L158) |
+| [`framebuffer_text`](framebuffer.md#framebuffer_text) | [L1271](../../src/lib/graphics/framebuffer.c#L1271) | [L331](../../src/lib/graphics/framebuffer.h#L331) |
+| [`music_region`](../japanese.md#music_region) | [L1347](../../src/lib/graphics/framebuffer.c#L1347) | — |
+| [`framebuffer_music`](../japanese.md#framebuffer_music) | [L1391](../../src/lib/graphics/framebuffer.c#L1391) | [L346](../../src/lib/graphics/framebuffer.h#L346) |
+| [`framebuffer_tab_header`](framebuffer.md#framebuffer_tab_header) | [L1473](../../src/lib/graphics/framebuffer.c#L1473) | [L363](../../src/lib/graphics/framebuffer.h#L363) |
+
+### `src/lib/graphics/theme_cache.c`
+
+| Function review | Source | Header |
+| --- | --- | --- |
+| [`checksum`](../cache-rebuild.md#checksum) | [L104](../../src/lib/graphics/theme_cache.c#L104) | — |
+| [`read_exact`](../cache-rebuild.md#read_exact) | [L122](../../src/lib/graphics/theme_cache.c#L122) | — |
+| [`theme_cache_load`](../cache-rebuild.md#theme_cache_load) | [L145](../../src/lib/graphics/theme_cache.c#L145) | [L90](../../src/lib/graphics/theme_cache.h#L90) |
+| [`theme_cache_select`](../theme-design.md#theme_cache_select) | [L361](../../src/lib/graphics/theme_cache.c#L361) | [L65](../../src/lib/graphics/theme_cache.h#L65) |
+| [`select_design`](../theme-design.md#select_design) | [L321](../../src/lib/graphics/theme_cache.c#L321) | — |
+| [`theme_cache_stage`](../theme-design.md#theme_cache_stage) | [L379](../../src/lib/graphics/theme_cache.c#L379) | [L77](../../src/lib/graphics/theme_cache.h#L77) |
+| [`install_file`](../cache-rebuild.md#install_file) | [L181](../../src/lib/graphics/theme_cache.c#L181) | — |
+| [`read_colors`](../cache-rebuild.md#read_colors) | [L221](../../src/lib/graphics/theme_cache.c#L221) | — |
+| [`source_path`](../integrity.md#source_path) | [L266](../../src/lib/graphics/theme_cache.c#L266) | — |
+| [`theme_sources_present`](../integrity.md#theme_sources_present) | [L288](../../src/lib/graphics/theme_cache.c#L288) | [L119](../../src/lib/graphics/theme_cache.h#L119) |
+| [`describe_sheet`](../cache-rebuild.md#describe_sheet) | [L425](../../src/lib/graphics/theme_cache.c#L425) | — |
+| [`convert_sheet`](../cache-rebuild.md#convert_sheet) | [L479](../../src/lib/graphics/theme_cache.c#L479) | — |
+| [`theme_cache_step`](../cache-rebuild.md#theme_cache_step) | [L530](../../src/lib/graphics/theme_cache.c#L530) | [L106](../../src/lib/graphics/theme_cache.h#L106) |
+
+### `src/modules/graphics/theme.c`
+
+| Function review | Source | Header |
+| --- | --- | --- |
+| [`place_pixels`](../cache-rebuild.md#place_pixels) | [L38](../../src/modules/graphics/theme.c#L38) | — |
+| [`decode_piece`](../cache-rebuild.md#decode_piece) | [L83](../../src/modules/graphics/theme.c#L83) | — |
+| [`build_sheet`](../cache-rebuild.md#build_sheet) | [L115](../../src/modules/graphics/theme.c#L115) | — |
+| [`module_start`](../cache-rebuild.md#module_start) | [L140](../../src/modules/graphics/theme.c#L140) | — |
+| [`module_stop`](../cache-rebuild.md#module_stop) | [L159](../../src/modules/graphics/theme.c#L159) | — |
 
 ### `src/lib/init_subsystems/psp_callbacks.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`exit_callback`](../playback-review.md#exit_callback) | [L188](../../src/lib/init_subsystems/psp_callbacks.c#L188) | — |
-| [`power_callback`](../playback-review.md#power_callback) | [L66](../../src/lib/init_subsystems/psp_callbacks.c#L66) | — |
-| [`psp_take_power_events`](../playback-review.md#psp_take_power_events) | [L140](../../src/lib/init_subsystems/psp_callbacks.c#L140) | [L35](../../src/lib/init_subsystems/psp_callbacks.h#L35) |
-| [`psp_sleep_prepared`](../playback-review.md#psp_sleep_prepared) | [L152](../../src/lib/init_subsystems/psp_callbacks.c#L152) | [L45](../../src/lib/init_subsystems/psp_callbacks.h#L45) |
-| [`psp_sleep_finished`](../playback-review.md#psp_sleep_finished) | [L165](../../src/lib/init_subsystems/psp_callbacks.c#L165) | [L55](../../src/lib/init_subsystems/psp_callbacks.h#L55) |
-| [`callback_thread`](../playback-review.md#callback_thread) | [L213](../../src/lib/init_subsystems/psp_callbacks.c#L213) | — |
-| [`psp_setup_callbacks`](../playback-review.md#psp_setup_callbacks) | [L250](../../src/lib/init_subsystems/psp_callbacks.c#L250) | [L67](../../src/lib/init_subsystems/psp_callbacks.h#L67) |
-| [`psp_exit_requested`](../playback-review.md#psp_exit_requested) | [L274](../../src/lib/init_subsystems/psp_callbacks.c#L274) | [L78](../../src/lib/init_subsystems/psp_callbacks.h#L78) |
+| [`exit_callback`](../playback-review.md#exit_callback) | [L261](../../src/lib/init_subsystems/psp_callbacks.c#L261) | — |
+| [`psp_request_exit`](../playback-review.md#psp_request_exit) | [L244](../../src/lib/init_subsystems/psp_callbacks.c#L244) | [L81](../../src/lib/init_subsystems/psp_callbacks.h#L81) |
+| [`power_callback`](../playback-review.md#power_callback) | [L75](../../src/lib/init_subsystems/psp_callbacks.c#L75) | — |
+| [`psp_take_power_events`](../playback-review.md#psp_take_power_events) | [L189](../../src/lib/init_subsystems/psp_callbacks.c#L189) | [L38](../../src/lib/init_subsystems/psp_callbacks.h#L38) |
+| [`psp_sleep_prepared`](../playback-review.md#psp_sleep_prepared) | [L204](../../src/lib/init_subsystems/psp_callbacks.c#L204) | [L50](../../src/lib/init_subsystems/psp_callbacks.h#L50) |
+| [`psp_sleep_finished`](../playback-review.md#psp_sleep_finished) | [L227](../../src/lib/init_subsystems/psp_callbacks.c#L227) | [L60](../../src/lib/init_subsystems/psp_callbacks.h#L60) |
+| [`callback_thread`](../playback-review.md#callback_thread) | [L286](../../src/lib/init_subsystems/psp_callbacks.c#L286) | — |
+| [`psp_setup_callbacks`](../playback-review.md#psp_setup_callbacks) | [L323](../../src/lib/init_subsystems/psp_callbacks.c#L323) | [L72](../../src/lib/init_subsystems/psp_callbacks.h#L72) |
+| [`psp_exit_requested`](../playback-review.md#psp_exit_requested) | [L347](../../src/lib/init_subsystems/psp_callbacks.c#L347) | [L92](../../src/lib/init_subsystems/psp_callbacks.h#L92) |
 
 ### `src/lib/psp_service.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`psp_service_start`](../volume-startup.md#psp_service_start) | [L57](../../src/lib/psp_service.c#L57) | [L47](../../src/lib/psp_service.h#L47) |
-| [`psp_service_release`](../volume-startup.md#psp_service_release) | [L25](../../src/lib/psp_service.c#L25) | [L58](../../src/lib/psp_service.h#L58) |
-
-### `src/codecs/volume.c`
+| [`psp_service_start`](../volume-startup.md#psp_service_start) | [L58](../../src/lib/psp_service.c#L58) | [L47](../../src/lib/psp_service.h#L47) |
+| [`psp_service_release`](../volume-startup.md#psp_service_release) | [L26](../../src/lib/psp_service.c#L26) | [L58](../../src/lib/psp_service.h#L58) |
+### `src/lib/package.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`module_start`](../volume-startup.md#module_start) | [L32](../../src/codecs/volume.c#L32) | — |
-| [`module_stop`](../volume-startup.md#module_stop) | [L54](../../src/codecs/volume.c#L54) | — |
+| [`include_byte`](../integrity.md#include_byte) | [L100](../../src/lib/package.c#L100) | — |
+| [`package_begin`](../integrity.md#package_begin) | [L63](../../src/lib/package.c#L63) | [L30](../../src/lib/package.h#L30) |
+| [`matches_file`](../integrity.md#matches_file) | [L128](../../src/lib/package.c#L128) | — |
+| [`verify_file`](../integrity.md#verify_file) | [L174](../../src/lib/package.c#L174) | — |
+| [`package_step`](../integrity.md#package_step) | [L208](../../src/lib/package.c#L208) | [L45](../../src/lib/package.h#L45) |
+| [`package_load`](../integrity.md#package_load) | [L265](../../src/lib/package.c#L265) | [L61](../../src/lib/package.h#L61) |
+| [`package_required`](../integrity.md#package_required) | [L308](../../src/lib/package.c#L308) | [L72](../../src/lib/package.h#L72) |
+| [`__wrap_fopen`](../integrity.md#__wrap_fopen) | [L46](../../tests/psplink/package_probe.c#L46) | — |
+| [`accept_module`](../integrity.md#accept_module) | [L62](../../tests/psplink/package_probe.c#L62) | — |
+| [`main`](../integrity.md#main) | [L77](../../tests/psplink/package_probe.c#L77) | — |
+
+### `src/modules/system/volume.c`
+
+| Function review | Source | Header |
+| --- | --- | --- |
+| [`module_start`](../volume-startup.md#module_start) | [L32](../../src/modules/system/volume.c#L32) | — |
+| [`module_stop`](../volume-startup.md#module_stop) | [L54](../../src/modules/system/volume.c#L54) | — |
 
 ### `src/lib/psp_status.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`psp_status_init`](../volume-startup.md#psp_status_init) | [L114](../../src/lib/psp_status.c#L114) | [L67](../../src/lib/psp_status.h#L67) |
-| [`psp_status_shutdown`](../volume-startup.md#psp_status_shutdown) | [L77](../../src/lib/psp_status.c#L77) | [L76](../../src/lib/psp_status.h#L76) |
-| [`psp_status_read`](../003-device-status.md#psp_status_read) | [L191](../../src/lib/psp_status.c#L191) | [L46](../../src/lib/psp_status.h#L46) |
-| [`psp_status_guard`](../hold-guard.md#psp_status_guard) | [L60](../../src/lib/psp_status.c#L60) | [L58](../../src/lib/psp_status.h#L58) |
-| [`psp_status_hold_sound`](../hold-guard.md#psp_status_hold_sound) | [L212](../../src/lib/psp_status.c#L212) | [L88](../../src/lib/psp_status.h#L88) |
+| [`psp_status_init`](../volume-startup.md#psp_status_init) | [L130](../../src/lib/psp_status.c#L130) | [L78](../../src/lib/psp_status.h#L78) |
+| [`psp_status_shutdown`](../volume-startup.md#psp_status_shutdown) | [L87](../../src/lib/psp_status.c#L87) | [L87](../../src/lib/psp_status.h#L87) |
+| [`psp_status_read`](../003-device-status.md#psp_status_read) | [L212](../../src/lib/psp_status.c#L212) | [L48](../../src/lib/psp_status.h#L48) |
+| [`psp_status_guard`](../hold-guard.md#psp_status_guard) | [L67](../../src/lib/psp_status.c#L67) | [L68](../../src/lib/psp_status.h#L68) |
+| [`psp_status_hold_sound`](../hold-guard.md#psp_status_hold_sound) | [L233](../../src/lib/psp_status.c#L233) | [L99](../../src/lib/psp_status.h#L99) |
 
 ### `src/lib/store.c`
 
@@ -543,51 +626,58 @@ next iteration.
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`file_browser_resume`](../002-folder-playback.md#file_browser_resume) | [L109](../../src/screens/file_browser_screen.c#L109) | [L89](../../src/screens/file_browser_screen.h#L89) |
-| [`file_browser_open`](../002-folder-playback.md#file_browser_open) | [L123](../../src/screens/file_browser_screen.c#L123) | [L43](../../src/screens/file_browser_screen.h#L43) |
-| [`remembered_row`](../002-folder-playback.md#remembered_row) | [L147](../../src/screens/file_browser_screen.c#L147) | — |
-| [`file_browser_accept`](../002-folder-playback.md#file_browser_accept) | [L185](../../src/screens/file_browser_screen.c#L185) | [L57](../../src/screens/file_browser_screen.h#L57) |
-| [`file_browser_ready`](../002-folder-playback.md#file_browser_ready) | [L215](../../src/screens/file_browser_screen.c#L215) | [L69](../../src/screens/file_browser_screen.h#L69) |
-| [`file_browser_idle_allowed`](../playlist-menu.md#file_browser_idle_allowed) | [L235](../../src/screens/file_browser_screen.c#L235) | [L80](../../src/screens/file_browser_screen.h#L80) |
-| [`can_toggle_selected`](../002-folder-playback.md#can_toggle_selected) | [L259](../../src/screens/file_browser_screen.c#L259) | — |
-| [`file_browser_screen_update`](../002-folder-playback.md#file_browser_screen_update) | [L415](../../src/screens/file_browser_screen.c#L415) | [L105](../../src/screens/file_browser_screen.h#L105) |
-| [`file_browser_edit_done`](../playlist-menu.md#file_browser_edit_done) | [L943](../../src/screens/file_browser_screen.c#L943) | [L125](../../src/screens/file_browser_screen.h#L125) |
-| [`file_browser_queue_ended`](../playlist.md#file_browser_queue_ended) | [L960](../../src/screens/file_browser_screen.c#L960) | [L135](../../src/screens/file_browser_screen.h#L135) |
-| [`file_browser_sync_queue`](../playlist-menu.md#file_browser_sync_queue) | [L981](../../src/screens/file_browser_screen.c#L981) | [L144](../../src/screens/file_browser_screen.h#L144) |
-| [`file_browser_refresh_mix`](../playlist-menu.md#file_browser_refresh_mix) | [L1001](../../src/screens/file_browser_screen.c#L1001) | [L153](../../src/screens/file_browser_screen.h#L153) |
-| [`update_collections`](../playlist.md#update_collections) | [L324](../../src/screens/file_browser_screen.c#L324) | — |
-| [`file_browser_refresh`](../library-refresh.md#file_browser_refresh) | [L379](../../src/screens/file_browser_screen.c#L379) | [L163](../../src/screens/file_browser_screen.h#L163) |
-| [`collection_layout`](../playlist.md#collection_layout) | [L288](../../src/screens/file_browser_screen.c#L288) | — |
-| [`collection_line`](../playlist.md#collection_line) | [L308](../../src/screens/file_browser_screen.c#L308) | — |
-| [`queued_album`](../playlist.md#queued_album) | [L561](../../src/screens/file_browser_screen.c#L561) | — |
-| [`draw_collection`](../playlist.md#draw_collection) | [L591](../../src/screens/file_browser_screen.c#L591) | — |
-| [`file_browser_screen_render`](../002-folder-playback.md#file_browser_screen_render) | [L689](../../src/screens/file_browser_screen.c#L689) | [L116](../../src/screens/file_browser_screen.h#L116) |
+| [`file_browser_resume`](../002-folder-playback.md#file_browser_resume) | [L114](../../src/screens/file_browser_screen.c#L114) | [L89](../../src/screens/file_browser_screen.h#L89) |
+| [`file_browser_open`](../002-folder-playback.md#file_browser_open) | [L128](../../src/screens/file_browser_screen.c#L128) | [L43](../../src/screens/file_browser_screen.h#L43) |
+| [`remembered_row`](../002-folder-playback.md#remembered_row) | [L152](../../src/screens/file_browser_screen.c#L152) | — |
+| [`file_browser_accept`](../002-folder-playback.md#file_browser_accept) | [L190](../../src/screens/file_browser_screen.c#L190) | [L57](../../src/screens/file_browser_screen.h#L57) |
+| [`file_browser_ready`](../002-folder-playback.md#file_browser_ready) | [L220](../../src/screens/file_browser_screen.c#L220) | [L69](../../src/screens/file_browser_screen.h#L69) |
+| [`file_browser_idle_allowed`](../playlist-menu.md#file_browser_idle_allowed) | [L240](../../src/screens/file_browser_screen.c#L240) | [L80](../../src/screens/file_browser_screen.h#L80) |
+| [`can_toggle_selected`](../002-folder-playback.md#can_toggle_selected) | [L264](../../src/screens/file_browser_screen.c#L264) | — |
+| [`file_browser_screen_update`](../002-folder-playback.md#file_browser_screen_update) | [L420](../../src/screens/file_browser_screen.c#L420) | [L105](../../src/screens/file_browser_screen.h#L105) |
+| [`file_browser_edit_done`](../playlist-menu.md#file_browser_edit_done) | [L961](../../src/screens/file_browser_screen.c#L961) | [L125](../../src/screens/file_browser_screen.h#L125) |
+| [`file_browser_queue_ended`](../playlist.md#file_browser_queue_ended) | [L978](../../src/screens/file_browser_screen.c#L978) | [L135](../../src/screens/file_browser_screen.h#L135) |
+| [`file_browser_sync_queue`](../playlist-menu.md#file_browser_sync_queue) | [L999](../../src/screens/file_browser_screen.c#L999) | [L144](../../src/screens/file_browser_screen.h#L144) |
+| [`file_browser_refresh_mix`](../playlist-menu.md#file_browser_refresh_mix) | [L1019](../../src/screens/file_browser_screen.c#L1019) | [L153](../../src/screens/file_browser_screen.h#L153) |
+| [`update_collections`](../playlist.md#update_collections) | [L329](../../src/screens/file_browser_screen.c#L329) | — |
+| [`file_browser_refresh`](../library-refresh.md#file_browser_refresh) | [L384](../../src/screens/file_browser_screen.c#L384) | [L163](../../src/screens/file_browser_screen.h#L163) |
+| [`collection_layout`](../playlist.md#collection_layout) | [L293](../../src/screens/file_browser_screen.c#L293) | — |
+| [`collection_line`](../playlist.md#collection_line) | [L313](../../src/screens/file_browser_screen.c#L313) | — |
+| [`queued_album`](../playlist.md#queued_album) | [L566](../../src/screens/file_browser_screen.c#L566) | — |
+| [`draw_collection`](../playlist.md#draw_collection) | [L596](../../src/screens/file_browser_screen.c#L596) | — |
+| [`file_browser_screen_render`](../002-folder-playback.md#file_browser_screen_render) | [L702](../../src/screens/file_browser_screen.c#L702) | [L116](../../src/screens/file_browser_screen.h#L116) |
 
 ### `src/screens/playlist_menu.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`suggest_name`](../playlist-menu.md#suggest_name) | [L91](../../src/screens/playlist_menu.c#L91) | — |
-| [`open_keyboard`](../playlist-menu.md#open_keyboard) | [L117](../../src/screens/playlist_menu.c#L117) | — |
-| [`submit_edit`](../playlist-menu.md#submit_edit) | [L161](../../src/screens/playlist_menu.c#L161) | — |
-| [`accept_name`](../playlist-menu.md#accept_name) | [L211](../../src/screens/playlist_menu.c#L211) | — |
-| [`playlist_menu_overlay`](../playlist-menu.md#playlist_menu_overlay) | [L265](../../src/screens/playlist_menu.c#L265) | [L105](../../src/screens/playlist_menu.h#L105) |
-| [`playlist_menu_song`](../playlist-menu.md#playlist_menu_song) | [L288](../../src/screens/playlist_menu.c#L288) | [L45](../../src/screens/playlist_menu.h#L45) |
-| [`playlist_menu_active`](../playlist-menu.md#playlist_menu_active) | [L319](../../src/screens/playlist_menu.c#L319) | [L53](../../src/screens/playlist_menu.h#L53) |
-| [`playlist_menu_typing`](../playlist-menu.md#playlist_menu_typing) | [L332](../../src/screens/playlist_menu.c#L332) | [L64](../../src/screens/playlist_menu.h#L64) |
-| [`playlist_menu_update`](../playlist-menu.md#playlist_menu_update) | [L539](../../src/screens/playlist_menu.c#L539) | [L78](../../src/screens/playlist_menu.h#L78) |
-| [`destination_index`](../playlist-menu.md#destination_index) | [L345](../../src/screens/playlist_menu.c#L345) | — |
-| [`add_line`](../song-information.md#add_line) | [L379](../../src/screens/playlist_menu.c#L379) | — |
-| [`prepare_info`](../song-information.md#prepare_info) | [L421](../../src/screens/playlist_menu.c#L421) | — |
-| [`playlist_menu_finish`](../playlist-menu.md#playlist_menu_finish) | [L852](../../src/screens/playlist_menu.c#L852) | [L89](../../src/screens/playlist_menu.h#L89) |
-| [`playlist_menu_render`](../playlist-menu.md#playlist_menu_render) | [L913](../../src/screens/playlist_menu.c#L913) | [L97](../../src/screens/playlist_menu.h#L97) |
+| [`suggest_name`](../playlist-menu.md#suggest_name) | [L102](../../src/screens/playlist_menu.c#L102) | — |
+| [`open_keyboard`](../playlist-menu.md#open_keyboard) | [L128](../../src/screens/playlist_menu.c#L128) | — |
+| [`submit_edit`](../playlist-menu.md#submit_edit) | [L177](../../src/screens/playlist_menu.c#L177) | — |
+| [`accept_name`](../playlist-menu.md#accept_name) | [L227](../../src/screens/playlist_menu.c#L227) | — |
+| [`playlist_menu_overlay`](../playlist-menu.md#playlist_menu_overlay) | [L281](../../src/screens/playlist_menu.c#L281) | [L117](../../src/screens/playlist_menu.h#L117) |
+| [`playlist_menu_song`](../playlist-menu.md#playlist_menu_song) | [L310](../../src/screens/playlist_menu.c#L310) | [L57](../../src/screens/playlist_menu.h#L57) |
+| [`playlist_menu_active`](../playlist-menu.md#playlist_menu_active) | [L341](../../src/screens/playlist_menu.c#L341) | [L65](../../src/screens/playlist_menu.h#L65) |
+| [`playlist_menu_typing`](../playlist-menu.md#playlist_menu_typing) | [L354](../../src/screens/playlist_menu.c#L354) | [L76](../../src/screens/playlist_menu.h#L76) |
+| [`playlist_menu_update`](../playlist-menu.md#playlist_menu_update) | [L624](../../src/screens/playlist_menu.c#L624) | [L90](../../src/screens/playlist_menu.h#L90) |
+| [`context_rows`](../playlist-menu.md#context_rows) | [L562](../../src/screens/playlist_menu.c#L562) | — |
+| [`playlist_menu_exit`](../playlist-menu.md#playlist_menu_exit) | [L605](../../src/screens/playlist_menu.c#L605) | [L41](../../src/screens/playlist_menu.h#L41) |
+| [`destination_index`](../playlist-menu.md#destination_index) | [L367](../../src/screens/playlist_menu.c#L367) | — |
+| [`add_line`](../song-information.md#add_line) | [L400](../../src/screens/playlist_menu.c#L400) | — |
+| [`prepare_info`](../song-information.md#prepare_info) | [L443](../../src/screens/playlist_menu.c#L443) | — |
+| [`playlist_menu_finish`](../playlist-menu.md#playlist_menu_finish) | [L959](../../src/screens/playlist_menu.c#L959) | [L101](../../src/screens/playlist_menu.h#L101) |
+| [`playlist_menu_render`](../playlist-menu.md#playlist_menu_render) | [L1020](../../src/screens/playlist_menu.c#L1020) | [L109](../../src/screens/playlist_menu.h#L109) |
 
 ### `src/screens/settings_screen.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`settings_screen_update`](settings.md#settings_screen_update) | [L73](../../src/screens/settings_screen.c#L73) | [L32](../../src/screens/settings_screen.h#L32) |
-| [`settings_screen_render`](settings.md#settings_screen_render) | [L164](../../src/screens/settings_screen.c#L164) | [L42](../../src/screens/settings_screen.h#L42) |
+| [`settings_screen_update`](settings.md#settings_screen_update) | [L211](../../src/screens/settings_screen.c#L211) | [L46](../../src/screens/settings_screen.h#L46) |
+| [`settings_screen_reset_feedback`](settings.md#settings_screen_reset_feedback) | [L188](../../src/screens/settings_screen.c#L188) | [L65](../../src/screens/settings_screen.h#L65) |
+| [`row_count`](../theme-design.md#row_count) | [L129](../../src/screens/settings_screen.c#L129) | — |
+| [`theme_label`](../theme-design.md#theme_label) | [L147](../../src/screens/settings_screen.c#L147) | — |
+| [`settings_screen_theme_done`](../theme-design.md#settings_screen_theme_done) | [L174](../../src/screens/settings_screen.c#L174) | [L75](../../src/screens/settings_screen.h#L75) |
+| [`draw_button_prompt`](settings.md#draw_button_prompt) | [L357](../../src/screens/settings_screen.c#L357) | — |
+| [`settings_screen_render`](settings.md#settings_screen_render) | [L400](../../src/screens/settings_screen.c#L400) | [L56](../../src/screens/settings_screen.h#L56) |
 
 ### `src/screens/tab_bar.c`
 
@@ -606,12 +696,12 @@ next iteration.
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`now_playing_poll`](../003-device-status.md#now_playing_poll) | [L64](../../src/screens/now_playing.c#L64) | [L30](../../src/screens/now_playing.h#L30) |
-| [`now_playing_update`](../003-now-playing.md#now_playing_update) | [L107](../../src/screens/now_playing.c#L107) | [L42](../../src/screens/now_playing.h#L42) |
-| [`draw_cover`](../003-now-playing.md#draw_cover) | [L167](../../src/screens/now_playing.c#L167) | — |
-| [`draw_progress`](../003-now-playing.md#draw_progress) | [L207](../../src/screens/now_playing.c#L207) | — |
-| [`draw_device_status`](../003-device-status.md#draw_device_status) | [L254](../../src/screens/now_playing.c#L254) | — |
-| [`now_playing_render`](../003-now-playing.md#now_playing_render) | [L326](../../src/screens/now_playing.c#L326) | [L55](../../src/screens/now_playing.h#L55) |
+| [`now_playing_poll`](../003-device-status.md#now_playing_poll) | [L68](../../src/screens/now_playing.c#L68) | [L30](../../src/screens/now_playing.h#L30) |
+| [`now_playing_update`](../003-now-playing.md#now_playing_update) | [L112](../../src/screens/now_playing.c#L112) | [L44](../../src/screens/now_playing.h#L44) |
+| [`draw_cover`](../003-now-playing.md#draw_cover) | [L173](../../src/screens/now_playing.c#L173) | — |
+| [`draw_progress`](../003-now-playing.md#draw_progress) | [L213](../../src/screens/now_playing.c#L213) | — |
+| [`draw_device_status`](../003-device-status.md#draw_device_status) | [L263](../../src/screens/now_playing.c#L263) | — |
+| [`now_playing_render`](../003-now-playing.md#now_playing_render) | [L340](../../src/screens/now_playing.c#L340) | [L57](../../src/screens/now_playing.h#L57) |
 
 ### `src/state/app_state.c`
 
@@ -623,37 +713,44 @@ next iteration.
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`language_init`](language.md#language_init) | [L190](../../src/state/language.c#L190) | [L46](../../src/state/language.h#L46) |
-| [`language_apply`](language.md#language_apply) | [L158](../../src/state/language.c#L158) | [L57](../../src/state/language.h#L57) |
-| [`read_dictionary`](language.md#read_dictionary) | [L107](../../src/state/language.c#L107) | — |
-| [`copy_phrase`](language.md#copy_phrase) | [L62](../../src/state/language.c#L62) | — |
-| [`language_save`](language.md#language_save) | [L220](../../src/state/language.c#L220) | [L68](../../src/state/language.h#L68) |
+| [`language_init`](language.md#language_init) | [L253](../../src/state/language.c#L253) | [L59](../../src/state/language.h#L59) |
+| [`language_apply`](language.md#language_apply) | [L231](../../src/state/language.c#L231) | [L70](../../src/state/language.h#L70) |
+| [`read_dictionary`](language.md#read_dictionary) | [L123](../../src/state/language.c#L123) | — |
+| [`installed_dictionary`](../integrity.md#installed_dictionary) | [L197](../../src/state/language.c#L197) | — |
+| [`language_check`](../integrity.md#language_check) | [L217](../../src/state/language.c#L217) | [L27](../../src/state/language.h#L27) |
+| [`copy_phrase`](language.md#copy_phrase) | [L65](../../src/state/language.c#L65) | — |
+| [`language_save`](language.md#language_save) | [L283](../../src/state/language.c#L283) | [L81](../../src/state/language.h#L81) |
 
 ### `src/state/session.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`session_scan`](../003-now-playing.md#session_scan) | [L138](../../src/state/session.c#L138) | [L53](../../src/state/session.h#L53) |
-| [`read_session_ini`](../003-now-playing.md#read_session_ini) | [L68](../../src/state/session.c#L68) | — |
-| [`session_music_path`](../playlist-menu.md#session_music_path) | [L106](../../src/state/session.c#L106) | [L41](../../src/state/session.h#L41) |
-| [`read_old_session`](../003-now-playing.md#read_old_session) | [L84](../../src/state/session.c#L84) | — |
-| [`session_restore`](../003-now-playing.md#session_restore) | [L228](../../src/state/session.c#L228) | [L65](../../src/state/session.h#L65) |
-| [`session_remember`](../003-now-playing.md#session_remember) | [L296](../../src/state/session.c#L296) | [L74](../../src/state/session.h#L74) |
-| [`session_save`](../003-now-playing.md#session_save) | [L323](../../src/state/session.c#L323) | [L84](../../src/state/session.h#L84) |
+| [`session_scan`](../003-now-playing.md#session_scan) | [L139](../../src/state/session.c#L139) | [L53](../../src/state/session.h#L53) |
+| [`read_session_ini`](../003-now-playing.md#read_session_ini) | [L69](../../src/state/session.c#L69) | — |
+| [`session_music_path`](../playlist-menu.md#session_music_path) | [L107](../../src/state/session.c#L107) | [L41](../../src/state/session.h#L41) |
+| [`read_old_session`](../003-now-playing.md#read_old_session) | [L85](../../src/state/session.c#L85) | — |
+| [`session_restore`](../003-now-playing.md#session_restore) | [L229](../../src/state/session.c#L229) | [L65](../../src/state/session.h#L65) |
+| [`session_remember`](../003-now-playing.md#session_remember) | [L297](../../src/state/session.c#L297) | [L75](../../src/state/session.h#L75) |
+| [`session_save`](../003-now-playing.md#session_save) | [L324](../../src/state/session.c#L324) | [L85](../../src/state/session.h#L85) |
 
 ### `src/state/settings.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`isSafeThemeName`](settings.md#issafethemename) | [L253](../../src/state/settings.c#L253) | — |
-| [`read_delay`](settings.md#read_delay) | [L108](../../src/state/settings.c#L108) | — |
-| [`read_startup`](settings.md#read_startup) | [L60](../../src/state/settings.c#L60) | — |
-| [`initSettingsState`](settings.md#initsettingsstate) | [L300](../../src/state/settings.c#L300) | [L41](../../src/state/settings.h#L41) |
-| [`getActiveThemeName`](settings.md#getactivethemename) | [L370](../../src/state/settings.c#L370) | [L53](../../src/state/settings.h#L53) |
-| [`settings_save_display`](settings.md#settings_save_display) | [L140](../../src/state/settings.c#L140) | [L65](../../src/state/settings.h#L65) |
-| [`settings_save_playback`](settings.md#settings_save_playback) | [L84](../../src/state/settings.c#L84) | [L75](../../src/state/settings.h#L75) |
-| [`read_hold`](settings.md#read_hold) | [L175](../../src/state/settings.c#L175) | — |
-| [`settings_save_hold`](settings.md#settings_save_hold) | [L215](../../src/state/settings.c#L215) | [L91](../../src/state/settings.h#L91) |
+| [`isSafeThemeName`](settings.md#issafethemename) | [L271](../../src/state/settings.c#L271) | — |
+| [`read_delay`](settings.md#read_delay) | [L121](../../src/state/settings.c#L121) | — |
+| [`read_startup`](settings.md#read_startup) | [L73](../../src/state/settings.c#L73) | — |
+| [`initSettingsState`](settings.md#initsettingsstate) | [L389](../../src/state/settings.c#L389) | [L73](../../src/state/settings.h#L73) |
+| [`getActiveThemeName`](settings.md#getactivethemename) | [L460](../../src/state/settings.c#L460) | [L85](../../src/state/settings.h#L85) |
+| [`settings_save_display`](settings.md#settings_save_display) | [L153](../../src/state/settings.c#L153) | [L97](../../src/state/settings.h#L97) |
+| [`settings_save_playback`](settings.md#settings_save_playback) | [L97](../../src/state/settings.c#L97) | [L107](../../src/state/settings.h#L107) |
+| [`read_hold`](settings.md#read_hold) | [L188](../../src/state/settings.c#L188) | — |
+| [`valid_preference`](../integrity.md#valid_preference) | [L486](../../src/state/settings.c#L486) | — |
+| [`check_preferences`](../integrity.md#check_preferences) | [L542](../../src/state/settings.c#L542) | — |
+| [`settings_check`](../integrity.md#settings_check) | [L628](../../src/state/settings.c#L628) | [L135](../../src/state/settings.h#L135) |
+| [`settings_save_hold`](settings.md#settings_save_hold) | [L228](../../src/state/settings.c#L228) | [L123](../../src/state/settings.h#L123) |
+| [`settings_list_themes`](../theme-design.md#settings_list_themes) | [L319](../../src/state/settings.c#L319) | [L50](../../src/state/settings.h#L50) |
+| [`settings_save_theme`](../theme-design.md#settings_save_theme) | [L367](../../src/state/settings.c#L367) | [L59](../../src/state/settings.h#L59) |
 
 ### `tests/psplink/he_aac.c`
 
@@ -662,13 +759,13 @@ next iteration.
 | [`observe`](../he-aac.md#observe) | [L54](../../tests/psplink/he_aac.c#L54) | — |
 | [`main`](../he-aac.md#main) | [L130](../../tests/psplink/he_aac.c#L130) | — |
 
-### `tests/psplink/wma_helper.c`
+### `src/modules/system/wma_helper.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`module_start`](../wma-probe.md#module_start) | [L38](../../tests/psplink/wma_helper.c#L38) | — |
-| [`psplayer_wma_boot_result`](../wma-probe.md#psplayer_wma_boot_result) | [L56](../../tests/psplink/wma_helper.c#L56) | [L20](../../tests/psplink/wma_helper.h#L20) |
-| [`module_stop`](../wma-probe.md#module_stop) | [L71](../../tests/psplink/wma_helper.c#L71) | — |
+| [`module_start`](../wma-probe.md#module_start) | [L38](../../src/modules/system/wma_helper.c#L38) | — |
+| [`psplayer_wma_boot_result`](../wma-probe.md#psplayer_wma_boot_result) | [L56](../../src/modules/system/wma_helper.c#L56) | [L20](../../src/modules/system/wma_helper.h#L20) |
+| [`module_stop`](../wma-probe.md#module_stop) | [L71](../../src/modules/system/wma_helper.c#L71) | — |
 
 ### `tests/psplink/wma_probe.c`
 
@@ -688,23 +785,23 @@ next iteration.
 | [`listen_test`](../wma-probe.md#listen_test) | [L723](../../tests/psplink/wma_probe.c#L723) | — |
 | [`play_clips`](../wma-probe.md#play_clips) | [L678](../../tests/psplink/wma_probe.c#L678) | — |
 
-### `src/codecs/power_guard.c`
+### `src/modules/system/power_guard.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`module_start`](../hold-guard.md#module_start) | [L134](../../src/codecs/power_guard.c#L134) | — |
-| [`psplayer_guard_switch`](../hold-guard.md#psplayer_guard_switch) | [L177](../../src/codecs/power_guard.c#L177) | [L27](../../src/codecs/power_guard.h#L27) |
-| [`psplayer_guard_sound`](../hold-guard.md#psplayer_guard_sound) | [L252](../../src/codecs/power_guard.c#L252) | [L38](../../src/codecs/power_guard.h#L38) |
-| [`guard_query`](../hold-guard.md#guard_query) | [L93](../../src/codecs/power_guard.c#L93) | — |
-| [`module_stop`](../hold-guard.md#module_stop) | [L151](../../src/codecs/power_guard.c#L151) | — |
+| [`module_start`](../hold-guard.md#module_start) | [L213](../../src/modules/system/power_guard.c#L213) | — |
+| [`psplayer_guard_switch`](../hold-guard.md#psplayer_guard_switch) | [L268](../../src/modules/system/power_guard.c#L268) | [L67](../../src/modules/system/power_guard.h#L67) |
+| [`psplayer_guard_sound`](../hold-guard.md#psplayer_guard_sound) | [L441](../../src/modules/system/power_guard.c#L441) | [L78](../../src/modules/system/power_guard.h#L78) |
+| [`guard_query`](../hold-guard.md#guard_query) | [L144](../../src/modules/system/power_guard.c#L144) | — |
+| [`module_stop`](../hold-guard.md#module_stop) | [L230](../../src/modules/system/power_guard.c#L230) | — |
 
-### `tests/psplink/volume_reader.c`
+### `src/modules/system/volume_reader.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`module_start`](../003-device-status.md#module_start) | [L35](../../tests/psplink/volume_reader.c#L35) | — |
-| [`module_stop`](../003-device-status.md#module_stop) | [L53](../../tests/psplink/volume_reader.c#L53) | — |
-| [`psplayer_system_volume`](../003-device-status.md#psplayer_system_volume) | [L70](../../tests/psplink/volume_reader.c#L70) | [L23](../../tests/psplink/volume_reader.h#L23) |
+| [`module_start`](../003-device-status.md#module_start) | [L35](../../src/modules/system/volume_reader.c#L35) | — |
+| [`module_stop`](../003-device-status.md#module_stop) | [L53](../../src/modules/system/volume_reader.c#L53) | — |
+| [`psplayer_system_volume`](../003-device-status.md#psplayer_system_volume) | [L70](../../src/modules/system/volume_reader.c#L70) | [L23](../../src/modules/system/volume_reader.h#L23) |
 
 ### `tests/psplink/status_preview.c`
 
@@ -767,14 +864,14 @@ next iteration.
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`digest`](asset-tools.md#digest) | [L21](../../scripts/runtime_assets.py#L21) | — |
-| [`texture`](asset-tools.md#texture) | [L25](../../scripts/runtime_assets.py#L25) | — |
-| [`backgrounds`](asset-tools.md#backgrounds) | [L62](../../scripts/runtime_assets.py#L62) | — |
-| [`pack_background`](asset-tools.md#pack_background) | [L112](../../scripts/runtime_assets.py#L112) | — |
-| [`colors`](asset-tools.md#colors) | [L149](../../scripts/runtime_assets.py#L149) | — |
-| [`prepare`](asset-tools.md#prepare) | [L174](../../scripts/runtime_assets.py#L174) | — |
-| [`install`](asset-tools.md#install) | [L265](../../scripts/runtime_assets.py#L265) | — |
-| [`build`](asset-tools.md#build) | [L297](../../scripts/runtime_assets.py#L297) | — |
+| [`digest`](asset-tools.md#digest) | [L24](../../scripts/runtime_assets.py#L24) | — |
+| [`texture`](asset-tools.md#texture) | [L28](../../scripts/runtime_assets.py#L28) | — |
+| [`backgrounds`](asset-tools.md#backgrounds) | [L65](../../scripts/runtime_assets.py#L65) | — |
+| [`pack_background`](asset-tools.md#pack_background) | [L119](../../scripts/runtime_assets.py#L119) | — |
+| [`colors`](asset-tools.md#colors) | [L156](../../scripts/runtime_assets.py#L156) | — |
+| [`prepare`](asset-tools.md#prepare) | [L182](../../scripts/runtime_assets.py#L182) | — |
+| [`install`](asset-tools.md#install) | [L286](../../scripts/runtime_assets.py#L286) | — |
+| [`build`](asset-tools.md#build) | [L318](../../scripts/runtime_assets.py#L318) | — |
 
 ### `scripts/session_process.py`
 
@@ -802,21 +899,23 @@ next iteration.
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`mp3_play`](app-state-test.md#mp3_play) | [L50](../../tests/check-app-state.c#L50) | — |
-| [`mp3_state`](app-state-test.md#mp3_state) | [L70](../../tests/check-app-state.c#L70) | — |
-| [`track_info_defaults`](app-state-test.md#track_info_defaults) | [L88](../../tests/check-app-state.c#L88) | — |
-| [`file_worker_track`](app-state-test.md#file_worker_track) | [L108](../../tests/check-app-state.c#L108) | — |
-| [`main`](app-state-test.md#main) | [L135](../../tests/check-app-state.c#L135) | — |
+| [`mp3_play`](app-state-test.md#mp3_play) | [L51](../../tests/check-app-state.c#L51) | — |
+| [`mp3_stop`](app-state-test.md#mp3_stop) | [L67](../../tests/check-app-state.c#L67) | — |
+| [`mp3_state`](app-state-test.md#mp3_state) | [L83](../../tests/check-app-state.c#L83) | — |
+| [`track_info_defaults`](app-state-test.md#track_info_defaults) | [L101](../../tests/check-app-state.c#L101) | — |
+| [`file_worker_track`](app-state-test.md#file_worker_track) | [L121](../../tests/check-app-state.c#L121) | — |
+| [`main`](app-state-test.md#main) | [L157](../../tests/check-app-state.c#L157) | — |
 
 ### `tests/check-controls.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`sceCtrlReadBufferPositive`](controls.md#scectrlreadbufferpositive) | [L57](../../tests/check-controls.c#L57) | — |
-| [`sceKernelGetSystemTimeLow`](controls.md#scekernelgetsystemtimelow) | [L41](../../tests/check-controls.c#L41) | — |
-| [`__wrap_sceCtrlReadBufferPositive`](controls.md#__wrap_scectrlreadbufferpositive) | [L45](../../tests/psplink/hold_probe.c#L45) | — |
-| [`expect_input`](controls.md#expect_input) | [L77](../../tests/check-controls.c#L77) | — |
-| [`main`](controls.md#main) | [L102](../../tests/check-controls.c#L102) | — |
+| [`sceCtrlReadBufferPositive`](controls.md#scectrlreadbufferpositive) | [L82](../../tests/check-controls.c#L82) | — |
+| [`sceKernelGetSystemTimeLow`](controls.md#scekernelgetsystemtimelow) | [L66](../../tests/check-controls.c#L66) | — |
+| [`__wrap_sceCtrlReadBufferPositive`](controls.md#__wrap_scectrlreadbufferpositive) | [L46](../../tests/psplink/hold_probe.c#L46) | — |
+| [`expect_input`](controls.md#expect_input) | [L102](../../tests/check-controls.c#L102) | — |
+| [`cache_rename`](controls.md#cache_rename) | [L51](../../tests/check-controls.c#L51) | — |
+| [`main`](controls.md#main) | [L127](../../tests/check-controls.c#L127) | — |
 
 ### `tests/check-build.py`
 
@@ -830,33 +929,42 @@ next iteration.
 | Function review | Source | Header |
 | --- | --- | --- |
 | [`request`](../003-playback-tests.md#request) | [L20](../../tests/ppsspp-navigation.mjs#L20) | — |
-| [`displayStats`](../003-playback-tests.md#displaystats) | [L63](../../tests/ppsspp-navigation.mjs#L63) | — |
-| [`capture`](../003-playback-tests.md#capture) | [L83](../../tests/ppsspp-navigation.mjs#L83) | — |
-| [`press`](../003-playback-tests.md#press) | [L187](../../tests/ppsspp-navigation.mjs#L187) | — |
-| [`log`](../003-playback-tests.md#log) | [L190](../../tests/ppsspp-navigation.mjs#L190) | — |
-| [`outputs`](../003-playback-tests.md#outputs) | [L204](../../tests/ppsspp-navigation.mjs#L204) | — |
-| [`checkTone`](../003-playback-tests.md#checktone) | [L219](../../tests/ppsspp-navigation.mjs#L219) | — |
-| [`releases`](../003-playback-tests.md#releases) | [L235](../../tests/ppsspp-navigation.mjs#L235) | — |
-| [`checkDecoder`](../003-playback-tests.md#checkdecoder) | [L737](../../tests/ppsspp-navigation.mjs#L737) | — |
-| [`checkFileWorker`](../003-playback-tests.md#checkfileworker) | [L768](../../tests/ppsspp-navigation.mjs#L768) | — |
-| [`checkWorker`](../003-playback-tests.md#checkworker) | [L799](../../tests/ppsspp-navigation.mjs#L799) | — |
-| [`checkExit`](../003-playback-tests.md#checkexit) | [L833](../../tests/ppsspp-navigation.mjs#L833) | — |
-| [`checkAlbum`](../003-playback-tests.md#checkalbum) | [L863](../../tests/ppsspp-navigation.mjs#L863) | — |
-| [`checkTabs`](../003-playback-tests.md#checktabs) | [L918](../../tests/ppsspp-navigation.mjs#L918) | — |
-| [`checkPlaylists`](../playlist.md#checkplaylists) | [L1651](../../tests/ppsspp-navigation.mjs#L1651) | — |
-| [`checkDetails`](../song-information.md#checkdetails) | [L2014](../../tests/ppsspp-navigation.mjs#L2014) | — |
-| [`checkLibrary`](../library-refresh.md#checklibrary) | [L2063](../../tests/ppsspp-navigation.mjs#L2063) | — |
-| [`checkControls`](../controls.md#checkcontrols) | [L2103](../../tests/ppsspp-navigation.mjs#L2103) | — |
-| [`checkShuffle`](../playlist-menu.md#checkshuffle) | [L1932](../../tests/ppsspp-navigation.mjs#L1932) | — |
-| [`checkResume`](../003-playback-tests.md#checkresume) | [L1069](../../tests/ppsspp-navigation.mjs#L1069) | — |
-| [`checkFormats`](../003-playback-tests.md#checkformats) | [L1155](../../tests/ppsspp-navigation.mjs#L1155) | — |
-| [`checkFolders`](../003-playback-tests.md#checkfolders) | [L1232](../../tests/ppsspp-navigation.mjs#L1232) | — |
-| [`checkFallbackFile`](../ffmpeg-08.md#checkfallbackfile) | [L1370](../../tests/ppsspp-navigation.mjs#L1370) | — |
-| [`openPlayerFromBrowse`](../003-playback-tests.md#openplayerfrombrowse) | [L1428](../../tests/ppsspp-navigation.mjs#L1428) | — |
-| [`waitForIdleReturn`](../003-playback-tests.md#waitforidlereturn) | [L1441](../../tests/ppsspp-navigation.mjs#L1441) | — |
-| [`checkSettings`](../003-playback-tests.md#checksettings) | [L1462](../../tests/ppsspp-navigation.mjs#L1462) | — |
-| [`checkStartup`](settings.md#checkstartup) | [L1892](../../tests/ppsspp-navigation.mjs#L1892) | — |
-| [`checkLanguage`](../003-playback-tests.md#checklanguage) | [L1534](../../tests/ppsspp-navigation.mjs#L1534) | — |
+| [`displayStats`](../003-playback-tests.md#displaystats) | [L69](../../tests/ppsspp-navigation.mjs#L69) | — |
+| [`capture`](../003-playback-tests.md#capture) | [L89](../../tests/ppsspp-navigation.mjs#L89) | — |
+| [`press`](../003-playback-tests.md#press) | [L193](../../tests/ppsspp-navigation.mjs#L193) | — |
+| [`log`](../003-playback-tests.md#log) | [L198](../../tests/ppsspp-navigation.mjs#L198) | — |
+| [`outputs`](../003-playback-tests.md#outputs) | [L210](../../tests/ppsspp-navigation.mjs#L210) | — |
+| [`checkTone`](../003-playback-tests.md#checktone) | [L225](../../tests/ppsspp-navigation.mjs#L225) | — |
+| [`releases`](../003-playback-tests.md#releases) | [L243](../../tests/ppsspp-navigation.mjs#L243) | — |
+| [`checkDecoder`](../003-playback-tests.md#checkdecoder) | [L769](../../tests/ppsspp-navigation.mjs#L769) | — |
+| [`checkFileWorker`](../003-playback-tests.md#checkfileworker) | [L800](../../tests/ppsspp-navigation.mjs#L800) | — |
+| [`checkWorker`](../003-playback-tests.md#checkworker) | [L833](../../tests/ppsspp-navigation.mjs#L833) | — |
+| [`checkExit`](../003-playback-tests.md#checkexit) | [L881](../../tests/ppsspp-navigation.mjs#L881) | — |
+| [`exitFromMenu`](../003-playback-tests.md#exitfrommenu) | [L870](../../tests/ppsspp-navigation.mjs#L870) | — |
+| [`checkAlbum`](../003-playback-tests.md#checkalbum) | [L925](../../tests/ppsspp-navigation.mjs#L925) | — |
+| [`checkEmbedded`](../006-artwork.md#checkembedded) | [L2302](../../tests/ppsspp-navigation.mjs#L2302) | — |
+| [`checkJapanese`](../japanese.md#checkjapanese) | [L2352](../../tests/ppsspp-navigation.mjs#L2352) | — |
+| [`checkTabs`](../003-playback-tests.md#checktabs) | [L988](../../tests/ppsspp-navigation.mjs#L988) | — |
+| [`checkPlaylists`](../playlist.md#checkplaylists) | [L1807](../../tests/ppsspp-navigation.mjs#L1807) | — |
+| [`checkDetails`](../song-information.md#checkdetails) | [L2170](../../tests/ppsspp-navigation.mjs#L2170) | — |
+| [`checkLibrary`](../library-refresh.md#checklibrary) | [L2219](../../tests/ppsspp-navigation.mjs#L2219) | — |
+| [`checkControls`](../controls.md#checkcontrols) | [L2259](../../tests/ppsspp-navigation.mjs#L2259) | — |
+| [`checkRemap`](../controls.md#checkremap) | [L2437](../../tests/ppsspp-navigation.mjs#L2437) | — |
+| [`checkShuffle`](../playlist-menu.md#checkshuffle) | [L2088](../../tests/ppsspp-navigation.mjs#L2088) | — |
+| [`checkResume`](../003-playback-tests.md#checkresume) | [L1145](../../tests/ppsspp-navigation.mjs#L1145) | — |
+| [`checkFormats`](../003-playback-tests.md#checkformats) | [L1231](../../tests/ppsspp-navigation.mjs#L1231) | — |
+| [`checkFolders`](../003-playback-tests.md#checkfolders) | [L1311](../../tests/ppsspp-navigation.mjs#L1311) | — |
+| [`checkFallbackFile`](../ffmpeg-08.md#checkfallbackfile) | [L1475](../../tests/ppsspp-navigation.mjs#L1475) | — |
+| [`openPlayerFromBrowse`](../003-playback-tests.md#openplayerfrombrowse) | [L1533](../../tests/ppsspp-navigation.mjs#L1533) | — |
+| [`waitForIdleReturn`](../003-playback-tests.md#waitforidlereturn) | [L1546](../../tests/ppsspp-navigation.mjs#L1546) | — |
+| [`checkSettings`](../003-playback-tests.md#checksettings) | [L1567](../../tests/ppsspp-navigation.mjs#L1567) | — |
+| [`checkCache`](../cache-rebuild.md#checkcache) | [L2509](../../tests/ppsspp-navigation.mjs#L2509) | — |
+| [`checkInstallation`](../integrity.md#checkinstallation) | [L2596](../../tests/ppsspp-navigation.mjs#L2596) | — |
+| [`checkRequired`](../integrity.md#checkrequired) | [L2667](../../tests/ppsspp-navigation.mjs#L2667) | — |
+| [`checkDarkMode`](../theme-design.md#checkdarkmode) | [L2706](../../tests/ppsspp-navigation.mjs#L2706) | — |
+| [`checkThemePicker`](../theme-design.md#checkthemepicker) | [L2787](../../tests/ppsspp-navigation.mjs#L2787) | — |
+| [`checkStartup`](settings.md#checkstartup) | [L2048](../../tests/ppsspp-navigation.mjs#L2048) | — |
+| [`checkLanguage`](../003-playback-tests.md#checklanguage) | [L1656](../../tests/ppsspp-navigation.mjs#L1656) | — |
 
 ### `tests/test_library_inspector.py`
 
@@ -922,9 +1030,9 @@ next iteration.
 | [`test_all_button_codes`](test-usb-input.md#test_all_button_codes) | [L40](../../tests/test_usb_input.py#L40) | — |
 | [`test_closed_echo_wrong_button_and_timeout`](test-usb-input.md#test_closed_echo_wrong_button_and_timeout) | [L50](../../tests/test_usb_input.py#L50) | — |
 
-### `src/codecs/guard.c`
+### `src/modules/system/guard.c`
 
 | Function review | Source | Header |
 | --- | --- | --- |
-| [`module_start`](../guard-adapter.md#module_start) | [L27](../../src/codecs/guard.c#L27) | — |
-| [`module_stop`](../guard-adapter.md#module_stop) | [L47](../../src/codecs/guard.c#L47) | — |
+| [`module_start`](../guard-adapter.md#module_start) | [L27](../../src/modules/system/guard.c#L27) | — |
+| [`module_stop`](../guard-adapter.md#module_stop) | [L47](../../src/modules/system/guard.c#L47) | — |

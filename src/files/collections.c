@@ -6,6 +6,9 @@
  * show both while the worker checks whether anything changed. The worker
  * reads a few names per turn. Main accepts a complete replacement when
  * no menu borrows the old paths. Only then can cover.c use album numbers.
+ * Settings can request a fresh copy even when the filenames match.
+ * A failed walk still keeps the old list, and a failed write tells the
+ * caller to warn the listener.
  * Playlist shows Mix before Eve without creating a file in Eve.
  * Both the library and artwork use cache_rename() to install finished
  * files under the player directory, even when running over USB. Opening or extending Mix reads one line at
@@ -28,6 +31,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "collections.h"
+#include "lib/music_text.h"
 #include "state/session.h"
 #include "audio/mp3_player.h"
 #include "audio/audio_format.h"
@@ -128,6 +132,11 @@ static void collections_add(const char *folder, const char *name) {
         /* Each preceding mix counts toward the total but occupies no album slot. */
         pending.paths[pending.count - pending.mixes] = path;
     }
+    /* Check the caption on cached and newly discovered rows. A Japanese
+     * album name needs drawings even before the listener opens it.
+     * Song names inside unopened albums can wait for a folder request. */
+    const char *slash = strrchr(path, '/');
+    music_font_prepare(slash ? slash + 1 : path);
     ++pending.count;
 }
 
@@ -350,14 +359,15 @@ int cache_rename(const char *source, const char *target) {
  * an existing name, so move the last good copy aside before renaming.
  * Open the installed result once more before retiring that backup.
  * The active list stays usable even if the card fills during a write.
+ * @return One after verifying the final file, zero for an incomplete list or save.
  */
-void collections_save(void) {
+int collections_save(void) {
     /* Never replace a complete library with a partial or unavailable tree. */
-    if (!collections.root || collections.truncated) return;
+    if (!collections.root || collections.truncated) return 0;
     sceIoMkdir("cache", 0777); /* An existing cache directory is fine. */
     FILE *out = fopen(INDEX_TEMP, "wb");
     /* A read-only card still permits listening with the in-memory list. */
-    if (!out) return;
+    if (!out) return 0;
     /* The scanner always supplies one of the three permanent roots.
      * Write the same little-endian fields on every machine, with no
      * compiler padding, addresses or track metadata on disk. */
@@ -400,7 +410,7 @@ void collections_save(void) {
         if (read_index(INDEX_PATH, collections.root, 1)) {
             sceIoRemove(INDEX_BACKUP);
             recovered = 0;
-            return;
+            return 1; /* The primary passed verification under its final name. */
         }
         sceIoRemove(INDEX_PATH);
     }
@@ -408,6 +418,8 @@ void collections_save(void) {
     if (saved) cache_rename(INDEX_BACKUP, INDEX_PATH);
 discard:
     sceIoRemove(INDEX_TEMP);
+    /* Let a manual refresh distinguish a write failure from success. */
+    return 0;
 }
 
 /**
@@ -419,10 +431,11 @@ discard:
  * gives a Play or Browse request a turn without restarting at the root.
  *
  * @param cancelled Flag main sets when it needs a turn or is exiting.
+ * @param force Save even an identical complete list for a manual rebuild.
  * @return SCAN for more work, a handoff for a complete list, or DONE
  *         when the visible names already match or a refresh failed.
  */
-LibraryStep collections_scan(const atomic_uint *cancelled) {
+LibraryStep collections_scan(const atomic_uint *cancelled, int force) {
     /* Only the first turn of a walk needs to choose a music root. */
     if (!walk.depth) {
         const char *root = NULL;
@@ -440,7 +453,7 @@ LibraryStep collections_scan(const atomic_uint *cancelled) {
         }
         /* Only a cold launch can restore the previous list. An edit that
          * restarted this walk already has a newer visible list in RAM. */
-        if (!collections_ready()) {
+        if (!force && !collections_ready()) {
             /* A missing or damaged primary may have a backup from a
              * previous interrupted save. Never combine their partial rows. */
             static const char *const files[] = {INDEX_PATH, INDEX_BACKUP};
@@ -458,7 +471,7 @@ LibraryStep collections_scan(const atomic_uint *cancelled) {
             }
         }
         /* A missing root is not evidence that the library was emptied. */
-        if (!root) return collections_ready() ? LIBRARY_DONE : LIBRARY_REFRESHED;
+        if (!root) return force || collections_ready() ? LIBRARY_DONE : LIBRARY_REFRESHED;
     }
     /* Publishing a cached list clears pending. The directory handles
      * and the active root belong to the walk and survive that handoff. */
@@ -516,7 +529,7 @@ LibraryStep collections_scan(const atomic_uint *cancelled) {
     pending.truncated |= walk.failed;
     /* On first launch a partial list is useful, but never save it. With
      * a previous list, keep every old row until a complete scan succeeds. */
-    if (pending.truncated && collections_ready()) {
+    if (pending.truncated && (force || collections_ready())) {
         collections_discard();
         return LIBRARY_DONE;
     }
@@ -532,8 +545,9 @@ LibraryStep collections_scan(const atomic_uint *cancelled) {
             if (strcmp(pending.paths[slot], collections.paths[slot])) return LIBRARY_REFRESHED;
         }
         collections_discard();
-        /* Even identical names need a primary if only the backup worked. */
-        return recovered ? LIBRARY_SAVE : LIBRARY_DONE;
+        /* A manual rebuild must repair even a missing index with unchanged
+         * names. A normal launch only rewrites a recovered backup here. */
+        return force || recovered ? LIBRARY_SAVE : LIBRARY_DONE;
     }
     /* The caller will remap the highlight before the first cover job. */
     return LIBRARY_REFRESHED;

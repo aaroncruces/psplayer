@@ -9,6 +9,10 @@
  * loose contact. After 59 ms open the picture must still be dark. At
  * 60 ms it can wake. A new Cross press can then pause the song.
  *
+ * The same private folder lets us save a swapped mapping and reopen it.
+ * For a failed replacement, simulate a card that accepts the backup
+ * move but rejects the new file. The old controls should still work.
+ *
  * These variables live only in the desktop test. The player links the PSP
  * controller library and never includes this file.
  */
@@ -29,6 +33,27 @@ static int result = 1;
 
 /* Only this program controls time. Two calls can share a timestamp. */
 static unsigned int clock_us;
+
+/* Count down only during the failure check. The second move installs
+ * the new file. A third move restores the previous controls. */
+static int fail_move;
+
+/**
+ * @brief Use the test's working directory as the PSP application folder.
+ *
+ * The real driver needs absolute destinations. Both test names refer
+ * to our private store directory, so the host can rename them directly.
+ * Fail the selected move once to exercise recovery without a real card.
+ * @param source Existing closed file in the private folder.
+ * @param target Destination name in that same folder.
+ * @return One on success or zero for an injected or real failure.
+ */
+int cache_rename(const char *source, const char *target) {
+    /* At zero, later moves including the rollback are allowed again. */
+    if (fail_move && --fail_move == 0) return 0;
+    /* The C library reports success as zero. The player expects one. */
+    return rename(source, target) == 0;
+}
 
 /**
  * @brief Let each test choose the exact tick of a switch reading.
@@ -124,7 +149,7 @@ int main(void) {
     expect_input(PSP_CTRL_UP, ACTION_UP, 0);
     expect_input(PSP_CTRL_DOWN, ACTION_DOWN, 0);
     expect_input(PSP_CTRL_CROSS, ACTION_CONFIRM, 0);
-    expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
+    expect_input(PSP_CTRL_SELECT, 0, 0);
     expect_input(PSP_CTRL_LTRIGGER, ACTION_TAB_LEFT, 0);
     app_state.active_screen = FILE_BROWSER;
     /* START asks Browse for song options. It must never close the player.
@@ -137,7 +162,7 @@ int main(void) {
     assert(controls_read(&menu, 1) && menu.actions == ACTION_DOWN);
     buttons = PSP_CTRL_CROSS;
     assert(controls_read(&menu, 1) && menu.actions == ACTION_CONFIRM);
-    expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
+    expect_input(PSP_CTRL_SELECT, 0, 0);
     expect_input(0, 0, 0);
 
     /* Even before choosing a song, L moves to Playlist.
@@ -229,7 +254,7 @@ int main(void) {
 
     /* Start 30 ms before wrap. At 29,999 after wrap only 59,999 us
      * have passed. Keep SELECT down through wake, then use a fresh
-     * Cross immediately. Only a later new SELECT should request exit. */
+     * Cross immediately. SELECT alone stays idle after release. */
     clock_us = 0u - 30000u;
     expect_input(0, 0, 1);
     clock_us = 29999;
@@ -240,7 +265,7 @@ int main(void) {
     assert(app_state.hold == HOLD_OPEN);
     expect_input(PSP_CTRL_SELECT | PSP_CTRL_CROSS, ACTION_PLAY_PAUSE, 0);
     expect_input(0, 0, 0);
-    expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
+    expect_input(PSP_CTRL_SELECT, 0, 0);
     expect_input(0, 0, 0);
 
     /* Start one second before the 32-bit counter wraps. Release early,
@@ -255,7 +280,7 @@ int main(void) {
     assert(controls_hold_phase(HOLD_DARK, 0, start) == HOLD_OPEN);
 
     /* Now Playing picks only one request. Check each priority as well as
-     * the buttons that do nothing here. SELECT wins on every screen. */
+     * the buttons that do nothing here. SELECT is free by default. */
     expect_input(PSP_CTRL_CROSS, ACTION_PLAY_PAUSE, 0);
     expect_input(PSP_CTRL_TRIANGLE | PSP_CTRL_DOWN, 0, 0);
     expect_input(PSP_CTRL_SQUARE | PSP_CTRL_CROSS, ACTION_STOP, 0);
@@ -263,9 +288,9 @@ int main(void) {
     expect_input(PSP_CTRL_CIRCLE | PSP_CTRL_SQUARE, ACTION_BACK, 0);
     expect_input(PSP_CTRL_RIGHT, ACTION_NEXT, 0);
     expect_input(PSP_CTRL_LTRIGGER, ACTION_TAB_LEFT, 0);
-    /* START requests queue options here. SELECT still wins over Play. */
+    /* START requests queue options here. SELECT leaves Play alone. */
     expect_input(PSP_CTRL_START, ACTION_CONTEXT, 0);
-    expect_input(PSP_CTRL_SELECT | PSP_CTRL_CROSS, ACTION_EXIT, 0);
+    expect_input(PSP_CTRL_SELECT | PSP_CTRL_CROSS, ACTION_PLAY_PAUSE, 0);
     /* Releasing SELECT resets the timer once. The Memory Stick
      * presence bit stays on, so it must not count as another press. */
     InputSample quiet;
@@ -337,8 +362,8 @@ int main(void) {
      * but a menu covering that player should confirm with Circle. */
     FILE *mapping = fopen("store/controls.ini", "w");
     assert(mapping);
-    fputs("[navigation]\r\nconfirm = circle ; accept\r\nback=CROSS\r\n"
-          "[now_playing]\nplay_pause=SQUARE\nstop=CROSS", mapping);
+    fputs("[navigation]\r\nexit=SELECT\r\nconfirm = circle ; accept\r\nback=CROSS\r\n"
+          "[now_playing]\nexit=SELECT\nplay_pause=SQUARE\nstop=CROSS", mapping);
     assert(fclose(mapping) == 0);
     controls_load();
     app_state.active_screen = AUDIO_PLAYER;
@@ -351,6 +376,64 @@ int main(void) {
     assert(controls_button(PLAYER_PLAY_PAUSE) == BUTTON_SQUARE);
     /* Crossing the menu boundary while holding Circle must not go Back. */
     expect_input(PSP_CTRL_CIRCLE, 0, 0);
+    /* The current map has Play on Square and Stop on Cross. Capture
+     * must ignore the opener, a chord, and the release of half a chord. */
+    app_state.active_screen = SETTINGS;
+    controls_listen(PLAYER_PLAY_PAUSE);
+    expect_input(PSP_CTRL_CIRCLE, 0, 0);
+    expect_input(0, 0, 0);
+    expect_input(PSP_CTRL_SELECT | PSP_CTRL_CROSS, 0, 0);
+    expect_input(PSP_CTRL_SELECT, 0, 0);
+    expect_input(0, 0, 0);
+    assert(controls_listening());
+    expect_input(PSP_CTRL_CROSS, ACTION_REMAPPED, 0);
+    assert(!controls_listening());
+    assert(controls_button(PLAYER_STOP) == BUTTON_SQUARE);
+    assert(controls_button(NAV_BACK) == BUTTON_CROSS);
+    /* The same key cancels. An unused Triangle instead moves the action
+     * without displacing Stop or changing Navigation's Triangle. */
+    controls_listen(PLAYER_PLAY_PAUSE);
+    expect_input(0, 0, 0);
+    expect_input(PSP_CTRL_CROSS, ACTION_KEPT, 0);
+    controls_listen(PLAYER_PLAY_PAUSE);
+    expect_input(PSP_CTRL_TRIANGLE, ACTION_REMAPPED, 0);
+    assert(controls_button(PLAYER_STOP) == BUTTON_SQUARE);
+    assert(controls_button(NAV_STOP) == BUTTON_TRIANGLE);
+    /* SELECT and a shoulder both belong to the prompt. No exit or tab
+     * action can leak through to main on these readings. */
+    controls_listen(PLAYER_PLAY_PAUSE);
+    expect_input(PSP_CTRL_SELECT, ACTION_REMAPPED, 0);
+    assert(controls_button(PLAYER_PLAY_PAUSE) == BUTTON_SELECT);
+    controls_listen(PLAYER_PLAY_PAUSE);
+    expect_input(PSP_CTRL_RTRIGGER, ACTION_REMAPPED, 0);
+    assert(controls_button(PLAYER_TAB_RIGHT) == BUTTON_SELECT);
+    /* Losing the second move must still leave the original usable. */
+    fail_move = 2;
+    assert(!controls_save());
+    controls_load();
+    assert(controls_button(PLAYER_PLAY_PAUSE) == BUTTON_SQUARE);
+    controls_listen(PLAYER_PLAY_PAUSE);
+    expect_input(PSP_CTRL_CROSS, ACTION_REMAPPED, 0);
+    assert(controls_save());
+    controls_load();
+    assert(controls_button(PLAYER_PLAY_PAUSE) == BUTTON_CROSS);
+    assert(controls_button(PLAYER_STOP) == BUTTON_SQUARE);
+    assert(controls_button(NAV_CONFIRM) == BUTTON_CIRCLE);
+    /* Make Cross both Confirm and Play. Binding it in Navigation must
+     * leave the player alone. A list press on a song selects the row
+     * and does not also toggle the separate current-song shortcut. */
+    controls_listen(NAV_CONFIRM);
+    expect_input(0, 0, 0);
+    expect_input(PSP_CTRL_CROSS, ACTION_REMAPPED, 0);
+    assert(controls_button(PLAYER_PLAY_PAUSE) == BUTTON_CROSS);
+    assert(controls_button(NAV_CONFIRM) == BUTTON_CROSS);
+    assert(controls_button(NAV_PLAY_PAUSE) == BUTTON_SQUARE);
+    app_state.active_screen = FILE_BROWSER;
+    expect_input(0, 0, 0);
+    expect_input(PSP_CTRL_CROSS, ACTION_CONFIRM, 0);
+    expect_input(PSP_CTRL_SQUARE, ACTION_PLAY_PAUSE, 0);
+    app_state.active_screen = AUDIO_PLAYER;
+    expect_input(PSP_CTRL_CROSS, ACTION_PLAY_PAUSE, 0);
     /* Conflict with an omitted default, bad name, duplicate role and
      * extra value all invalidate navigation while preserving playback. */
     const char *bad[] = {"confirm=CIRCLE", "stop=HOLD", "up=UP\nup=DOWN", "back=CROSS CIRCLE"};

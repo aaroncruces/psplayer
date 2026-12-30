@@ -10,8 +10,8 @@
  * Play the samples before asking for more. The decoder can write over the
  * same memory on its next call. Once output has finished with the last
  * samples, call decoder_close(), including when the listener stops early.
- * On sleep the audio worker may first close only the MP3 file with
- * decoder_prepare_sleep(). It still owes a final close after wake.
+ * On a power request follow the same sequence, even for a paused song.
+ * The next player starts with a fresh decoder and a newly opened file.
  */
 #pragma once
 
@@ -20,7 +20,10 @@
 /** A native MP3 call failed during setup or reported an end while bytes
  * were still missing. The audio worker may retry the same track once
  * after cleanup. A negative number can never be a playable pair count. */
-enum { DECODER_RETRY = -2 };
+enum {
+    DECODER_RETRY = -2, /**< A new attempt can use the returned resources. */
+    DECODER_RELEASE_ERROR = -3 /**< Setup failed and at least one release failed too. */
+};
 
 /** Called on the audio thread before each batch of headers. Return zero
  * on Stop so a long scan can give the stream back to a pending request. */
@@ -36,13 +39,14 @@ typedef int (*DecoderRunning)(void);
  * MP3 restarts need a few silent packets before the first audible one.
  * WAV and FLAC seek to a sample pair. WMA seeks in milliseconds and AAC by packet.
  *
- * @param[in,out] second Whole seconds below 86,400, reset to zero on fallback.
+ * @param second Whole seconds below 86,400. A failed seek leaves this target intact.
  * @param running Audio worker permission check, false when stopped.
  * @param path Full path to the song. Needed only until this call returns.
  * @return Stereo pairs per second, DECODER_RETRY for a native startup error,
- *         or -1 on other failures. Both errors leave the failed open closed.
+ *         DECODER_RELEASE_ERROR if cleanup failed, or -1 on other failures.
+ *         Never retry or request manual sleep after a failed release.
  */
-int decoder_open(const char *path, unsigned int *second, DecoderRunning running);
+int decoder_open(const char *path, unsigned int second, DecoderRunning running);
 
 /**
  * @brief Get the next piece of sound and tell the caller where it is.
@@ -69,22 +73,13 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
 int decoder_read(int16_t **samples);
 
 /**
- * @brief Close an active MP3 file while keeping its decoder until wake.
- *
- * Call from the audio worker after releasing the speaker channel. If
- * this returns one, stop reading, wait for wake or exit, then call
- * decoder_close() before opening the next track. Other formats return
- * zero and need their ordinary close immediately.
- *
- * @return One for a parked MP3, zero for any other stream or failed close.
- */
-int decoder_prepare_sleep(void);
-
-/**
  * @brief Release the parts of the decoder that we managed to set up.
  *
  * Finish playing the last block before closing. Any sample address you saved
  * from decoder_read() stops being yours to use. Calling close again is
  * harmless because the first call resets stage to CLOSED.
+ * When preparing for sleep, a failed release cancels the player's
+ * explicit request. Main checks other decoder modules in pcm_shutdown().
+ * @return One if no native MP3 release failed, zero if any failed.
  */
-void decoder_close(void);
+int decoder_close(void);

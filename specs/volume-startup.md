@@ -58,7 +58,11 @@ volume buttons with this firmware.
 TOOLS. In Now Playing, pause, change the level and try mute. Unmute
 before resuming. Switch from WMA to MP3 and check the bar again.
 
-### [`psp_status_init`](../src/lib/psp_status.c#L114)
+### [`psp_status_init`](../src/lib/psp_status.c#L130)
+
+In both launch modes the switch service starts protecting the app as
+soon as the player can call it. Main can then connect the power callback
+and release the system lock before loading Classic.
 
 Try removing volume.prx from a test copy. Main can start the reader but must give it back if there is no user call. The separate [switch guard](hold-guard.md) stays active if both its modules started. They share the temporary loader with the meter only during startup.
 
@@ -72,6 +76,8 @@ void psp_status_init(void) {
     read_volume = psplayer_system_volume;
     poll_sound = psplayer_guard_sound;
     atomic_store(&guard_call, psplayer_guard_switch);
+    /* Match card startup as soon as the linked service is reachable. */
+    psp_status_guard(0, GUARD_LAUNCH);
 #else
     /* This scratch space lives only until startup returns. Reserve enough
      * for the longest suffix, a possible slash and the final zero. */
@@ -102,6 +108,9 @@ void psp_status_init(void) {
             if (psp_service_start(&adapter, path, sceKernelLoadModule, &calls) && calls.power) {
                 poll_sound = calls.sound;
                 atomic_store(&guard_call, calls.power);
+                /* Arm before loading even the volume reader. Main can
+                 * then release the temporary launch lock on return. */
+                psp_status_guard(0, GUARD_LAUNCH);
             }
         }
         strcpy(suffix, longest);
@@ -136,7 +145,7 @@ void psp_status_init(void) {
 
 </details>
 
-### [`psp_status_shutdown`](../src/lib/psp_status.c#L77)
+### [`psp_status_shutdown`](../src/lib/psp_status.c#L87)
 
 Main clears the guard address first. A power callback already using the adapter keeps its code available through game exit. Main also clears the volume call before unloading its adapter. If either adapter refuses to unload, keep the kernel code it imports. PSPLink owns its own services until reset.
 
@@ -147,6 +156,12 @@ Main clears the guard address first. A power callback already using the adapter 
 void psp_status_shutdown(void) {
     /* Prevent new calls. If the callback still uses this code, leave
      * the pair to game exit. Never unload a live call or delay shutdown. */
+    /* Exiting during preparation must not leave a deferred switch with
+     * a PSPLink-owned guard that outlives this player. */
+    psp_status_guard(0, GUARD_CANCEL);
+    /* A wake interrupted by exit may still have an unused switch report. */
+    psp_status_guard(0, GUARD_END);
+    psp_status_guard(0, GUARD_CLEAR); /* Discard all four startup clocks on exit. */
     poll_sound = NULL;
     atomic_store(&guard_call, NULL);
     /* Only a completely idle adapter can safely disappear now. */
@@ -167,7 +182,7 @@ void psp_status_shutdown(void) {
 
 </details>
 
-### [`psp_service_start`](../src/lib/psp_service.c#L57)
+### [`psp_service_start`](../src/lib/psp_service.c#L58)
 
 A second WMA can reuse a running service. A missing file gives a negative ID, so the player never attempts to start it. For the meter, a successful start also has to supply the requested user call.
 
@@ -181,8 +196,8 @@ int psp_service_start(PspService *service, const char *path, PspLoad load, void 
     psp_service_release(service);
     /* Keep a failed unload visible and never call an absent loader. */
     if (service->id >= 0 || !load) return 0;
-    service->id = load(path, 0, NULL);
-    /* A missing file or denied load leaves no module to start. */
+    service->id = package_load(path, load);
+    /* A damaged reader or denied load leaves no module to start. */
     if (service->id < 0) return 0;
     /* Modules without a reply receive zero bytes and a null address.
      * Initialize status for modules which leave their exit code untouched. */
@@ -200,7 +215,7 @@ int psp_service_start(PspService *service, const char *path, PspLoad load, void 
 
 </details>
 
-### [`psp_service_release`](../src/lib/psp_service.c#L25)
+### [`psp_service_release`](../src/lib/psp_service.c#L26)
 
 Imagine stop succeeds but unload fails. The ID survives and running becomes zero. The next attempt skips stop and retries the unload. This protects both the volume and WMA services.
 
@@ -226,7 +241,7 @@ void psp_service_release(PspService *service) {
 
 </details>
 
-### [`module_start`](../src/codecs/volume.c#L32)
+### [`module_start`](../src/modules/system/volume.c#L32)
 
 Main sends the address of its empty read_volume slot. Writing through the copied address fills the slot in main. An empty message causes the module to decline startup before touching any pointer.
 
@@ -249,7 +264,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`module_stop`](../src/codecs/volume.c#L54)
+### [`module_stop`](../src/modules/system/volume.c#L54)
 
 After the last screen update, main forgets its borrowed call. This adapter has no sound channel or worker of its own. The system can remove it before unloading the reader.
 

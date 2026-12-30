@@ -3,8 +3,9 @@
  * @brief Check on a computer that browsing does not change the song order.
  *
  * This is a small C program with its own main(). It uses the player's real
- * folder queue and shared state. The four short functions above main stand
- * in for the parts that need a PSP or an open file. Instead of making sound
+ * folder queue and shared state. The small functions above main stand
+ * in for the parts that need a PSP or an open file. A silent skip must
+ * request new labels without asking the speakers to play. Instead of making sound
  * they record which file the player asked for. Adding to a playing
  * mix must change its count without making a second audio request.
  *
@@ -58,6 +59,18 @@ void mp3_play(const char *path, unsigned int second) {
 }
 
 /**
+ * @brief Record a paused song being released for a silent selection.
+ *
+ * A successful skip leaves the new song Ready. A tap at the last song
+ * must never reach this function or we would lose the paused position.
+ */
+void mp3_stop(void) {
+    /* Only a paused worker needs closing during a silent skip. */
+    assert(playback == PLAYBACK_PAUSED);
+    playback = PLAYBACK_IDLE;
+}
+
+/**
  * @brief Let the test choose whether the player appears to be playing or
  *        stopped.
  *
@@ -99,15 +112,24 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path) 
  * @brief Check which song the queue asked the file reader to describe.
  *
  * Play and the file reader should use the same path. Count their requests
- * separately. A new song needs both, whereas a replay can start the sound
- * again without reading the same picture twice.
+ * separately. During a silent skip only the file reader hears about
+ * the new row. Compare against the selected filename in that case.
  *
- * @param path Same joined path the audio stand-in just accepted.
+ * @param path Borrowed path of the selected song.
  * @return 1 to simulate a queued request, 0 to exercise the fallback path.
  */
 int file_worker_track(const char *path) {
     /* Replay should bypass this function, while every skip must call it. */
-    assert(!strcmp(path, requested));
+    if (playback == PLAYBACK_IDLE) {
+        /* Rebuild the current selection. The last sound request still
+         * refers to the previous song while this one stays silent. */
+        char selected[MP3_PATH_SIZE];
+        folder_queue_path(selected);
+        assert(!strcmp(path, selected));
+    } else {
+        /* A playing skip must send both workers exactly the same path. */
+        assert(!strcmp(path, requested));
+    }
     ++loads;
     /* A rejection still counts as an attempt to look up this song. */
     return accept_request;
@@ -180,7 +202,8 @@ int main(void) {
     memset(other, 0, sizeof(*other));
     assert(!folder_queue_start(other, 0) && !folder_queue_skip(-1));
     playback = PLAYBACK_IDLE;
-    assert(!folder_queue_skip(1));
+    /* At the first row Left preserves the selected song for replay. */
+    assert(!folder_queue_skip(-1));
     /* Stopping in another directory keeps the original shortcut. */
     assert(folder_queue_current() == album);
     /* Replay must request the same song at zero without reloading tags. */
@@ -333,6 +356,22 @@ int main(void) {
     assert(folder_queue_skip(1) && app_state.queue.position == 1);
     assert(folder_queue_skip(1) && app_state.queue.position == 2);
     app_state.repeat = REPEAT_OFF;
+    /* Paused on the last song, Right must keep the old decoder. Left
+     * crosses to A in silence and releases B's title and artwork. */
+    playback = PLAYBACK_PAUSED;
+    before = starts;
+    reads = loads;
+    assert(!folder_queue_skip(1) && playback == PLAYBACK_PAUSED);
+    assert(folder_queue_skip(-1) && playback == PLAYBACK_IDLE);
+    assert(app_state.queue.position == 1 && !app_state.track.cover);
+    assert(!strcmp(app_state.track.title, "A.mp3"));
+    /* From Ready, return to B. Two moves needed two metadata reads,
+     * but the only new audio request comes from pressing Play. */
+    assert(folder_queue_skip(1) && app_state.queue.position == 2);
+    assert(starts == before && loads == reads + 2 && playback == PLAYBACK_IDLE);
+    folder_queue_play();
+    assert(starts == before + 1 && loads == reads + 2);
+    assert(!strcmp(requested, "MUSIC/Live/B.mp3"));
     /* The album has A and B is playing from Live. A full incoming
      * album would overflow. No early row may sneak into the order. */
     static MusicFolder group = {.path = "MUSIC/Jazz", .count = FOLDER_CAPACITY,

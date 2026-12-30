@@ -62,9 +62,10 @@ detail, normal and footer strips, tab colors and direction icons. The two
 [dictionaries](functions/language.md) include the headings, units and format names.
 
 Seven rows fit in 224 pixels including header and footer. On the PSP the
-128 prepared rows use 4 KiB in total. Each contains one four-byte address
-and 27 bytes of text rounded up to 32 for alignment. Tags occupy at most
-95 display cells each. The existing font cannot display Japanese tags.
+128 prepared rows use 10.5 KiB in total. Each contains one four-byte address
+and 79 bytes of text rounded up to 84 for alignment. A field can store
+up to 95 bytes of tag text. A [Japanese character](japanese.md) takes
+two display cells, so thirteen fit in a value row.
 The reader recognizes common fields in supported tag families. Unrecognized
 private frames, very long values, extra Ogg comment pages and fields absent
 from the lightweight header readers can be missing or shortened.
@@ -106,7 +107,7 @@ uses a constant-rate MP3. The removal affects only the generated test file.
 
 ## Function walkthrough
 
-### [`mp3_properties`](../src/audio/track_info.c#L507)
+### [`mp3_properties`](../src/audio/track_info.c#L624)
 
 At 48,000 Hz a packet lasts 1,152 / 48,000 seconds. Multiply by the packet count before rounding. With no frame count the reader keeps the length from the tag if present and makes no claim about the total from the first packet.
 
@@ -173,7 +174,7 @@ static void mp3_properties(FILE *file, TrackInfo *info, SongProperties *extra) {
 
 </details>
 
-### [`read_properties`](../src/audio/track_info.c#L576)
+### [`read_properties`](../src/audio/track_info.c#L693)
 
 Look at a 24-bit FLAC. Its encoded depth is 23. The low bit of byte 20 gives 16 and the upper half of byte 21 gives 7. Adding one restores 24. A short read leaves the field absent.
 
@@ -232,7 +233,7 @@ static void read_properties(FILE *file, TrackInfo *info, SongProperties *extra,
 
 </details>
 
-### [`file_worker_inspect`](../src/files/file_worker.c#L702)
+### [`file_worker_inspect`](../src/files/file_worker.c#L820)
 
 A request for B can arrive while A is still being read. Only the waiting name changes. When A finishes, the waiting name keeps its answer hidden. A path missing its last slash cannot be safely split and is rejected.
 
@@ -255,7 +256,7 @@ int file_worker_inspect(const char *path) {
 
 </details>
 
-### [`file_worker_information`](../src/files/file_worker.c#L722)
+### [`file_worker_information`](../src/files/file_worker.c#L840)
 
 A null pointer here means wait. A non-null answer with opened equal to zero means stop waiting and show a read error. A missing file can never borrow the previous answer.
 
@@ -271,7 +272,7 @@ const SongDetails *file_worker_information(void) {
 
 </details>
 
-### [`add_line`](../src/screens/playlist_menu.c#L379)
+### [`add_line`](../src/screens/playlist_menu.c#L400)
 
 The title “A title that wraps past twenty six letters” breaks after “past”. Without a space near the edge it uses the full 26 cells. The next line leaves the label column blank.
 
@@ -286,10 +287,11 @@ static void add_line(const char *label, const char *value) {
     /* Write a heading once, or advance by the cells we just copied.
      * Stop after the last piece or before an unexpected excess field. */
     while (line_count < (int)(sizeof(lines) / sizeof(lines[0]))) {
-        size_t take = left;
-        /* Avoid breaking a word if a nearby space fits on the line. */
-        if (left > INFO_WIDTH) {
-            take = INFO_WIDTH;
+        /* Thirteen Japanese characters fill 26 cells but take 39 bytes.
+         * Start the continuation at the next character, never in its middle. */
+        size_t take = value ? music_prefix(value, INFO_WIDTH) : 0;
+        /* Prefer the familiar word wrap for lines of single-byte text. */
+        if (left > take && take == INFO_WIDTH) {
             /* Search backwards through the final seven cells only.
              * A long, unbroken filename still uses the full width. */
             for (size_t i = INFO_WIDTH; i >= 20; --i) {
@@ -315,7 +317,7 @@ static void add_line(const char *label, const char *value) {
 
 </details>
 
-### [`prepare_info`](../src/screens/playlist_menu.c#L421)
+### [`prepare_info`](../src/screens/playlist_menu.c#L443)
 
 Each measurement reuses a short number buffer. add_line copies its contents, so formatting the size cannot overwrite a sample rate that the listener has yet to scroll to.
 
@@ -420,19 +422,21 @@ static void prepare_info(const SongDetails *details) {
         snprintf(number, sizeof(number), "%u %s", data->bytes, ui.info_bytes);
         add_line(ui.info_size, number);
     }
-    /* The worker checked for a slash. Temporarily end our private copy
-     * there so each part wraps independently. Restore before returning. */
+    /* The worker checked for a slash. Split the name from the path here. */
     char *slash = strrchr(song, '/');
-    add_line(ui.info_name, slash + 1);
-    *slash = 0;
-    add_line(ui.info_path, song);
-    *slash = '/';
+    /* The longest two-byte filename may grow to three bytes per
+     * character. Make a temporary display copy and leave song untouched. */
+    char display[sizeof(song) * 2];
+    music_filename(display, sizeof(display), slash + 1, strlen(slash + 1));
+    add_line(ui.info_name, display);
+    music_filename(display, sizeof(display), song, slash - song);
+    add_line(ui.info_path, display);
 }
 ```
 
 </details>
 
-### [`checkDetails`](../tests/ppsspp-navigation.mjs#L2014)
+### [`checkDetails`](../tests/ppsspp-navigation.mjs#L2170)
 
 The highlighted recording changes twice. Output from the long tone must grow without a channel release. Removing the disposable file checks that its previous title does not reappear on an unsuccessful read.
 
@@ -441,21 +445,21 @@ The highlighted recording changes twice. Output from the long tone must grow wit
 
 ```js
 async function checkDetails() {
-    await request('input.buttons.send', {buttons: {start: false}});
+    await request('input.buttons.send', {buttons: {select: false}});
     // On a fresh Spanish launch inspect the long CBR song from its album.
     // The private MP3 from the first run has already been removed.
     if (process.argv[3] === 'details-es') {
         for (const key of ['ltrigger', 'down', 'cross', 'down', 'down', 'start', 'down', 'cross']) await press(key);
-        await capture('datos', '6c07b9ab2661319b24e9e91cdb507ec752c159206bafce984ecf1cc3ddf85b67');
+        await capture('datos', 'd47a463f31c43801880286bb3d3c4c57d348e784c2b3fe5ea844ff402c06154a');
         for (let row = 0; row < 6; ++row) await press('down', true);
-        await capture('sonido', 'a5f0dd2176f6380e457587d00343933e12239663c9c2c836c219039825e37f65');
+        await capture('sonido', '34ec810acf89b3246c63263492182145b75eaa17d481ee35f185230700b36949');
         assert.equal(outputs().length, 0);
         return;
     }
     for (const key of ['right', 'down', 'start', 'down', 'cross']) await press(key);
-    const credits = await capture('credits', '009674c0ecda33d8798527659e4c8b2f16f6952f55e9f90679bd4d6dc5f8a22e');
+    const credits = await capture('credits', 'd42a38b35d24bd715331cc482d1b89343a16f55b83d306df9dfb2c867e3d50f6');
     for (let row = 0; row < 11; ++row) await press('down', true);
-    await capture('technical', 'ed69dec0c0829218eb356d1bffef8643d19d0312c4ef3554ddd3d76c43ab9395');
+    await capture('technical', '3a6e57579a027a6b574e5d52c03b03dd155320836a769e8f1ee7f7186e7c0800');
     for (let row = 0; row < 8; ++row) await press('down', true);
     await capture('filename', null);
     for (const key of ['circle', 'cross']) await press(key);
@@ -467,18 +471,18 @@ async function checkDetails() {
     const before = outputs().length;
     assert.ok(before > 0);
     for (const key of ['ltrigger', 'down', 'cross', 'start', 'down', 'down', 'cross']) await press(key);
-    await capture('mixCredits', '12d718075b625cc211a2ce329afb4b42cb4f6e786066fad3f40d7ad988d7d22e', true);
+    await capture('mixCredits', 'f7638b2ad79c0a6abe9adabb0b1b14a2ef60e87f68122f048315860e813fdafa', true);
     for (let row = 0; row < 6; ++row) await press('down', true);
-    await capture('mixAudio', 'c2a060b477b7238948a40d866d1722e614735f6e03f4858cc2b9821b2da04f1c', true);
+    await capture('mixAudio', '8b29f993e5e99ace4aa471bca8ff3596ea2d7e1e27a1536b1baa2a0fba9ff160', true);
     // Close and request the next entry promptly. A previous read must
     // never provide its labels to a later selection.
     for (const key of ['start', 'start', 'down', 'down', 'cross', 'start',
                        'down', 'start', 'down', 'down', 'cross']) await press(key, true);
-    await capture('nextCredits', '29878a8ee32bfaa863ecd6648455c9b76a71b91521d1a8020f34e0a0e0822bf7', true);
+    await capture('nextCredits', 'd3df2aaca57e6e23e5606eb721e285b0837e0c90f1df8a250d7200f0c7529349', true);
     await press('circle');
     unlinkSync(process.argv[2] + '/.ppsspp/MUSIC/Album/Info.mp3');
     await press('cross');
-    await capture('missingInfo', '759265994ab39d95c184df57ed07136df2ba2747c11a09998e1938dc0ae3b617', true);
+    await capture('missingInfo', '7a187c9e4e9d107605dd138e62eac342346e1f9a98cbf07c83b27d97a9e2c4a8', true);
     assert.ok(outputs().length > before);
     assert.equal(releases(), 0);
 }

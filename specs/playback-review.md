@@ -165,7 +165,7 @@ For the emulator's side of this exchange, follow how PPSSPP
 [keeps some signals while clearing others](https://github.com/hrydgard/ppsspp/blob/master/Core/HLE/sceKernelEventFlag.cpp)
 and [copies the filename when the thread starts](https://github.com/hrydgard/ppsspp/blob/master/Core/HLE/sceKernelThread.cpp).
 
-### [`mp3_play`](../src/audio/mp3_player.c#L500)
+### [`mp3_play`](../src/audio/mp3_player.c#L555)
 
 A path like demo/track.mp3 depends on which directory we start from. A new
 PSP thread does not inherit that directory. Resolve the name here while main
@@ -219,7 +219,12 @@ void mp3_play(const char *file, unsigned int second) {
 
 </details>
 
-### [`start_worker`](../src/audio/mp3_player.c#L321)
+### [`start_worker`](../src/audio/mp3_player.c#L358)
+
+A PSP audio thread can run before the function that starts it returns.
+Imagine pressing POWER in that gap. We now publish the event number and
+protect every format before starting the thread. Even WAV needs a
+speaker channel. If startup fails, main begins the final 500 ms itself.
 
 First we need a way to exchange signals with the new thread. Then we ask the
 PSP for a thread and finally tell it to start. These are three separate
@@ -235,11 +240,19 @@ static void start_worker(void) {
      * failed. Create fresh signals with just RUN set. WAITMULTIPLE lets
      * the audio thread wait for permission while main checks for a reply. */
     state = PLAYBACK_ERROR;
+    /* A WAV still needs a PSP speaker channel. Start protection before
+     * creating the worker for any format, including a resume after wake. */
+    psp_status_guard(0, GUARD_OPEN);
     events = sceKernelCreateEventFlag("psplayer_audio", PSP_EVENT_WAITMULTIPLE,
                                       AUDIO_RUN, NULL);
     /* Without a shared event object the main thread could never stop the thread.
      * Abort before creating it. */
-    if (events < 0) return;
+    if (events < 0) {
+        /* No worker will announce readiness. Give this failed attempt
+         * the same half second of grace as a successful start. */
+        psp_status_guard(0, GUARD_READY);
+        return;
+    }
 
     /* 0x18 is 24 written in hexadecimal. The PSP gives this thread
      * priority over the main thread at 32 because delays can leave a gap
@@ -251,15 +264,25 @@ static void start_worker(void) {
      * resource and keep the error state. */
     if (worker < 0) {
         sceKernelDeleteEventFlag(events);
+        /* Main must also end protection when thread creation fails. */
+        psp_status_guard(0, GUARD_READY);
         return;
     }
     /* Seed the new worker only after the previous one has retired. */
+    atomic_store(&release_failed, 0);
     atomic_store_explicit(&seconds, requested_second, memory_order_relaxed);
+    /* Even if firmware insists on sleep, a callback that interrupts
+     * thread startup can already set SLEEP on this song's event. */
+    atomic_store(&sleep_target, events);
     /* strlen counts letters up to the final zero. Add one so the PSP
      * copies that zero too and the new thread knows where the path ends.
      * A failed start still leaves a thread ID for us to release. */
     if (sceKernelStartThread(worker, strlen(path) + 1, path) < 0) {
-        /* A never-started thread is dormant and still owns an ID. */
+        /* No worker can signal failure or release the guard. Supply
+         * both here so a callback borrowing the event can finish before
+         * mp3_update retries collection on the next frame. */
+        psp_status_guard(0, GUARD_READY);
+        sceKernelSetEventFlag(events, AUDIO_FAILED);
         collect_worker();
         return;
     }
@@ -270,9 +293,9 @@ static void start_worker(void) {
 
 </details>
 
-### [`recover_position`](../src/audio/mp3_player.c#L190)
+### [`recover_position`](../src/audio/mp3_player.c#L220)
 
-If a mid-song open fails, open from the beginning once and silently count decoded samples. At 00:25 and 44.1 kHz the first audible packet follows 1,102,500 sample pairs, rounded up to a block boundary. Stop is checked every block. A failed retry leaves the bookmark available.
+If a mid-song open fails, open from the beginning once and silently count decoded samples. At 00:25 and 44.1 kHz the first audible packet follows 1,102,500 sample pairs, rounded up to a block boundary. Stop is checked every block. A failed retry leaves the track selected. A release failure also prevents the player from asking the PSP to sleep.
 
 <details>
 <summary>Read the full function</summary>
@@ -281,10 +304,9 @@ If a mid-song open fails, open from the beginning once and silently count decode
 static int recover_position(const char *file, unsigned int second) {
     /* Passing zero bypasses the packet search and its warm-up completely.
      * Keep the real target separate for counting the discarded samples. */
-    unsigned int beginning = 0;
-    int rate = decoder_open(file, &beginning, wait_for_playback);
+    int rate = decoder_open(file, 0, wait_for_playback);
     /* A failed ordinary open already released its resources. */
-    if (rate <= 0) return -1;
+    if (rate <= 0) return rate;
 
     /* At 48 kHz even 86,399 seconds fits in an unsigned 32-bit count.
      * Each read removes a block from the distance left to travel. */
@@ -297,8 +319,8 @@ static int recover_position(const char *file, unsigned int second) {
         /* A cancellation, decoder error or early end cannot be counted
          * as a successful resume. Give back the stream before returning. */
         if (count <= 0) {
-            decoder_close();
-            return -1;
+            /* Preserve an unload error even on the slow seek path. */
+            return decoder_close() ? -1 : DECODER_RELEASE_ERROR;
         }
         /* The target usually falls inside a block. Clamp to zero so
          * subtracting 1,152 from 36 cannot wrap to a huge unsigned value. */
@@ -311,7 +333,11 @@ static int recover_position(const char *file, unsigned int second) {
 
 </details>
 
-### [`audio_thread`](../src/audio/mp3_player.c#L233)
+### [`audio_thread`](../src/audio/mp3_player.c#L262)
+
+One song can fail before it makes any sound. The worker then ends
+startup protection itself. It reports a failed release to main, even
+when that release was part of cleaning up an incomplete open.
 
 A normal start has at most two attempts inside one worker. After a failed seek the existing bookmark recovery is the only fallback. Queue notification happens once, after the final result.
 
@@ -334,46 +360,45 @@ static int audio_thread(SceSize args, void *argp) {
         /* Main seeds the clock before starting this worker. The next
          * worker cannot change it until this one releases the decoder. */
         unsigned int second = atomic_load_explicit(&seconds, memory_order_relaxed);
-        /* The queue always starts at zero and gets one retry. The
-         * decoder interface still accepts a seek request, which has
+        /* A new selection starts at zero and gets one retry. A saved
+         * wake position instead needs a seek request, which has
          * its own recovery path, so never stack another restart on it.
          * Check Stop before each attempt, including after cleanup. */
         int attempts = second ? 1 : 2;
         /* Each pass consumes an attempt. Stop cancels any remaining one. */
         for (int i = 0; i < attempts && wait_for_playback(); ++i) {
-            int rate = decoder_open(argp, &second, wait_for_playback);
+            int rate = decoder_open(argp, second, wait_for_playback);
             /* An unsuccessful seek closed everything. Reopen at the
              * beginning and quietly decode up to the saved time. */
-            if (rate < 0 && second && wait_for_playback()) {
+            if (rate < 0 && rate != DECODER_RELEASE_ERROR && second && wait_for_playback()) {
                 rate = recover_position(argp, second);
             }
             /* Only a successful open owns a stream. Drain output and
              * close the old file, handle and pool before starting over. */
             if (rate > 0) {
                 result = output_track(rate, second);
-                u32 bits; /* The poll copies pending worker signals here. */
-                /* The output channel is now closed. A pending SLEEP lets
-                 * the worker put down the MP3 file before the PSP sleeps.
-                 * All other readers take their usual close path below. */
-                if (sceKernelPollEventFlag(events, AUDIO_SLEEP, PSP_EVENT_WAITOR, &bits) >= 0 &&
-                    decoder_prepare_sleep()) {
-                    /* Main may already have timed out. STOP remains set
-                     * until the thread ends, so even an early wake works.
-                     * A failed signal or wait falls through to cleanup. */
-                    if (sceKernelSetEventFlag(events, AUDIO_PARKED) >= 0)
-                        sceKernelWaitEventFlag(events, AUDIO_STOP, PSP_EVENT_WAITOR, &bits, NULL);
-                }
-                decoder_close();
+                /* The same worker that opened the song closes it on every
+                 * exit, including a power notice during Pause. No screen
+                 * update or wake signal is needed to release the decoder. */
+                /* Even a clean last block cannot confirm a firmware unload.
+                 * Keep this error until main checks the complete shutdown. */
+                if (!decoder_close()) result = DECODER_RELEASE_ERROR;
             } else {
                 /* Setup already cleaned up. Preserve its reason for failing. */
                 result = rate;
             }
+            /* Setup can fail after acquiring just one module. Respect
+             * a cleanup failure there as well as after real playback. */
+            if (result == DECODER_RELEASE_ERROR) atomic_store(&release_failed, 1);
             /* A normal end, cancellation or permanent error is final.
              * Two early failures also end the loop with a nonzero result,
              * so main stays on the same row instead of skipping the album. */
             if (result != DECODER_RETRY) break;
         }
     }
+    /* An invalid file may never have delivered a first block. Clear
+     * startup protection before reporting failure to the next song. */
+    if (result < 0) psp_status_guard(0, GUARD_READY);
     /* Signal only after releasing the stream. Main discards this event
      * if it has already asked for Stop or selected a replacement. */
     sceKernelSetEventFlag(events, result == 0 ? AUDIO_FINISHED : AUDIO_FAILED);
@@ -1193,7 +1218,7 @@ int flac_format_supported(unsigned int rate, unsigned int channels, unsigned int
 
 </details>
 
-### [`flac_header`](../src/codecs/flac.c#L58)
+### [`flac_header`](../src/modules/codecs/flac.c#L58)
 
 For Aisai, libFLAC reports one channel, 24 bits per sample and
 48,000 samples per second. Remember all three before a seek can
@@ -1227,7 +1252,7 @@ static void flac_header(const FLAC__StreamDecoder *decoder, const FLAC__StreamMe
 
 </details>
 
-### [`flac_frame`](../src/codecs/flac.c#L92)
+### [`flac_frame`](../src/modules/codecs/flac.c#L92)
 
 Take the 24-bit test value 0x200080. Keeping the low two bytes would
 give 0x0080, only 128. Shift eight places to the right first and the
@@ -1277,7 +1302,7 @@ static FLAC__StreamDecoderWriteStatus flac_frame(const FLAC__StreamDecoder *deco
 
 </details>
 
-### [`flac_open`](../src/codecs/flac.c#L155)
+### [`flac_open`](../src/modules/codecs/flac.c#L155)
 
 Five seconds at 48 kHz means skip 240,000 pairs. Reset the frame cursor before asking libFLAC to seek. Resetting it afterwards could lose the samples returned during that seek.
 
@@ -1313,7 +1338,7 @@ static int flac_open(const char *path, unsigned int second) {
 
 </details>
 
-### [`flac_read`](../src/codecs/flac.c#L190)
+### [`flac_read`](../src/modules/codecs/flac.c#L190)
 
 A 4,608-pair frame gives four full blocks and a tail of 512 pairs. Keep that tail until the worker asks for another block. A missing promised frame reports damage.
 
@@ -1359,7 +1384,7 @@ static int flac_read(int16_t *out) {
 
 </details>
 
-### [`flac_command`](../src/codecs/flac.c#L240)
+### [`flac_command`](../src/modules/codecs/flac.c#L240)
 
 The player and library each have their own global data. Save the player’s data register, switch to the library for one call, then restore the original even on a failed file open.
 
@@ -1393,7 +1418,7 @@ static int flac_command(CodecCommand command, const char *path,
 
 </details>
 
-### [`module_start`](../src/codecs/flac.c#L274)
+### [`module_start`](../src/modules/codecs/flac.c#L274)
 
 The PSP starts a user module with a copy of two fields. Check the version before writing through the supplied pointer. Only a compatible player gets a callable function and a C runtime.
 
@@ -1416,7 +1441,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`module_stop`](../src/codecs/flac.c#L296)
+### [`module_stop`](../src/modules/codecs/flac.c#L296)
 
 The worker must close the file first. Once no decoder remains, the runtime can give back the private heap. A busy module refuses the stop.
 
@@ -1436,7 +1461,7 @@ int module_stop(SceSize args, void *argp) {
 
 </details>
 
-### [`flac_error`](../src/codecs/flac.c#L136)
+### [`flac_error`](../src/modules/codecs/flac.c#L136)
 
 A damaged frame can be followed by another good one. Remember the damage so the worker can distinguish an error from normal completion.
 
@@ -1455,7 +1480,7 @@ static void flac_error(const FLAC__StreamDecoder *decoder, FLAC__StreamDecoderEr
 
 </details>
 
-### [`pcm_init`](../src/audio/pcm_reader.c#L85)
+### [`pcm_init`](../src/audio/pcm_reader.c#L86)
 
 Save the game folder on main. A Memory Stick song may be outside that folder. Only the game’s own codecs directory supplies executable code. A failed directory lookup leaves MP3 and WAV playable.
 
@@ -1485,7 +1510,7 @@ void pcm_init(void) {
 
 </details>
 
-### [`pcm_release`](../src/audio/pcm_reader.c#L111)
+### [`pcm_release`](../src/audio/pcm_reader.c#L112)
 
 Close the song before stopping the module. Stop releases the private C runtime. Unload releases the instructions. A failed unload retains the ID for a later attempt.
 
@@ -1523,7 +1548,7 @@ void pcm_release(void) {
 
 </details>
 
-### [`load_software`](../src/audio/pcm_reader.c#L151)
+### [`load_software`](../src/audio/pcm_reader.c#L152)
 
 A second FLAC can reuse the FLAC entry. A Vorbis song needs a different function, so compare the fixed module name before deciding to reuse it. A missing module returns zero so the queue stays on the selected row.
 
@@ -1546,8 +1571,8 @@ static int load_software(AudioFormat format) {
     /* No safe file location or a module still waiting for disposal. */
     if (!module_path[0] || module_id >= 0) return 0;
     strcpy(module_name, name);
-    module_id = sceKernelLoadModule(module_path, 0, NULL);
-    /* A missing file must leave the selection in Error, never Finished. */
+    module_id = package_load(module_path, sceKernelLoadModule);
+    /* A missing or mismatched decoder leaves the selection in Error, never Finished. */
     if (module_id < 0) return 0;
     CodecLink link = { CODEC_VERSION, &entry };
     int status = 0; /* The module reports zero when it agrees to stay. */
@@ -1567,7 +1592,7 @@ static int load_software(AudioFormat format) {
 
 </details>
 
-### [`prepare_wma`](../src/audio/pcm_reader.c#L194)
+### [`prepare_wma`](../src/audio/pcm_reader.c#L195)
 
 Try a missing helper beside the installed player. The file reader starts first, the second load fails and the worker returns the reader. Neither service can be chosen by a song tag.
 
@@ -1607,28 +1632,35 @@ static int prepare_wma(void) {
 
 </details>
 
-### [`pcm_shutdown`](../src/audio/pcm_reader.c#L230)
+### [`pcm_shutdown`](../src/audio/pcm_reader.c#L232)
 
-Sleep and exit both collect the worker before calling here. If a decoder refuses to unload, the two addresses that its code needs stay usable.
+Suppose the last song used WMA. A normal song change can reuse
+the parser. Sleep and exit must release that parser and the service
+that loaded it. A decoder still running can call both, so leave them
+alive in that case and return zero. Main checks this result before
+requesting sleep.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-void pcm_shutdown(void) {
+int pcm_shutdown(void) {
     pcm_release();
     /* A stuck decoder can still call both services. Leave them intact. */
-    if (module_id >= 0) return;
+    if (module_id >= 0 || av_loaded || atrac_loaded) return 0;
     psp_service_release(&boot_service);
     psp_service_release(&asf_service);
     card_load = NULL; /* Nothing may call the adapter once it stops. */
     psp_service_release(&loader_service);
+    /* A negative ID means the service was unused or has been returned.
+     * A refused unload must keep us from asking for immediate sleep. */
+    return boot_service.id < 0 && asf_service.id < 0 && loader_service.id < 0;
 }
 ```
 
 </details>
 
-### [`open_wma`](../src/audio/pcm_reader.c#L252)
+### [`open_wma`](../src/audio/pcm_reader.c#L257)
 
 Follow a selection from its card path to the module under the application folder. A missing ASF service stops setup before the audio library loads. The user can still select an MP3. See [the startup walkthrough](wma-startup.md) for the difference between PSPLink and the card.
 
@@ -1657,8 +1689,8 @@ static int open_wma(const char *path, unsigned int second) {
     if (sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC) < 0) return -1;
     av_loaded = 1;
     strcpy(module_name, "wma.prx"); /* Fits the space reserved by pcm_init. */
-    module_id = sceKernelLoadModule(module_path, 0, NULL);
-    /* Loading can fail if the native ASF reader is absent. The common
+    module_id = package_load(module_path, sceKernelLoadModule);
+    /* A bad WMA module or absent ASF reader can prevent loading. The common
      * cleanup below still releases the base audio library. */
     if (module_id >= 0) {
         WmaLink link = { CODEC_VERSION, &wma_read, path, header.rate, second, header.frames };
@@ -1677,7 +1709,7 @@ static int open_wma(const char *path, unsigned int second) {
 
 </details>
 
-### [`open_atrac`](../src/audio/pcm_reader.c#L302)
+### [`open_atrac`](../src/audio/pcm_reader.c#L307)
 
 Trace the first second of an LP2 recording. Packet 43 starts at 44,032 pairs. The small difference from 44,100 lets playback start on a packet boundary. On a failed module load, follow pcm_close through the two firmware releases.
 
@@ -1712,8 +1744,8 @@ static int open_atrac(const char *path, unsigned int second) {
         atrac_loaded = 1;
         strcpy(module_name, "at3.prx");
     }
-    module_id = sceKernelLoadModule(module_path, 0, NULL);
-    /* A missing module still requires closing the file and any services. */
+    module_id = package_load(module_path, sceKernelLoadModule);
+    /* A rejected module still requires closing the file and any services. */
     if (module_id < 0) goto failed;
     AtracLink link = {CODEC_VERSION, track.bytes, track.pairs, &atrac};
     int status = -1; /* A successful kernel call alone cannot promise sound. */
@@ -1731,7 +1763,7 @@ failed:
 
 </details>
 
-### [`open_aac`](../src/audio/pcm_reader.c#L358)
+### [`open_aac`](../src/audio/pcm_reader.c#L363)
 
 At ten seconds at 44.1 kHz the worker skips 430 LC sizes or 215 HE sizes
 in M4A or MP4. The first cursor can now read the next packet size while the
@@ -1783,8 +1815,8 @@ static int open_aac(const char *path, AudioFormat format, unsigned int second) {
     if (sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC) < 0) goto failed;
     av_loaded = 1;
     strcpy(module_name, "aac.prx");
-    module_id = sceKernelLoadModule(module_path, 0, NULL);
-    /* Missing decoder files leave the selected song visible in error. */
+    module_id = package_load(module_path, sceKernelLoadModule);
+    /* Missing or damaged AAC code leaves the selected song visible in error. */
     if (module_id < 0) goto failed;
     AacLink link = {AAC_LINK_VERSION, header.rate, &aac, profile};
     int status = -1; /* Require the input, output and decoder addresses. */
@@ -1802,7 +1834,7 @@ failed:
 
 </details>
 
-### [`read_aac`](../src/audio/pcm_reader.c#L424)
+### [`read_aac`](../src/audio/pcm_reader.c#L429)
 
 A silent warm-up result does not mean the track ended. Only advance the bank when the hardware has actually written a complete frame.
 
@@ -1832,7 +1864,7 @@ static int read_aac(int16_t *out) {
 
 </details>
 
-### [`pcm_close`](../src/audio/pcm_reader.c#L449)
+### [`pcm_close`](../src/audio/pcm_reader.c#L454)
 
 Drain the audio channel first. The module owns a FLAC file, while WAV
 opens a stream that this function must close directly. Leave the code
@@ -1864,7 +1896,7 @@ void pcm_close(void) {
 
 </details>
 
-### [`pcm_open`](../src/audio/pcm_reader.c#L480)
+### [`pcm_open`](../src/audio/pcm_reader.c#L485)
 
 At 48 kHz a five-second bookmark skips 240,000 pairs. Move 960,000
 bytes into a stereo 16-bit WAV or 720,000 into a mono 24-bit WAV.
@@ -1923,7 +1955,7 @@ int pcm_open(const char *path, AudioFormat format, unsigned int second) {
 
 </details>
 
-### [`read_wave`](../src/audio/pcm_reader.c#L537)
+### [`read_wave`](../src/audio/pcm_reader.c#L542)
 
 Take a mono 24-bit sample stored as **80 00 20** in hexadecimal.
 The first byte carries the smallest detail. Keep **00 20** and write
@@ -1976,7 +2008,7 @@ static int read_wave(int16_t *out, unsigned int count) {
 
 </details>
 
-### [`pcm_read`](../src/audio/pcm_reader.c#L585)
+### [`pcm_read`](../src/audio/pcm_reader.c#L590)
 
 For WAV, a four-byte frame fits the PSP exactly. Otherwise [read_wave](#read_wave)
 converts groups of up to 256 frames into the same output space.
@@ -2058,7 +2090,11 @@ int pcm_read(int16_t **samples) {
 
 </details>
 
-### [`decoder_open`](../src/audio/decoder.c#L502)
+### [`decoder_open`](../src/audio/decoder.c#L484)
+
+An unfamiliar MP3 header can prevent a fast jump. Preserve the target
+second so the worker can count decoded samples instead. A failed module
+release is different. Report that separately to stop the automatic retry.
 
 A bookmark at zero skips the jump and all silent packets. At 03:14 the first refill prepares the MP3 history before the firmware sees it.
 
@@ -2080,7 +2116,7 @@ track of exactly what needs undoing.
 <summary>Read the full function</summary>
 
 ```c
-int decoder_open(const char *path, unsigned int *second, DecoderRunning running) {
+int decoder_open(const char *path, unsigned int second, DecoderRunning running) {
     /* Protect a live stream from replacement. A failed file open owns
      * nothing, so neither early return should invoke cleanup. */
     if (!path || stage != CLOSED) return -1;
@@ -2114,7 +2150,7 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
      * WMA, ATRAC3, ATRAC3plus and AAC use native modules. All bypass MP3 setup. */
     if (format == AUDIO_WAV || software || format == AUDIO_WMA ||
         format == AUDIO_AAC || format == AUDIO_ADTS || format == AUDIO_AT3 || format == AUDIO_AT1) {
-        int speed = pcm_open(path, format, *second);
+        int speed = pcm_open(path, format, second);
         /* A failed reader has already cleaned up. Keep CLOSED for retry. */
         if (speed > 0) stage = PCM_OPEN;
         return speed;
@@ -2144,12 +2180,14 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
 
     /* The input buffer is still ours until we reserve the PSP handle.
      * A normal Play skips all extra reads. Stop goes through cleanup. */
-    if (*second) {
-        int offset = resume_start(start, end, *second, running);
+    if (second) {
+        int offset = resume_start(start, end, second, running);
         /* A cancelled request should never open the decoder. */
         if (offset < 0) goto failed;
-        /* An unfamiliar header means ordinary playback from zero. */
-        if (offset == start) *second = 0;
+        /* If the packet scan could not find 00:42, preserve 42 for
+         * recover_position(). It can decode the earlier audio silently
+         * and send only the requested part to the speakers. */
+        if (offset == start) goto failed;
         start = offset;
     }
 
@@ -2199,7 +2237,7 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
     /* The PSP reads the first part of the MP3 to learn how it was
      * recorded. If we could not supply even one byte, close immediately
      * without handing empty memory to sceMp3Init(). */
-    if (refill(stream_fd, stream_handle, *second != 0) <= 0) goto failed;
+    if (refill(stream_fd, stream_handle, second != 0) <= 0) goto failed;
     /* Here the PSP had real input but could not start. Discard this
      * handle and its pool before the worker considers reopening. */
     if (sceMp3Init(stream_handle) < 0) {
@@ -2215,7 +2253,7 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
     /* On resume, let the decoder see the preceding packets without
      * delivering them to the speakers. Each successful read consumes
      * one packet. Stop or a broken stream releases all resources. */
-    if (*second) {
+    if (second) {
         /* Ten packets match the lead-in chosen by resume_start(). */
         for (int packet = 0; packet < WARMUP_PACKETS; ++packet) {
             int16_t *discard;
@@ -2230,7 +2268,9 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
 failed:
     /* Every goto failed above lands here. Even a partly opened song has
      * to release what it has already acquired. */
-    decoder_close();
+    /* A failed release is more serious than a bad header. The worker
+     * must prevent both a retry and an explicit request to suspend. */
+    if (!decoder_close()) return DECODER_RELEASE_ERROR;
     /* Preserve the reason for closing so the worker can distinguish
      * a native startup error from a missing file or cancellation. */
     return failure;
@@ -2239,7 +2279,7 @@ failed:
 
 </details>
 
-### [`stream_start`](../src/audio/decoder.c#L90)
+### [`stream_start`](../src/audio/decoder.c#L89)
 
 Many MP3s begin with an ID3 tag, a section containing information such as
 the title. The first ten bytes tell us how much to skip. For example, a tag
@@ -2286,7 +2326,7 @@ static int stream_start(int fd) {
 
 </details>
 
-### [`packet_size`](../src/audio/decoder.c#L140)
+### [`packet_size`](../src/audio/decoder.c#L139)
 
 At 320 kbps and 44,100 sample pairs per second, try a header with byte two equal to 0xE0. The packet occupies 1,044 bytes. Replace it with 0xE2 and the padding bit adds one byte. Getting that one byte wrong misses the next header. An unsupported speed returns zero before any division.
 
@@ -2317,7 +2357,7 @@ static int packet_size(const unsigned char *header, int *rate, int *bitrate) {
 
 </details>
 
-### [`info_start`](../src/audio/decoder.c#L178)
+### [`info_start`](../src/audio/decoder.c#L177)
 
 At 03:14 in Avant, packet 7,426 is due. The first silent packet is ten earlier, at byte 7,903,365. The Info record gives a useful prediction only if its counts and rate agree. Verify the headers through packet 7,426. A missed prediction invalidates the borrowed input batch so the caller reads packet one again.
 
@@ -2395,7 +2435,7 @@ static int info_start(int start, int end, int *batch, unsigned int target,
 
 </details>
 
-### [`prime_history`](../src/audio/decoder.c#L262)
+### [`prime_history`](../src/audio/decoder.c#L261)
 
 The first silent packet in Avant points 470 bytes behind the jump. Keep the compressed bytes in RAM and tell the PSP to use none of them for this packet. The second packet can then use the original bytes. A protected packet keeps its original instructions and checksum.
 
@@ -2451,7 +2491,7 @@ static void prime_history(unsigned char *data, int count) {
 
 </details>
 
-### [`resume_start`](../src/audio/decoder.c#L324)
+### [`resume_start`](../src/audio/decoder.c#L323)
 
 At 44,100 Hz the 300-second mark falls in packet 11,484. Try the verified Info jump or walk packet lengths, keeping the byte position of packet 11,474. The decoder reads those ten earlier packets silently. This extra read happens only when resuming a saved time. An unknown header or shorter file resets the start to zero.
 
@@ -2468,7 +2508,7 @@ static int resume_start(int start, int end, unsigned int seconds, DecoderRunning
     int lead_in = start;
     unsigned int packets = 0;
     /* Advance one complete packet each turn. A bad header or a file
-     * ending before the saved time falls back to ordinary playback. */
+     * ending before the saved time leaves recovery to the worker. */
     while (end - offset >= 4) {
         /* A header can cross a batch boundary. Read again starting at
          * that exact header so all four bytes are together in memory. */
@@ -2487,7 +2527,7 @@ static int resume_start(int start, int end, unsigned int seconds, DecoderRunning
         int hz, bitrate;
         int bytes = packet_size(input + (offset - base), &hz, &bitrate);
         /* A bad header, truncated packet or changed clock invalidates
-         * the saved time. Let the worker play normally from zero. */
+         * the byte offset. The worker can try counting from zero instead. */
         if (!bytes || bytes > end - offset || (rate && rate != hz)) return start;
         rate = hz;
         unsigned int target = seconds * rate / 1152;
@@ -2514,7 +2554,7 @@ static int resume_start(int start, int end, unsigned int seconds, DecoderRunning
 
 </details>
 
-### [`refill`](../src/audio/decoder.c#L390)
+### [`refill`](../src/audio/decoder.c#L389)
 
 Only the first read after a jump can repair missing history. Every ordinary refill must preserve music the listener will hear. On the PSP, the final Kaizin read began at byte 2,353,064 and supplied 6,687 bytes. Their sum equals the file size, 2,359,751. Set the flag only after the firmware accepts those bytes.
 
@@ -2569,7 +2609,7 @@ static int refill(int fd, int handle, int resume) {
 
 </details>
 
-### [`decoder_read`](../src/audio/decoder.c#L675)
+### [`decoder_read`](../src/audio/decoder.c#L661)
 
 Both MP3 end values need that final-byte flag. Without it the caller receives DECODER_RETRY. WAV and FLAC count their own samples separately.
 Every refill here passes zero for resume. Even during warm-up, only
@@ -2632,37 +2672,40 @@ int decoder_read(int16_t **samples) {
 
 </details>
 
-### [`decoder_close`](../src/audio/decoder.c#L458)
+### [`decoder_close`](../src/audio/decoder.c#L439)
 
-For example, we might open a file and discover it contains only a title and
-no sound. Then the file is the only thing to close. A fully playing song
-also has decoder memory and PSP services to release. The stage variable
-tells us how far we got in both cases.
+An invalid header may leave only the file open. A playing MP3 also
+owns a decoder handle, memory pool and two modules. Work backwards
+from the last successful step. For example, if returning the handle
+fails, still try to close the file. Keep the failure so the audio
+worker can tell main to skip the manual sleep request. Other formats
+take the separate PCM path. This result covers native MP3 releases.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-void decoder_close(void) {
+int decoder_close(void) {
+    int clean = 1; /* Keep the first failure through later successes. */
     /* All formats except MP3 use the PCM reader. Its negative stage skips all
      * MP3 tests below and reaches the shared reset to CLOSED. */
     if (stage == PCM_OPEN) pcm_close();
     /* These are separate if statements. A song that reached
      * HANDLE_RESERVED needs all the cleanup steps below. An else-if chain
      * would run just the first one and leave the rest in use. */
-    if (stage >= HANDLE_RESERVED) sceMp3ReleaseMp3Handle(stream_handle);
+    if (stage >= HANDLE_RESERVED && sceMp3ReleaseMp3Handle(stream_handle) < 0) clean = 0;
     /* Free the shared pool after releasing its last handle. */
-    if (stage >= POOL_READY) sceMp3TermResource();
+    if (stage >= POOL_READY && sceMp3TermResource() < 0) clean = 0;
     /* MP3 must stay loaded until the pool's cleanup code has run. */
-    if (stage >= MP3_LOADED) sceUtilityUnloadModule(PSP_MODULE_AV_MP3);
+    if (stage >= MP3_LOADED && sceUtilityUnloadModule(PSP_MODULE_AV_MP3) < 0) clean = 0;
     /* Release the lower-level codec only after its MP3 user is gone. */
-    if (stage >= CODEC_LOADED) sceUtilityUnloadModule(PSP_MODULE_AV_AVCODEC);
-    /* An invalid header can leave just the file open. Close it even
-     * when none of the firmware setup steps succeeded. A negative number
-     * means the worker already gave the file back before sleep. */
-    if (stage >= FILE_OPEN && stream_fd >= 0) sceIoClose(stream_fd);
+    if (stage >= CODEC_LOADED && sceUtilityUnloadModule(PSP_MODULE_AV_AVCODEC) < 0) clean = 0;
+    /* Even an invalid header may have reached FILE_OPEN. The thread
+     * owns this file until all the firmware calls above have finished. */
+    if (stage >= FILE_OPEN && sceIoClose(stream_fd) < 0) clean = 0;
     /* A second close must never act on a stale file or codec handle. */
     stage = CLOSED;
+    return clean;
 }
 ```
 
@@ -2670,14 +2713,12 @@ void decoder_close(void) {
 
 ## Playing a block
 
-### [`wait_for_playback`](../src/audio/mp3_player.c#L78)
+### [`wait_for_playback`](../src/audio/mp3_player.c#L100)
 
-Think about pressing Stop on a paused song. The thread is asleep, so
-checking a variable inside its playing loop would be too late. The PSP can
-wake it for three signals. RUN continues playback. STOP and SLEEP both
-end the output loop, even when RUN is set. After the speaker finishes its
-last block, STOP closes the decoder. SLEEP lets an open MP3 close its file
-and wait for wake before releasing the decoder.
+Pausing Kaizin removes RUN. The worker rests until another signal
+arrives. Both Stop and a power request end this wait, even if RUN
+is also present. The worker can release the speaker channel and close
+the song without waiting for another screen refresh.
 
 <details>
 <summary>Read the full function</summary>
@@ -2694,15 +2735,18 @@ static int wait_for_playback(void) {
      * no time limit. If the wait itself fails, stop playing. */
     if (sceKernelWaitEventFlag(events, AUDIO_RUN | AUDIO_STOP | AUDIO_SLEEP, PSP_EVENT_WAITOR,
                                &bits, NULL) < 0) return 0;
-    /* Either exit bit wins over RUN. Sleep and Stop differ only after
-     * the speaker channel has finished with the last output block. */
+    /* An exit request wins even if Play was pressed at the same time. */
     return !(bits & (AUDIO_STOP | AUDIO_SLEEP));
 }
 ```
 
 </details>
 
-### [`output_track`](../src/audio/mp3_player.c#L116)
+### [`output_track`](../src/audio/mp3_player.c#L137)
+
+The first accepted block begins the final 500 ms of startup protection.
+Subsequent blocks never extend it. If sound never starts, the worker
+reports completion as it leaves so even a failed open gets that grace.
 
 The first three blocks at 44.1 kHz account for 3,456 pairs. That is below 44,100, so an early end can request cleanup and one retry. After a full second the worker reports failure instead of jumping back to the beginning.
 
@@ -2772,10 +2816,19 @@ static int output_track(int rate, unsigned int second) {
         atomic_store_explicit(&seconds, second + frames / rate, memory_order_relaxed);
         /* Only the first successful submission moves Loading to Playing.
          * Later submissions update the clock alone. */
-        if (first) sceKernelSetEventFlag(events, AUDIO_STARTED);
+        if (first) {
+            /* Start the final half second of protection once. Extending
+             * it on every block would prevent sleep for the whole song. */
+            psp_status_guard(0, GUARD_READY);
+            sceKernelSetEventFlag(events, AUDIO_STARTED);
+        }
     }
     /* A release failure overrides even a clean end of stream. */
-    if (audio_output_close(&output) < 0) return -1;
+    if (audio_output_close(&output) < 0) {
+        atomic_store(&release_failed, 1);
+        /* Report playback failure too. The channel may still be busy. */
+        return -1;
+    }
     /* Preserve the distinction between a natural finish and a failed or
      * interrupted stream for audio_thread(). */
     return result;
@@ -2860,7 +2913,7 @@ int audio_output_close(AudioOutput *output) {
 
 ## Controls and status
 
-### [`mp3_update`](../src/audio/mp3_player.c#L369)
+### [`mp3_update`](../src/audio/mp3_player.c#L424)
 
 Imagine pressing Next twice while A is playing. A is still closing, B was
 requested first, and C is now the saved choice. When A reports that it
@@ -2886,8 +2939,13 @@ void mp3_update(void) {
     u32 bits;
     /* Poll without waiting. A negative result supplies no new state, so
      * let the main thread continue processing input. */
-    if (sceKernelPollEventFlag(events, AUDIO_STARTED | AUDIO_FINISHED | AUDIO_FAILED,
+    if (sceKernelPollEventFlag(events, AUDIO_STARTED | AUDIO_FINISHED | AUDIO_FAILED | AUDIO_SLEEP,
                                PSP_EVENT_WAITOR, &bits) < 0) return;
+    /* POWER can interrupt the frame just before this poll. The worker
+     * may already have closed a playing song. Leave Playing or Paused
+     * intact until main remembers which one to restore. After Stop,
+     * retiring is set and we must allow collection, even after a timeout. */
+    if ((bits & AUDIO_SLEEP) && !retiring) return;
     /* We got a reply, but neither Finished nor Failed is set. That leaves
      * Started. A song that started and ended before we checked would have
      * both bits set, and must go through the end handling below. */
@@ -2922,18 +2980,27 @@ void mp3_update(void) {
 
 </details>
 
-### [`collect_worker`](../src/audio/mp3_player.c#L301)
+### [`collect_worker`](../src/audio/mp3_player.c#L329)
 
-There is a small gap between sending the final message and actually
-returning from audio_thread(). If the PSP still sees a live thread, leave
-its message storage intact and try again on the next trip through main().
-This avoids making the buttons wait.
+Imagine the PSP has finished playing and the power callback is
+about to send one last message to the worker. A value of −2 means the
+callback is still using the event. Leave both objects alone until
+the next poll. Once the event is withdrawn, the PSP might still need
+another moment to finish the thread. Delete its event only after
+deleting that thread succeeds.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 static int collect_worker(void) {
+    int expected = events;
+    /* Withdraw the address before deleting anything. Compare and exchange
+     * sets NO_TARGET on a match. Otherwise expected gets the live ID or
+     * a marker. SENDING_SLEEP means try again on the next poll.
+     * NO_TARGET already means safe, including a failed worker start. */
+    if (!atomic_compare_exchange_strong(&sleep_target, &expected, NO_TARGET) &&
+        expected == SENDING_SLEEP) return 0;
     /* A still-running thread can use its event. Keep it alive and retry
      * collection on a later poll. */
     if (sceKernelDeleteThread(worker) < 0) return 0;
@@ -2948,12 +3015,13 @@ static int collect_worker(void) {
 
 </details>
 
-### [`mp3_toggle_pause`](../src/audio/mp3_player.c#L548)
+### [`mp3_toggle_pause`](../src/audio/mp3_player.c#L633)
 
 The decoder has already found our place in the song. To pause we let the
 sound thread go to sleep at its next check. To resume we wake the same
-thread, which still has its samples and its place in the file. No second
-file open or search is needed.
+thread, which still has its samples and its place in the file. After
+system sleep the track can still say Paused even though there is no
+live worker. In that case Play opens the saved file at the displayed time.
 
 <details>
 <summary>Read the full function</summary>
@@ -2968,6 +3036,12 @@ void mp3_toggle_pause(void) {
          * permission. */
         if (sceKernelClearEventFlag(events, ~AUDIO_RUN) >= 0) state = PLAYBACK_PAUSED;
     } else if (state == PLAYBACK_PAUSED) {
+        /* A paused wake kept only the position. A retiring worker is
+         * still closing, so never send RUN to it or to a deleted event. */
+        if (worker < 0 || retiring) {
+            mp3_wake(PLAYBACK_PLAYING, requested_second);
+            return;
+        }
         /* A paused worker is waiting for a bit. Restoring RUN wakes it at its
          * current block. */
         if (sceKernelSetEventFlag(events, AUDIO_RUN) >= 0) state = PLAYBACK_PLAYING;
@@ -2977,7 +3051,7 @@ void mp3_toggle_pause(void) {
 
 </details>
 
-### [`mp3_stop`](../src/audio/mp3_player.c#L421)
+### [`mp3_stop`](../src/audio/mp3_player.c#L481)
 
 There are two moments to distinguish. Right now the screen can show Ready. A
 little later the sound thread finishes the samples already sent to the PSP
@@ -3002,20 +3076,20 @@ void mp3_stop(void) {
 
 </details>
 
-### [`mp3_shutdown`](../src/audio/mp3_player.c#L471)
+### [`mp3_shutdown`](../src/audio/mp3_player.c#L523)
 
-Sleep and exit can interrupt the normal checks for a finished worker.
-Wait for the worker to leave before unloading its code. A timeout keeps
-the module alive because the worker could still be executing it.
-Save the clock first because Stop makes it read zero. Allow half a second
-to close the file. A slow worker still owns its event. After wake, a new
-play request waits for that worker to finish before using the decoder.
+When you pause and flick POWER, the worker might still be resting.
+Stop wakes it. Main allows up to 500 ms for it to finish before
+returning its shared services. A timeout leaves those resources with
+their owner. Even when the worker finishes on time we check for a
+reported release failure. Either problem makes main skip its own
+request to sleep. Main checks again after the wake wait.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-void mp3_shutdown(void) {
+int mp3_shutdown(void) {
     mp3_stop();
     /* Allow 500 ms for the last block and for buffered sound to finish
      * (up to 250 ms). A driver may stall. On timeout the worker still
@@ -3030,13 +3104,16 @@ void mp3_shutdown(void) {
     }
     /* Sleep and exit have no next poll. After a timeout the worker
      * still owns the module and may be executing its instructions. */
-    if (worker < 0) pcm_shutdown();
+    /* With no live worker, always try to unload shared services even
+     * if the speaker already reported an error. One failed release
+     * cancels this handoff. A later song starts with a clean record. */
+    return worker < 0 && pcm_shutdown() && !atomic_load(&release_failed);
 }
 ```
 
 </details>
 
-### [`mp3_state`](../src/audio/mp3_player.c#L572)
+### [`mp3_state`](../src/audio/mp3_player.c#L663)
 
 The audio thread sends messages. Only mp3_update() and the main thread's
 playback commands change this variable. That means the label cannot change
@@ -3054,11 +3131,12 @@ PlaybackState mp3_state(void) {
 
 </details>
 
-### [`mp3_seconds`](../src/audio/mp3_player.c#L586)
+### [`mp3_seconds`](../src/audio/mp3_player.c#L677)
 
 At 44,100 frames per second, 88,199 frames count as one whole second. The
 next frame brings the total to two. During a song change the counter may
 still belong to the old thread, so show the requested starting second.
+Use the same number when a paused song wakes with no live worker.
 
 <details>
 <summary>Read the full function</summary>
@@ -3068,6 +3146,9 @@ unsigned int mp3_seconds(void) {
     /* During startup show the requested time instead of briefly
      * displaying zero or the outgoing song's final clock. */
     if (state == PLAYBACK_LOADING) return requested_second;
+    /* After sleeping while paused there may be no live clock to read.
+     * A previous worker still shutting down also has the wrong clock. */
+    if (state == PLAYBACK_PAUSED && (worker < 0 || retiring)) return requested_second;
     /* Hide the old counter during a change of song. A paused or finished
      * song still has a useful final time, so let those states read it. */
     if (retiring || state == PLAYBACK_IDLE || state == PLAYBACK_ERROR) return 0;
@@ -3079,7 +3160,7 @@ unsigned int mp3_seconds(void) {
 
 </details>
 
-### [`mp3_name`](../src/audio/mp3_player.c#L607)
+### [`mp3_name`](../src/audio/mp3_player.c#L701)
 
 For ms0:/MUSIC/Piano/First.mp3 the last slash sits right before First.mp3.
 Adding one moves from the slash to F. Returning that position lets the
@@ -3120,7 +3201,7 @@ of text from byte codes to atlas coordinates.
 
 ## Leaving the app
 
-### [`psp_setup_callbacks`](../src/lib/init_subsystems/psp_callbacks.c#L250)
+### [`psp_setup_callbacks`](../src/lib/init_subsystems/psp_callbacks.c#L323)
 
 Asking the PSP to create a thread gives us a number. Starting the thread is
 a second step. Only a valid number can be started. This function returns the
@@ -3149,21 +3230,24 @@ int psp_setup_callbacks(void) {
 
 </details>
 
-### [`power_callback`](../src/lib/init_subsystems/psp_callbacks.c#L66)
+### [`power_callback`](../src/lib/init_subsystems/psp_callbacks.c#L75)
 
-A battery update alone leaves the song playing. The [POWER guard](hold-guard.md)
-also leaves audio alone for a protected flick. Ordinary power and suspend
-notifications set the sleep bit. Suppose the last audio block needs 150 ms
-to drain. Previously the callback would return at 100 ms with sound still
-pending. Now it checks for main’s reply every 5 ms, up to 110 times. A
-low battery notice still reaches main without this extra wait.
+A quick overshoot after HOLD should leave the song alone. An ordinary
+POWER press should wake even a paused audio thread so it can give back
+the speakers. Before sending that signal we ask the guard to watch
+for the PSP’s first sleep query. If it agrees, we can return immediately.
+Waiting here could delay the very query we want to observe.
 
-On an ordinary first POWER press, the callback now asks the firmware to
-defer the switch request while main closes the song. Follow a successful
-lock through the last `if (locked)`. Both a reply at 150 ms and no
-reply after 110 checks reach that same release. A failed lock still
-posts the sleep bit and owes no release. The later SUSPENDING notice
-cannot request a second lock.
+With no guard we still give main a bounded chance to finish. Only the
+callback that acquired a power lock may release it. A second notification
+can arrive during main’s request to sleep. Waiting for main again there
+could leave both threads waiting for each other.
+
+Try a notification with POWER and RESUMING together. The listener
+has already asked to wake. Strip POWER so main receives only wake.
+The phase tells us whether a second press arrived while the audio
+thread was still stopping or after suspension began. See the
+[rapid switch tests](003-device-status.md#wake-6--ignore-repeated-power-reports).
 
 <details>
 <summary>Read the full function</summary>
@@ -3178,9 +3262,26 @@ static int power_callback(int count, int flags, void *common) {
 	if ((flags & PSP_POWER_CB_POWER_SWITCH) && scePowerIsLowBattery() != 0) {
 		flags |= PSP_POWER_CB_BATTERY_LOW;
 	}
-	/* An accidental press leaves audio alone. A real suspend notification
+	/* The first push owns this cycle. Once the PSP reports a transition,
+	 * an extra push must never start a second shutdown. Preserve all other
+	 * bits, especially a simultaneous wake or low battery warning. */
+	unsigned int phase = atomic_load(&sleep_active);
+	int transition = flags & (PSP_POWER_CB_SUSPENDING | PSP_POWER_CB_RESUMING |
+	                          PSP_POWER_CB_RESUME_COMPLETE);
+	int repeat = (flags & PSP_POWER_CB_POWER_SWITCH) &&
+	             (phase || (flags & (PSP_POWER_CB_RESUMING | PSP_POWER_CB_RESUME_COMPLETE)));
+	/* A wake push is already doing its job even if the sleep was missed. */
+	if (repeat) flags &= ~PSP_POWER_CB_POWER_SWITCH;
+	/* A protected press after HOLD or during initialization leaves audio alone. A real suspend notification
 	 * always comes through, even if the earlier switch press was guarded. */
-	if (psp_status_guard(flags)) return 0;
+	if (psp_status_guard(flags, GUARD_REPORT)) return 0;
+	/* Never give a low battery a reason to wait. Before the PSP announces
+	 * sleep, allow the first request through if cleanup is already done.
+	 * Later, protect only an actual repeated push until controls return. */
+	if (repeat && phase && !(flags & PSP_POWER_CB_BATTERY_LOW)) {
+		int recovering = transition || phase == SYSTEM_TRANSITION;
+		psp_status_guard(0, recovering ? GUARD_RECOVERING : GUARD_REPEATED);
+	}
 	/* Start empty. The physical switch and automatic suspend both
 	 * invalidate a live audio stream. HOLD has its own unrelated bit. */
 	unsigned int events = 0;
@@ -3199,19 +3300,42 @@ static int power_callback(int count, int flags, void *common) {
 	int wait = events == PLAYER_SLEEP && !(flags & PSP_POWER_CB_BATTERY_LOW);
 	/* Claim the first sleep notice before publishing it to main. A second
 	 * notification can arrive when we give the switch back. It must not
-	 * start a new lock. The exchange returns the previous value, so zero
-	 * means we just began a cycle. Wake alone leaves this flag untouched. */
-	int first = (events & PLAYER_SLEEP) && !atomic_exchange(&sleep_active, 1);
+	 * start a new lock. The comparison succeeds only for an idle
+	 * player. A wake alone can advance an existing cycle but never start one. */
+	unsigned int idle = 0;
+	int first = (events & PLAYER_SLEEP) &&
+	            atomic_compare_exchange_strong(&sleep_active, &idle, PREPARING_SLEEP);
+	/* A late completion after recovery must never reopen a finished cycle.
+	 * Upgrade only a still-active preparation to the firmware phase. */
+	if (transition) {
+		unsigned int preparing = PREPARING_SLEEP;
+		atomic_compare_exchange_strong(&sleep_active, &preparing, SYSTEM_TRANSITION);
+	}
 	int locked = 0; /* Only this callback can release a lock it obtained. */
 	/* The switch press is our early opportunity. SUSPENDING alone or
 	 * together with the press means shutdown is already under way. Low
 	 * battery and combined wake were excluded by the wait test above. */
 	if (first && wait && (flags & PSP_POWER_CB_POWER_SWITCH) &&
-	    !(flags & PSP_POWER_CB_SUSPENDING)) {
-		/* The SDK requires argument zero. A zero result means success.
-		 * On failure continue normal cleanup without owing an unlock. */
-		locked = scePowerLock(0) == 0;
+	    !(flags & (PSP_POWER_CB_SUSPENDING | PSP_POWER_CB_STANDBY | PSP_POWER_CB_HOLD_SWITCH))) {
+		/* A managed press uses no power lock. Unlocking one could issue
+		 * its own sleep request even after the guard declined a query. */
+		if (psp_status_guard(0, GUARD_ARM)) {
+			/* Let the PSP ask its question while the audio worker closes. */
+			wait = 0;
+		} else {
+			/* Older packages may have no handoff. The SDK requires zero.
+			 * Only a successful lock needs a matching unlock. */
+			locked = scePowerLock(0) == 0;
+		}
 	}
+	/* A second notice may be caused by main's own suspend call. Never
+	 * wait for main while main may be waiting for that call to return. */
+	if (!first) wait = 0;
+	/* Only a real sleep request reaches this point with PLAYER_SLEEP.
+	 * Signal audio before publishing the request to main. Even when a
+	 * screen refresh stalls, the worker can finish its last block and
+	 * give back the decoder. Main alone remembers what was playing. */
+	if (events & PLAYER_SLEEP) mp3_prepare_sleep();
 	/* Mark the reply due first or a fast main loop could answer before
 	 * we start waiting and have its answer overwritten here. */
 	if (wait) atomic_store(&reply_due, 1);
@@ -3237,7 +3361,7 @@ static int power_callback(int count, int flags, void *common) {
 
 </details>
 
-### [`psp_take_power_events`](../src/lib/init_subsystems/psp_callbacks.c#L140)
+### [`psp_take_power_events`](../src/lib/init_subsystems/psp_callbacks.c#L189)
 
 Sleep and early wake together give 1 + 2 = 3. Main closes the song first. Exchanging that 3 for zero leaves a later completion (4) available for the next turn.
 
@@ -3253,7 +3377,7 @@ unsigned int psp_take_power_events(void) {
 
 </details>
 
-### [`callback_thread`](../src/lib/init_subsystems/psp_callbacks.c#L213)
+### [`callback_thread`](../src/lib/init_subsystems/psp_callbacks.c#L286)
 
 Register separate functions for exit and sleep so waking the PSP keeps
 the current album. After registration, let this thread
@@ -3294,7 +3418,7 @@ static int callback_thread(SceSize args, void *argp) {
 
 </details>
 
-### [`exit_callback`](../src/lib/init_subsystems/psp_callbacks.c#L188)
+### [`exit_callback`](../src/lib/init_subsystems/psp_callbacks.c#L261)
 
 The PSP may call us while the main loop is still drawing or while audio is
 being sent to the speakers. Set the flag and return immediately. Main will
@@ -3313,14 +3437,14 @@ static int exit_callback(int arg1, int arg2, void *common) {
 
 	/* Leave resource cleanup to main. Returning zero completes this
 	 * notification without exiting from inside the callback. */
-	exit_requested = 1;
+	psp_request_exit();
 	return 0;
 }
 ```
 
 </details>
 
-### [`psp_exit_requested`](../src/lib/init_subsystems/psp_callbacks.c#L274)
+### [`psp_exit_requested`](../src/lib/init_subsystems/psp_callbacks.c#L347)
 
 Reading the flag leaves it alone. If the request arrives just after one
 check, the next trip around the main loop will still see it. That is all
@@ -3332,7 +3456,7 @@ main needs to decide whether to begin another frame.
 ```c
 int psp_exit_requested(void) {
 	/* A nonzero result ends the loop at the next condition check. */
-	return exit_requested;
+	return atomic_load(&exit_requested);
 }
 ```
 
@@ -3343,23 +3467,39 @@ int psp_exit_requested(void) {
 The [test record](003-playback-tests.md) separates the stereo demo, the
 folder test and the [PSP-3000 listening check](003-playback-tests.md#psp-3000-listening-check).
 
-### [`psp_sleep_prepared`](../src/lib/init_subsystems/psp_callbacks.c#L152)
+### [`psp_sleep_prepared`](../src/lib/init_subsystems/psp_callbacks.c#L204)
 
-Imagine an idle player. Main has no audio thread to stop, so it can answer immediately. During playback main answers after the stop attempt. If the attempt timed out, the old worker still owns its resources. The reply alone cannot make them safe to free.
+Try two timings with a firmware query at 40 ms. If the player finished
+closing the song at 20 ms the original query goes through. If cleanup
+took 80 ms the guard already answered busy, so main asks the PSP to
+sleep once. A failed release cancels that permission. Even a successful
+cleanup leaves the player awake if a wake notice is already waiting.
+
+See the [Wake 5 test and timing diagram](003-device-status.md#wake-5--application-managed-sleep).
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-void psp_sleep_prepared(void) {
-	/* The callback sees zero on its next check and returns to firmware. */
+void psp_sleep_prepared(int ready) {
+	/* A fallback callback still needs its reply on timeout. */
 	atomic_store(&reply_due, 0);
+	/* A slow worker keeps its resources. Cancel instead of forcing sleep
+	 * over a busy device. Never schedule a new sleep during exit or wake. */
+	if (!ready || psp_exit_requested() || atomic_load(&power_events) ||
+	    scePowerIsLowBattery() != 0) {
+		psp_status_guard(0, GUARD_CANCEL);
+		return;
+	}
+	/* A second FINISH returns zero. Even a rejected suspend request
+	 * must not start a retry loop. Main already has a wake timeout. */
+	if (psp_status_guard(0, GUARD_FINISH)) scePowerRequestSuspend();
 }
 ```
 
 </details>
 
-### [`psp_sleep_finished`](../src/lib/init_subsystems/psp_callbacks.c#L165)
+### [`psp_sleep_finished`](../src/lib/init_subsystems/psp_callbacks.c#L227)
 
 Follow one POWER press through the two replies. Main first tells the callback it tried to close the song. Only when the wake wait ends does main allow a fresh lock request. This also works when no wake notice arrived.
 
@@ -3368,6 +3508,8 @@ Follow one POWER press through the two replies. Main first tells the callback it
 
 ```c
 void psp_sleep_finished(void) {
+	/* A repeated press that had no query must not affect normal input. */
+	psp_status_guard(0, GUARD_END);
 	/* The next sleep notification will see zero and begin its own cycle. */
 	atomic_store(&sleep_active, 0);
 }
@@ -3375,53 +3517,82 @@ void psp_sleep_finished(void) {
 
 </details>
 
-### [`decoder_prepare_sleep`](../src/audio/decoder.c#L438)
+### [`mp3_prepare_sleep`](../src/audio/mp3_player.c#L501)
 
-Imagine the open song file has number 7. The worker closes 7 before sleep and stores −1. After wake the PSP might give 7 to an unrelated file. The negative marker prevents a second close while releasing the old decoder.
+Imagine pressing POWER with Kaizin paused. The screen may be waiting
+for a refresh. The callback can still send SLEEP to the audio thread.
+If the event number was 42, the callback changes 42 to −2 in a single
+step. That tells main to leave event 42 alive until the callback has
+finished sending. Main can then withdraw 42 and delete it. If main got
+there first, the comparison fails and the callback sends nothing.
+Main also sends Stop in case a worker started too late for the signal.
 
-<details>
-<summary>Read the full function</summary>
-
-```c
-int decoder_prepare_sleep(void) {
-    /* Only a fully opened native MP3 owns this exact pair of resources.
-     * Other readers manage their own files through pcm_close(). */
-    if (stage != HANDLE_RESERVED) return 0;
-    /* Consume the descriptor once. Even if close reports an error, a
-     * second close could hit a reused file number. Skip waiting on error. */
-    int result = sceIoClose(stream_fd);
-    stream_fd = -1;
-    /* A successful close leaves only firmware cleanup for after wake. */
-    return result >= 0;
-}
-```
-
-</details>
-
-### [`mp3_prepare_sleep`](../src/audio/mp3_player.c#L445)
-
-Follow a paused MP3. SLEEP wakes the worker, it returns the audio channel and closes the file, then signals PARKED. The worker keeps the native decoder until main sends STOP after wake. A timeout leaves ownership with the worker.
+See the [measured sleep sequence](003-device-status.md#wake-4--stop-audio-before-sleep).
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 void mp3_prepare_sleep(void) {
-    /* A previous Stop must finish normally. If the PSP rejects the new
-     * signal, still try the ordinary Stop path before going to sleep. */
-    if (worker < 0 || retiring || sceKernelSetEventFlag(events, AUDIO_SLEEP) < 0) {
-        mp3_shutdown();
+    int target = atomic_load(&sleep_target);
+    /* Borrow only a live event ID. If main withdrew it between the
+     * read and the claim, the comparison fails. Never retry against
+     * a newly selected song. A negative value needs no message. */
+    if (target < 0 || !atomic_compare_exchange_strong(&sleep_target, &target, SENDING_SLEEP))
+        return;
+    /* Setting the bit is enough to interrupt Pause. Restore the ID
+     * even after an SDK error so main can still stop and collect it. */
+    sceKernelSetEventFlag(target, AUDIO_SLEEP);
+    atomic_store(&sleep_target, target);
+}
+```
+
+</details>
+
+### [`mp3_wake`](../src/audio/mp3_player.c#L606)
+
+Pause a song at 00:42, sleep and wake. Main still owns the saved
+filename, so the only new information needed is Paused and 42.
+Leave the decoder closed and show that time. Play will call this
+function again with Playing and 42. If a slow worker is still
+closing its file, Loading lets the normal replacement mechanism
+finish the job before opening the same path again.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+void mp3_wake(PlaybackState before, unsigned int second) {
+    /* Ready, Finished and Error must never start sound on their own. */
+    if (before != PLAYBACK_PLAYING && before != PLAYBACK_LOADING && before != PLAYBACK_PAUSED)
+        return;
+    /* Match the decoder's one-day limit for the sample counter. */
+    requested_second = second < 86400 ? second : 0;
+    /* A paused track needs only its name and time until the next Play. */
+    if (before == PLAYBACK_PAUSED) {
+        state = PLAYBACK_PAUSED;
         return;
     }
-    SceUInt timeout = 500000; /* Half a second, within the callback wait. */
-    u32 bits; /* The first reply tells us which cleanup path took effect. */
-    /* A parked MP3 keeps its resources. On timeout leave the live worker
-     * alone too. Main sends STOP in both cases when the system returns. */
-    if (sceKernelWaitEventFlag(events, AUDIO_PARKED | AUDIO_FINISHED | AUDIO_FAILED,
-                               PSP_EVENT_WAITOR, &bits, &timeout) < 0 ||
-        (bits & AUDIO_PARKED)) return;
-    /* A different format or an already finished song can close now. */
-    mp3_shutdown();
+    /* A slow old worker still owns its decoder. The ordinary replacement
+     * path in mp3_update will start the song when that worker finishes. */
+    if (retiring) state = PLAYBACK_LOADING;
+    /* Otherwise start the same path now without copying it over itself. */
+    else start_worker();
+}
+```
+
+</details>
+
+### [`psp_request_exit`](../src/lib/init_subsystems/psp_callbacks.c#L244)
+
+The callback may arrive during a frame. Writing one twice still leaves one request for the owner of the files and audio threads. Main checks it before starting another frame.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+void psp_request_exit(void) {
+    atomic_store(&exit_requested, 1);
 }
 ```
 

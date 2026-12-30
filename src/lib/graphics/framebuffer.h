@@ -1,8 +1,12 @@
 /**
  * @file framebuffer.h
+ * Music labels use framebuffer_music() with a width in seven-pixel steps.
+ * Keep the original filename for playback and pass only a display copy.
+ *
  * @brief Draw a complete picture for the LCD, one layer at a time.
  *
- * For a prompt, pass an action to framebuffer_button(). A listener
+ * For a wide Settings row, use framebuffer_binding().
+ * For a compact prompt, pass an action to framebuffer_button(). A listener
  * who confirms with Circle then sees that key on the correct screen.
  * Use framebuffer_icon() for symbols independent of button choices.
  *
@@ -27,6 +31,8 @@
  * Row 256 is the first unused row in each margin. A and B name
  * physical locations. Front and back describe their
  * current jobs. A swap changes the jobs while both sheets stay put.
+ * Use framebuffer_strip() to reveal a fill, choose a spinner frame or
+ * repeat a narrow tile. Both calls borrow existing theme textures.
  * Call framebuffer_background() before drawing any labels. A switch
  * from Browse to Now Playing reuses two texture pages after buffer B.
  * The renderer keeps the original rows in RAM until shutdown. The
@@ -34,6 +40,9 @@
  * For a START menu, draw the tab first, then the menu header and rows.
  * The menu has its own page so these calls leave the tab images in place.
  * A zero result asks you to use a fill and the default text colors.
+ *
+ * After a theme job, give framebuffer_install_theme() the new sheet
+ * between frames. The next draw shows the new pixels with no file reads.
  *
  * Initialize the graphics system once. For a changed screen, begin a frame,
  * draw the background, add images and text, then swap the two screen
@@ -44,6 +53,7 @@
 #pragma once
 
 #include "texture.h"
+#include "theme_cache.h"
 #include "input/controls.h"
 
 /** Visible columns and rows. Clip screen coordinates against these limits. */
@@ -62,7 +72,7 @@
  * A missing file leaves the built-in Classic colors in place. Folder
  * variants and all other icons always use their own picture colors. */
 typedef enum theme_color {
-#define COLOR(name, fallback) COLOR_##name,
+#define COLOR(name, fallback, digits) COLOR_##name,
 #include "themes/classic/colors.def"
 #undef COLOR
 	COLOR_COUNT
@@ -75,7 +85,7 @@ extern const unsigned int *theme_colors;
  * only the renderer needs the installed file names and row counts. */
 typedef enum theme_background {
 #define TAB(name, prefix, large, small)
-#define BACKGROUND(name, tab, page, top, width, height) BACKGROUND_##name,
+#define BACKGROUND(name, tab, page, left, top, width, height) BACKGROUND_##name,
 #include "themes/classic/backgrounds.def"
 #undef TAB
 #undef BACKGROUND
@@ -105,6 +115,24 @@ typedef enum theme_background {
 int framebuffer_background(ThemeBackground background, int x, int y);
 
 /**
+ * @brief Reveal a meter, select an animation frame or repeat a theme tile.
+ *
+ * Call on main during a frame, after the tab header. For example, to
+ * show the third spinner frame skip 26 columns and request 13. To fill
+ * the empty screen request 480 columns from the 32-column tile. The
+ * renderer repeats the tile from its beginning whenever it runs out.
+ * The caller owns no pixels and must never keep a pointer to a live sheet.
+ *
+ * @param background Name in backgrounds.def, with the active tab or MENU as owner.
+ * @param x Left screen column in pixels.
+ * @param y Top screen row in pixels.
+ * @param offset First column within this drawing, counting from zero.
+ * @param width Width on screen, from 0 to 480 pixels. Height comes from the PNG.
+ * @return One for a submitted draw or empty width, zero for invalid or absent artwork.
+ */
+int framebuffer_strip(ThemeBackground background, int x, int y, int offset, int width);
+
+/**
  * @brief Show the listener which physical button performs an action.
  *
  * Supply the role even when its default key looks obvious. A menu over
@@ -115,6 +143,20 @@ int framebuffer_background(ThemeBackground background, int x, int y);
  * @param y Center row on the LCD, in pixels.
  */
 void framebuffer_button(ControlRole role, int x, int y);
+
+/**
+ * @brief Draw a live assignment with room for the widest key.
+ *
+ * Use inside Settings between beginning and presenting the frame. Allow
+ * eight text cells for START and use the current row color for fallback
+ * text. The binding and its picture stay owned by the player.
+ * @param role Action to look up on the main thread.
+ * @param x Center column in pixels.
+ * @param y Center row in pixels.
+ * @param color Normal or selected text color from the theme.
+ */
+void framebuffer_binding(ControlRole role, int x, int y, unsigned int color);
+
 
 /** Turn each row of the desktop packing map into a C name. For example,
  * ICON(CROSS, ...) becomes ICON_CROSS. The two # signs join the pieces.
@@ -287,6 +329,22 @@ void framebuffer_draw_region(int x, int y, const TextureRegion *region);
  * @param color Color to use for the letters, as returned by framebuffer_rgb().
  */
 void framebuffer_text(int x, int y, const char *text, unsigned int color);
+/**
+ * @brief Fit a music title, artist or display filename beside the badges.
+ *
+ * Call on main while drawing a frame. A width of 35 steps fits seventeen
+ * Japanese characters and one Latin letter. The shared texture owns the
+ * resulting dots. The caller can reuse the string immediately after drawing.
+ *
+ * @param x Nonnegative left edge in screen pixels.
+ * @param y Top of an eight-pixel letter. Wide text also uses three pixels on each side vertically.
+ * @param text Borrowed UTF-8 display string ending in zero.
+ * @param cells Maximum width in seven-pixel steps.
+ * @param color Theme color, including the selected row color if appropriate.
+ * @param bold One for a heavier ASCII title, zero for ordinary rows.
+ */
+void framebuffer_music(int x, int y, const char *text, int cells, unsigned int color, int bold);
+
 
 /**
  * @brief Draw a full header with a single highlighted tab.
@@ -303,3 +361,14 @@ void framebuffer_text(int x, int y, const char *text, unsigned int color);
  * @return 1 if drawn, 0 for invalid geometry or missing theme pages.
  */
 int framebuffer_tab_header(ThemeBackground header, int left, int width);
+
+/**
+ * @brief Accept one validated replacement from the file worker.
+ *
+ * Call on main before beginning a new frame. For example, a fresh
+ * Browse strip replaces that tab's RAM copy until shutdown. The next
+ * draw uploads it, even when the listener has stayed in Settings.
+ * @param sheet Page number returned with the worker's pixels.
+ * @param packed Non-NULL aligned data. Never free or reuse it after this call.
+ */
+void framebuffer_install_theme(ThemeSheet sheet, unsigned char *packed);

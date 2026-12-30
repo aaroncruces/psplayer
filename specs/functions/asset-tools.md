@@ -3,13 +3,16 @@
 [Function index](README.md)
 
 Read [build](#build) first to follow a normal build. It packs the
-[Classic artwork](../../src/themes/classic/) and copies missing settings.
+[artwork folders](../../src/themes/)
+separately. Each call to [prepare](#prepare) receives a different folder.
+The same map puts Cross at (0, 0) in every design. Each design supplies
+its own pixels and text colors. The builder also copies missing settings.
 The standalone Bash converter lets you try a single texture in `tmp/`.
 Its one named function prints help.
 
 ## `scripts/runtime_assets.py`
 
-### [`digest`](../../scripts/runtime_assets.py#L21)
+### [`digest`](../../scripts/runtime_assets.py#L24)
 
 Read a file and return its SHA-256 digest as text. Content comparisons let the
 installer recognize a local edit even when the filename stays the same.
@@ -24,7 +27,7 @@ def digest(path):
 
 </details>
 
-### [`texture`](../../scripts/runtime_assets.py#L25)
+### [`texture`](../../scripts/runtime_assets.py#L28)
 
 One 32 × 20 key uses 640 pixels. Require exactly that shape before
 asking ImageMagick for the four channels of each pixel. A picture with
@@ -87,13 +90,14 @@ def texture(source, edges, width, height):
 
 </details>
 
-### [`backgrounds`](../../scripts/runtime_assets.py#L62)
+### [`backgrounds`](../../scripts/runtime_assets.py#L65)
 
-The desktop groups eleven [source PNGs](../../src/themes/classic/backgrounds/)
-into three files. For example, both the highlight and the player body
+The desktop groups twenty-two [source PNGs](../../src/themes/classic/backgrounds/)
+into four files. For example, both the highlight and the player body
 start at row zero of A, each in its own tab file. Adding a second
-Browse picture at row zero would overwrite the highlight, so the packer
-rejects that change. It also checks each page's row limit and makes
+Browse picture at (0, 0) would overwrite the highlight, so the packer
+rejects that change. Beside Play on player B, column 108 is safe because
+Play ends at 107. Moving the fill left to 107 overlaps one pixel. It also checks each page's row limit and makes
 sure every declared row has artwork before passing the strips to
 [pack_background](#pack_background).
 
@@ -105,11 +109,11 @@ def backgrounds(theme):
     """Group PNGs by tab and destination, checking that each fits its page.
 
     A Browse row can share a VRAM address with a player row. Within
-    the same tab and page each row belongs to exactly one source.
+    the same tab and page two pictures can share rows but never pixels.
     The shorter file for Browse ends at row 152, even though the GPU
     uses a full 256-row texture when drawing it.
     """
-    layout = theme / "backgrounds.def"
+    layout = LAYOUT / "backgrounds.def"
     pages = {}
     names = set()
     for line in layout.read_text().splitlines():
@@ -125,26 +129,30 @@ def backgrounds(theme):
                         raise ValueError(f"Repeated background tab in {line}")
                     pages[tab, page] = (filename, rows, {}, set())
         elif line.startswith("BACKGROUND("):
-            name, tab, page, top, width, height = (part.strip() for part in line[11:-1].split(","))
-            top, width, height = int(top), int(width), int(height)
+            name, tab, page, left, top, width, height = (part.strip() for part in line[11:-1].split(","))
+            left, top, width, height = map(int, (left, top, width, height))
             slot = tab, int(page)
             if slot not in pages:
                 raise ValueError(f"Unknown background page in {line}")
             _, limit, strips, used = pages[slot]
             source = theme / "backgrounds" / (name.lower() + ".png")
             rows = range(top, top + height)
-            if (not rows or top < 0 or top + height > limit or not 0 < width <= 480 or
-                    used.intersection(rows) or source in names):
+            # Shared rows save space beside narrow controls. Compare the
+            # open intervals on both axes. Two edges may meet at x=108.
+            if (not rows or top < 0 or top + height > limit or left < 0 or
+                    width <= 0 or left + width > 512 or source in names or
+                    any(left < x + w and x < left + width and top < y + h and y < top + height
+                        for x, y, w, h in strips.values())):
                 raise ValueError(f"Invalid or overlapping strip in {line}")
             names.add(source)
             used.update(rows)
-            strips[source] = top, width, height
+            strips[source] = left, top, width, height
     if not pages:
         raise ValueError(f"No backgrounds in {layout}")
 
     assets = {}
     for filename, rows, strips, used in pages.values():
-        path = Path("classic") / filename
+        path = Path(theme.name) / filename
         if path in assets or len(used) != rows:
             raise ValueError(f"Repeated filename or unused rows in {filename}")
         assets[path] = pack_background(filename, rows, strips)
@@ -153,7 +161,7 @@ def backgrounds(theme):
 
 </details>
 
-### [`pack_background`](../../scripts/runtime_assets.py#L112)
+### [`pack_background`](../../scripts/runtime_assets.py#L119)
 
 Follow the player's 60 × 5 volume track. Row 251 starts at byte
 257,024 of `now_playing_a.rgb565`. Only the first 120 bytes of the row
@@ -174,14 +182,14 @@ def pack_background(filename, rows, strips):
     """
     key = hashlib.sha256(Path(__file__).read_bytes())
     for source, rect in strips.items():
-        key.update(struct.pack("<3H", *rect))
+        key.update(struct.pack("<4H", *rect))
         key.update(digest(source).encode())
     atlas = CACHE / (key.hexdigest() + "." + filename)
     if atlas.exists():
         return atlas
 
     page = bytearray(512 * rows * 2)
-    for source, (top, width, height) in strips.items():
+    for source, (left, top, width, height) in strips.items():
         size = subprocess.check_output(["magick", "identify", "-format", "%wx%h", source])
         if size != f"{width}x{height}".encode():
             raise ValueError(f"{source} must be one {width}x{height} PNG")
@@ -194,7 +202,7 @@ def pack_background(filename, rows, strips):
             # Red occupies the lowest five bits, green the middle six.
             # The PSP reads the low byte of each 16-bit word first.
             word = (r >> 3) | ((g >> 2) << 5) | ((b >> 3) << 11)
-            struct.pack_into("<H", page, ((top + y) * 512 + x) * 2, word)
+            struct.pack_into("<H", page, ((top + y) * 512 + left + x) * 2, word)
     with tempfile.TemporaryDirectory(dir=CACHE) as temp:
         packed = Path(temp) / filename
         packed.write_bytes(page)
@@ -204,7 +212,7 @@ def pack_background(filename, rows, strips):
 
 </details>
 
-### [`colors`](../../scripts/runtime_assets.py#L149)
+### [`colors`](../../scripts/runtime_assets.py#L156)
 
 Change `browse_ink` to `AA33FF` in the desktop INI. The first
 four bytes of the [table](../../src/themes/classic/colors.def) become
@@ -212,31 +220,35 @@ four bytes of the [table](../../src/themes/classic/colors.def) become
 reads the table once, so moving the selection only picks a different
 entry. An omitted key keeps its Classic value. Malformed RGB stops
 the build before it can install an unreadable theme. None of these
-bytes participate in drawing either folder icon.
+bytes participate in drawing either folder icon. When the map asks for
+eight digits, the last pair sets opacity. For example, Classic's
+`menu_dim = 00000080` gives black at 128 out of 255. Leaving out that
+last pair causes an error. The PSP checks the same length on rebuild.
 
 <details>
 <summary>Read the full function</summary>
 
 ```python
-def colors(theme, config):
-    """Pack only the text and live meter colors in the order C reads them.
+def colors(config):
+    """Pack the text, overlay and fallback colors in the order C reads them.
 
     An RGB value like 1673D8 becomes bytes 16 73 D8 FF. The PSP reads
     them as 0xffd87316. A missing setting keeps that role's default.
-    This small table lives in main RAM and never changes an icon.
+    The overlay 00000080 ends with byte 80 for half opacity. This small
+    table lives in main RAM and never changes an icon.
     """
     table = bytearray()
-    for line in (theme / "colors.def").read_text().splitlines():
+    for line in (LAYOUT / "colors.def").read_text().splitlines():
         if not line.startswith("COLOR("):
             continue
-        name, default = (field.strip() for field in line[6:-1].split(","))
+        name, default, digits = (field.strip() for field in line[6:-1].split(","))
         rgb = config.get("colors", name, fallback=None)
         if rgb is None:
             table.extend(int(default, 16).to_bytes(4, "little"))
-        elif len(rgb) == 6 and all(c in "0123456789abcdefABCDEF" for c in rgb):
-            table.extend(bytes.fromhex(rgb + "ff"))
+        elif len(rgb) == int(digits) and all(c in "0123456789abcdefABCDEF" for c in rgb):
+            table.extend(bytes.fromhex(rgb + ("ff" if digits == "6" else "")))
         else:
-            raise ValueError(f"{name} must be six hexadecimal digits (RRGGBB)")
+            raise ValueError(f"{name} must have {digits} hexadecimal digits")
     packed = CACHE / (hashlib.sha256(table).hexdigest() + ".rgba8888")
     if not packed.exists() or packed.read_bytes() != table:
         packed.write_bytes(table)
@@ -245,7 +257,11 @@ def colors(theme, config):
 
 </details>
 
-### [`prepare`](../../scripts/runtime_assets.py#L174)
+### [`prepare`](../../scripts/runtime_assets.py#L182)
+
+Install the original PNGs and INI alongside the packed files so a listener
+can edit them on the card. The PSP converter uses PNG. A designer working
+with a BMP icon gets a PNG copy without changing the original artwork.
 
 Follow the [Classic map](../../src/themes/classic/icons.def) from top to
 bottom. Cross starts at byte zero of `buttons.rgba4444`. Play starts
@@ -271,14 +287,16 @@ For the third sheet, try the highlighted VORBIS badge. It begins at
 (26, 60), so its file offset is (60 × 64 + 26) × 2 = 7,732 bytes.
 Its final row is 69. The sheet now needs 128 rows to fit the whole image.
 A row advances 128 bytes in the file and in video memory. This is the
-only icon sheet that keeps its packed stride during upload.
+only icon sheet that keeps its packed stride during upload. The builder
+requires each design's `theme.ini` even if all the PNGs are present. Leaving
+out an optional color still uses that color's built-in value.
 
 <details>
 <summary>Read the full function</summary>
 
 ```python
-def prepare():
-    """Collect the Classic textures and the foreground colors for both tabs.
+def prepare(theme):
+    """Collect one theme's pictures and foreground colors for every tab.
 
     Read the same rectangles C uses for drawing. The desktop stores rows
     tightly. Only the first two sheets use the hidden columns. The third
@@ -286,14 +304,14 @@ def prepare():
     Changing one source image, the map or this converter invalidates the
     cached file. The build lock keeps two callers from publishing at once.
     """
-    theme = THEMES / "classic"
-    layout = theme / "icons.def"
+    layout = LAYOUT / "icons.def"
     # This choice belongs to the theme author. Older designs without
     # an edge setting keep the opacity supplied by their PNGs.
     settings = theme / "theme.ini"
     config = configparser.ConfigParser(interpolation=None)
-    if settings.exists():
-        config.read_string(settings.read_text(), source=str(settings))
+    # Every design needs its own definition. The image sizes still come
+    # from Classic so a second design cannot accidentally shift a row.
+    config.read_string(settings.read_text(), source=str(settings))
     edges = config.get("icons", "edges", fallback="smooth")
     if edges not in ("sharp", "crisp", "smooth"):
         raise ValueError(f"{settings}: [icons] edges must be sharp, crisp or smooth")
@@ -340,7 +358,7 @@ def prepare():
         inputs[page].append((u, v, width, height, found[0]))
         keys[page].update(digest(found[0]).encode())
     assets = backgrounds(theme)
-    assets[Path("classic/colors.rgba8888")] = colors(theme, config)
+    assets[Path(theme.name) / "colors.rgba8888"] = colors(config)
     for page, filename in enumerate(names):
         # Each file stores its own packed row width. Only the two margin
         # pages gain a 512-pixel stride when uploaded to the PSP.
@@ -364,13 +382,26 @@ def prepare():
                 packed = Path(temp) / filename
                 packed.write_bytes(pixels)
                 packed.replace(atlas)
-        assets[Path("classic") / filename] = atlas
+        assets[Path(theme.name) / filename] = atlas
+    # Ship the editable sources alongside the first-frame fallback.
+    # The PSP reader handles PNG. Convert any desktop BMP once here.
+    for source in [settings, *theme.glob("backgrounds/*.png"), *theme.glob("icons/*.png"),
+                   *theme.glob("icons/*.bmp")]:
+        if not source.is_file():
+            continue
+        relative = source.relative_to(THEMES)
+        if source.suffix == ".bmp":
+            relative = relative.with_suffix(".png")
+            target = CACHE / (digest(source) + ".png")
+            subprocess.run(["magick", source, "png32:" + str(target)], check=True)
+            source = target
+        assets[relative] = source
     return assets
 ```
 
 </details>
 
-### [`install`](../../scripts/runtime_assets.py#L265)
+### [`install`](../../scripts/runtime_assets.py#L286)
 
 Compare the destination with the previous installation manifest. If the bytes have
 changed locally, leave them alone. Only a matching old digest authorizes removal
@@ -414,28 +445,71 @@ def install(assets, destination):
 
 </details>
 
-### [`build`](../../scripts/runtime_assets.py#L297)
+### [`build`](../../scripts/runtime_assets.py#L318)
+
+Adding a new design like `schwarzwalder_black` adds another call to
+[prepare](#prepare). Collect all folders in one map before installing.
+Otherwise the installer would see the first design as stale when copying
+the next one and could remove the first set of unedited drawings.
 
 The same installer handles editable language files and theme assets in
 both output directories. For example, a new Spanish dictionary replaces
 an untouched copy while an edited copy stays in place. Files under
 store are personal choices. Copy those only when missing.
 
+The language folder holds the packed font and both dictionaries. An older
+build may still have a customized `languages/es.ini`. The installer removes
+only unchanged managed files from that directory and copies surviving
+edits into `language/dictionary/` if there is no newer copy there.
+
 <details>
 <summary>Read the full function</summary>
 
 ```python
 def build(directories):
-    assets = None if os.getenv("PSPLAYER_SKIP_THEME_PREPARE") == "1" else prepare()
+    # Install all folders in one pass. Separate calls to install would
+    # treat the first design as obsolete while copying the second one.
+    assets = None
+    if os.getenv("PSPLAYER_SKIP_THEME_PREPARE") != "1":
+        assets = prepare(LAYOUT)
+        # A new theme uses the shared layout and its own palette. Keep
+        # the same folder restrictions as the PSP. The old default name
+        # is an alias for Classic and cannot be selected separately.
+        for folder in sorted(THEMES.iterdir()):
+            if folder == LAYOUT or not folder.is_dir():
+                continue
+            if folder.name in ("default", "temporal") or not re.fullmatch(r"[A-Za-z0-9_-]{1,31}", folder.name):
+                raise ValueError(f"Invalid theme directory: {folder}")
+            assets.update(prepare(folder))
     for root in map(Path, directories):
         if not root.resolve().is_relative_to(Path.cwd()) or root.resolve() == Path.cwd():
             raise ValueError("Build directories must be inside the checkout")
         if assets is not None:
             install(assets, root / "themes")
-        # Ship the same editable phrases on PSPLink and Memory Stick.
-        # The installer preserves any dictionary the listener customized.
-        install({Path(lang + ".ini"): Path("src/languages") / (lang + ".ini")
-                 for lang in ("en", "es")}, root / "languages")
+        # Retire only files installed by the old layout. Preserve a
+        # listener's edited copy, including when the new location has
+        # already been customized separately. Never follow a directory link.
+        legacy = root / "languages"
+        language = root / "language"
+        if legacy.is_dir() and not legacy.is_symlink():
+            install({}, legacy)
+            if not any(legacy.iterdir()):
+                legacy.rmdir()
+        assets_by_name = {Path("fonts/shinonome14.bin"): Path("src/fonts/shinonome14.bin")}
+        for code in ("en", "es"):
+            name = code + ".ini"
+            relative = Path("dictionary") / name
+            old = legacy / name
+            target = language / relative
+            # A surviving old INI was never managed or has local edits.
+            # Copy it once so future builds protect the new edit as well.
+            if (old.is_file() and not target.exists() and
+                    old.resolve() == root.resolve() / "languages" / name and
+                    target.resolve() == root.resolve() / "language" / relative):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(old, target)
+            assets_by_name[relative] = Path("src/languages") / name
+        install(assets_by_name, language)
         for template in Path("src/store").glob("*.ini"):
             target = root / "store" / template.name
             if not target.exists():

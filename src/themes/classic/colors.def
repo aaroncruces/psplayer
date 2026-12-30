@@ -1,13 +1,17 @@
-/* Labels, meter fills and the empty player. Each line gives a theme.ini key
- * and Classic's fallback in the PSP's 0xAABBGGRR order. The packer
- * converts the author's ordinary RRGGBB values to this same order. */
-COLOR(BROWSE_INK,       0xff453327)
-COLOR(BROWSE_MUTED,     0xff796756)
-COLOR(BROWSE_ACCENT,    0xffd87316)
-COLOR(BROWSE_SELECTED,  0xffffffff)
-COLOR(PLAYER_INK,       0xff392817)
-COLOR(PLAYER_MUTED,     0xff776757)
-COLOR(PLAYER_ACCENT,    0xffce6511)
-COLOR(PLAYER_BUTTON,    0xffffffff)
-COLOR(PROGRESS_LIGHT,   0xffec933b)
-COLOR(PLAYER_EMPTY,     0xffffffff)
+/* Name, fallback in PSP 0xAABBGGRR order and required INI digit count.
+ * Text is always opaque. Overlay authors append an opacity byte to
+ * RRGGBB. The tab transition gets its changing opacity from the clock. */
+COLOR(BROWSE_INK,       0xff453327, 6)
+COLOR(BROWSE_MUTED,     0xff796756, 6)
+COLOR(BROWSE_ACCENT,    0xffd87316, 6)
+COLOR(BROWSE_SELECTED,  0xffffffff, 6)
+COLOR(PLAYER_INK,       0xff392817, 6)
+COLOR(PLAYER_MUTED,     0xff776757, 6)
+COLOR(PLAYER_ACCENT,    0xffce6511, 6)
+COLOR(PLAYER_BUTTON,    0xffffffff, 6)
+COLOR(PROGRESS_LIGHT,   0xffec933b, 6)
+COLOR(PLAYER_EMPTY,     0xffffffff, 6)
+COLOR(MENU_DIM,         0x80000000, 8)
+COLOR(MENU_SHADOW,      0x50000000, 8)
+COLOR(FADE,             0xff000000, 6)
+COLOR(HOLD_DIM,         0x70000000, 8)

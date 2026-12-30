@@ -6,7 +6,7 @@ This small user module imports the guard only after it starts. It stays
 in memory until the player withdraws the call at exit. PSPLink can
 provide that same import before launching the listening player.
 
-### [`module_start`](../src/codecs/guard.c#L27)
+### [`module_start`](../src/modules/system/guard.c#L27)
 
 The standalone player has slots for the power and sound calls. A copied startup message points to that pair. Only after the loader succeeds can the power callback borrow the user call.
 
@@ -23,7 +23,7 @@ int module_start(SceSize args, void *argp) {
 }
 ```
 
-### [`module_stop`](../src/codecs/guard.c#L47)
+### [`module_stop`](../src/modules/system/guard.c#L47)
 
 The card launcher gives this adapter back first. The kernel service answering its calls must remain loaded until then.
 

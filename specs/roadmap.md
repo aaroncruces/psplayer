@@ -3,7 +3,7 @@
 The [first Classic theme definition](theme-design.md#classic-theme-definition)
 keeps the layout fixed. Authors can replace pictures and colors. The listener
 [approved the song rows](003-playback-tests.md#browse-song-artwork) on
-the PSP-3000. Supporting additional theme folders remains a separate step.
+the PSP-3000. The player now lists installed theme folders in Settings.
 
 Keep a playable build at each iteration. Pick the next change by what
 would most improve listening on a real PSP. Use the [checklist](../TODO.md)
@@ -45,7 +45,36 @@ existing PSPLink connection before requesting one for a hardware test.
 3. [Refresh albums and playlists at startup](library-refresh.md) on the file worker. Approved on PSP-3000. Reuse the last good index while scanning. Show progress in the footer alongside artwork preparation. Defer Genres, Artists and All Songs.
 4. Load a plain text [`store/controls.ini`](controls.md#editing-the-controls) using the same editing workflow as the dictionaries. Keep the existing controls as defaults and the button prompts accurate. Japanese assignments approved on PSP-3000.
 5. [Stabilize HOLD](003-device-status.md#listening-with-hold) when a light touch briefly changes the reported position in either direction. The PSP-3000 listener reported no flicker. Firmer pressure could still unlock.
-6. The listener confirmed [HOLD-to-POWER protection](hold-guard.md). The [power lock test](003-device-status.md#defer-a-power-press-during-audio-cleanup) failed on real wake. Check [Wake 3](003-device-status.md#wake-3--restart-from-zero) with MP3 firmware cleanup deferred. Isolate the wake failure before the configurable delay and locked volume keys. Track the [inactive PSPLink code loss](003-device-status.md#sleep-with-the-player-loaded-and-never-started) separately.
+6. Keep [Wake 8](003-device-status.md#wake-8--half-a-second-after-each-initialization) and saved-time resume. Further suspend and wake investigation is [deferred](../TODO.md#investigations). The first-launch POWER crash is still open.
+7. [Organize loadable modules](architecture.md#where-to-find-loadable-modules) by responsibility under `src/modules/`. Keep the installed filenames and verify both launch modes in the [checklist](../TODO.md#active-work-on-the-existing-player).
 
-Keep the [checklist](../TODO.md) for later refinements such as manual
-reordering, seeking and a remapping screen. Video comes later.
+## Next listening features
+
+The listener confirmed [embedded MP3 front covers](006-artwork.md#verification)
+in Now Playing on PSP-3000. Folder covers still take priority.
+
+[Japanese music labels](japanese.md) are visible in Now Playing and Browse
+on the listener's PSP-3000. The PSPLink check also covered Song information.
+The file worker now loads the external Japanese pack on first use.
+Future writing systems can share the same on-demand approach.
+
+1. [Remap buttons in Settings](controls.md#remapping-buttons) and save the same `store/controls.ini` on exit. The editor swaps occupied buttons within each group. Approved on PSP-3000.
+2. [Refresh the cache from Settings](cache-rebuild.md), including conversion of Classic PNGs and [resource checks](integrity.md). Approved on PSP-3000. [Required files at launch](integrity.md#required-at-launch) include English, Classic and all local modules. [Dark Mode](theme-design.md#dark-mode) uses the same checks and a separate cache.
+3. Choose an [installed theme](../TODO.md#themes-and-rendering) in Settings, apply it immediately and restore it after restart. Approved on PSP-3000. Classic remains the default.
+4. Use [Exit in START or Settings](controls.md#leaving-yapmp). Both approved on PSP-3000. The listener also approved the physical HOME prompt and saved choices in [standalone v0.3](functions/settings.md#v03-on-the-psp).
+5. Build the [reusable audio test collection](#audio-test-collection-and-pc-tools) before closing the remaining [audio compatibility gaps](007-formats.md).
+
+Leave [song thumbnails inside folders](../TODO.md#album-artwork) for a
+later release. Check the cost of loading visible rows while scrolling and
+playing music before committing more RAM to pictures.
+
+Defer [analog stick seeking](../TODO.md#playback-controls-and-modes) and
+[manual playlist reordering](../TODO.md#files-and-library-1) to a later release.
+Video comes later.
+
+## Audio test collection and PC tools
+
+- **Reusable playback test folder.** Extend [the existing format tests](../tests/fixtures/README.md#private-format-comparison) with several songs and comparable versions of each excerpt. Vary the file extension, container, codec, profile and bitrate. Include constant and variable bitrates, 44.1 and 48 kHz, mono and stereo, and different bit depths where supported. Use the same folder in PPSSPP and on the PSP.
+- **PC audio converter for ATRAC3plus.** Build on the [atracdenc workflow](atrac-playback.md#reproduce-the-comparison) to convert songs or whole folders to PSP-compatible `.at3` or `.oma` files. Share one conversion engine across a command-line interface, desktop GUI and local web UI. Include its output in the playback test folder.
+
+Track both projects in the [checklist](../TODO.md#audio-test-collection-and-pc-tools).

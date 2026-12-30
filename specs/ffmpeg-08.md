@@ -9,9 +9,9 @@ module. Opening the folder alone never loads FFmpeg.
 
 Thanks to **RNB_PSP** for PSP Music Center and its 2011 FFmpeg port,
 and to **Fabrice Bellard and the [FFmpeg developers](https://github.com/FFmpeg/FFmpeg)**.
-See the [notice](../src/codecs/licenses/ffmpeg.txt) shipped beside the player.
+See the [notice](../src/modules/codecs/licenses/ffmpeg.txt) shipped beside the player.
 
-The [adapter](../src/codecs/ffmpeg.c) and [build rules](../src/codecs/ffmpeg.mk)
+The [adapter](../src/modules/codecs/ffmpeg.c) and [build rules](../src/modules/codecs/ffmpeg.mk)
 use [FFmpeg 0.8.2](../src/third_party/ffmpeg-0.8.2/). The SDK builds
 three static libraries under `.build/ffmpeg-0.8.2/`. Only `codecs/ffmpeg.prx`
 links those libraries. The normal EBOOT and PSPLink packages use identical
@@ -413,7 +413,7 @@ int audio_uses_ffmpeg(AudioFormat format) {
 
 </details>
 
-### [`module_start`](../src/codecs/ffmpeg.c#L273)
+### [`module_start`](../src/modules/codecs/ffmpeg.c#L273)
 
 The worker passes a slot for a function address. Register the compiled file readers and decoders once, even when the next song uses a different decoder. A wrong interface version leaves the slot untouched.
 
@@ -436,7 +436,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`ffmpeg_command`](../src/codecs/ffmpeg.c#L237)
+### [`ffmpeg_command`](../src/modules/codecs/ffmpeg.c#L237)
 
 Save the caller’s PSP global pointer before touching the module’s variables. When Open fails partway, Close still returns the packet and file. The player regains its own pointer on every return.
 
@@ -472,7 +472,7 @@ static int ffmpeg_command(CodecCommand command, const char *path, unsigned int s
 
 </details>
 
-### [`ffmpeg_open`](../src/codecs/ffmpeg.c#L123)
+### [`ffmpeg_open`](../src/modules/codecs/ffmpeg.c#L123)
 
 Open file:ms0:/ as a local path, require one audio stream and check its clock. If a recording needs a decoder left out of this build, fail before opening a speaker channel.
 
@@ -515,7 +515,7 @@ static int ffmpeg_open(const char *path, unsigned int second) {
 
 </details>
 
-### [`ffmpeg_next`](../src/codecs/ffmpeg.c#L61)
+### [`ffmpeg_next`](../src/modules/codecs/ffmpeg.c#L61)
 
 A packet and a decoder frame can have different lengths. Save the byte offset after each frame. The MPEG reader can report an I/O error at the last byte. Only advance if the file position and device status confirm a clean end.
 
@@ -576,7 +576,7 @@ static int ffmpeg_next(void) {
 
 </details>
 
-### [`ffmpeg_sample`](../src/codecs/ffmpeg.c#L165)
+### [`ffmpeg_sample`](../src/modules/codecs/ffmpeg.c#L165)
 
 A 32-bit integer needs its high half. Floating point 0.5 gives 16,384. Clamp positive full scale to 32,767 to prevent a loud positive sample wrapping into a negative one.
 
@@ -601,7 +601,7 @@ static int16_t ffmpeg_sample(unsigned int index) {
 
 </details>
 
-### [`ffmpeg_read`](../src/codecs/ffmpeg.c#L189)
+### [`ffmpeg_read`](../src/modules/codecs/ffmpeg.c#L189)
 
 Two AC-3 frames supply three speaker banks. The middle bank joins 512 pairs from each frame. A shorter final bank passes its true count back to the output worker.
 
@@ -647,7 +647,7 @@ static int ffmpeg_read(int16_t *out) {
 
 </details>
 
-### [`module_stop`](../src/codecs/ffmpeg.c#L295)
+### [`module_stop`](../src/modules/codecs/ffmpeg.c#L295)
 
 A live song still needs its heap. Refuse to stop until Close has returned the file and decoder, then let PSPLink or the normal loader reclaim the module.
 
@@ -667,7 +667,7 @@ int module_stop(SceSize args, void *argp) {
 
 </details>
 
-### [`checkFallbackFile`](../tests/ppsspp-navigation.mjs#L1370)
+### [`checkFallbackFile`](../tests/ppsspp-navigation.mjs#L1475)
 
 Press Cross on a 12-second track in Browse. The [test launcher](../scripts/ppsspp-test.sh)
 puts that file alone on a private emulator card and decodes it on the host

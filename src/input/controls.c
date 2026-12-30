@@ -2,10 +2,16 @@
  * @file controls.c
  * @brief Translate the PSP buttons into actions for one turn of the player.
  *
+ * The file worker checks the saved map separately using a private
+ * trial array. A conflict shows a filename in Settings. Only main can
+ * put a map into effect, so a check never undoes a listener's changes.
+ *
  * Main reads store/controls.ini once with controls_load(). For example,
  * set play_pause=SQUARE and stop=CROSS in [now_playing]. The two edits
  * are checked together. The blue button and the input reader then use
- * the very same Square entry until exit. A typo restores this section
+ * the same Square entry. In Settings, assigning Circle transfers Play's
+ * old button to whichever player action used Circle. The menu bindings
+ * keep their own meanings. Normal exit saves both lists together. A typo restores this section
  * alone. Nothing in the drawing or controller loop reopens the file.
  *
  * With the defaults, Square in Files pauses a song. Press Square on Now
@@ -29,6 +35,7 @@
  * The system power switch is handled separately from game controls.
  */
 #include "controls.h"
+#include "files/collections.h"
 #include "state/app_state.h"
 #include <pspctrl.h>
 #include <pspthreadman.h>
@@ -46,6 +53,10 @@
 
 /* Relative to the EBOOT or development PRX, just like display.ini. */
 #define CONTROLS_PATH "store/controls.ini"
+/* A full replacement and the previous copy live beside the original.
+ * Keeping them on one device lets the driver rename a closed file. */
+#define CONTROLS_NEW "store/controls.new"
+#define CONTROLS_OLD "store/controls.bak"
 
 /* An INI value supplies one physical key. Its single PSP bit lets us
  * spot two actions sharing that button with a single mask comparison. */
@@ -89,7 +100,6 @@ static const struct {
     [NAV_TAB_LEFT] = {"tab_left", BUTTON_L},
     [NAV_TAB_RIGHT] = {"tab_right", BUTTON_R},
     [NAV_CONTEXT] = {"context", BUTTON_START},
-    [NAV_EXIT] = {"exit", BUTTON_SELECT},
     [PLAYER_PLAY_PAUSE] = {"play_pause", BUTTON_CROSS},
     [PLAYER_BACK] = {"back", BUTTON_CIRCLE},
     [PLAYER_STOP] = {"stop", BUTTON_SQUARE},
@@ -98,22 +108,29 @@ static const struct {
     [PLAYER_TAB_LEFT] = {"tab_left", BUTTON_L},
     [PLAYER_TAB_RIGHT] = {"tab_right", BUTTON_R},
     [PLAYER_CONTEXT] = {"context", BUTTON_START},
-    [PLAYER_EXIT] = {"exit", BUTTON_SELECT},
 };
 static unsigned char assigned[CONTROL_ROLE_COUNT]; /* One button number per role on main. */
 
+/* Main keeps the accepted launch map for the exit comparison. A role
+ * one past the last real row means ordinary gameplay owns the buttons. */
+static unsigned char loaded[CONTROL_ROLE_COUNT];
+static ControlRole listening = CONTROL_ROLE_COUNT;
+
 /**
- * @brief Offer an editable copy when the application folder has no mapping.
+ * @brief Write the current mapping in the same order as the editable template.
  *
- * Main already attempted to open the file for reading. Append mode on an
- * empty file lets the PSP create it without truncating an existing file.
- * A read-only install still has the same assignments in memory.
+ * At first launch append to a missing file. On exit prepare a separate
+ * replacement. For example, after a swap the player section now says
+ * play_pause=SQUARE and stop=CIRCLE. Both lines use the live table.
+ * @param path Application-relative filename, borrowed until close.
+ * @param mode Append for first use or write for a fresh temporary copy.
+ * @return One only when every line and the final flush succeeded.
  */
-static void write_controls(void) {
+static int write_controls(const char *path, const char *mode) {
     mkdir("store", 0777); /* A directory created for other preferences is fine. */
-    FILE *file = fopen(CONTROLS_PATH, "a");
-    /* The controls already work even when the card cannot store a copy. */
-    if (!file) return;
+    FILE *file = fopen(path, mode);
+    /* A read-only card leaves the current assignments working in RAM. */
+    if (!file) return 0;
     fprintf(file, "; Swap both assignments in a section, then restart YAPMP.\n;"
                   " CROSS CIRCLE SQUARE TRIANGLE UP DOWN LEFT RIGHT L R START SELECT\n");
     /* Each role contributes one line. Write a header at each group boundary. */
@@ -122,9 +139,114 @@ static void write_controls(void) {
         if (i == NAV_CONFIRM) fputs("\n[navigation]\n", file);
         /* Repeated names such as stop now belong to the second section. */
         if (i == PLAYER_PLAY_PAUSE) fputs("\n[now_playing]\n", file);
-        fprintf(file, "%s=%s\n", roles[i].name, buttons[roles[i].standard].name);
+        fprintf(file, "%s=%s\n", roles[i].name, buttons[assigned[i]].name);
     }
-    fclose(file); /* Only the next launch needs this copy. */
+    int failed = ferror(file); /* Closing can report a second, later error. */
+    /* Always close the file before allowing a rename. */
+    return fclose(file) == 0 && !failed;
+}
+
+/**
+ * @brief Keep the original controls until a complete replacement is ready.
+ *
+ * Main runs this once on exit. A change followed by its inverse costs no
+ * write. PSPLink needs an absolute destination, so reuse the cache writer's
+ * path helper. If the second move fails, try to put the old file back.
+ * @return One for a saved or unchanged map, zero on a storage error.
+ */
+int controls_save(void) {
+    /* A plain visit must preserve even a hand-edited file's comments. */
+    if (!memcmp(loaded, assigned, sizeof(loaded))) return 1;
+    /* Do not move the good file after a failed or partial write. */
+    if (!write_controls(CONTROLS_NEW, "w")) return 0;
+    /* Keep one recoverable copy during the switch. Read failure other
+     * than a missing original must leave that original in place. */
+    struct stat info;
+    int exists = stat(CONTROLS_PATH, &info) == 0;
+    /* If the original cannot be inspected, do not risk replacing it. */
+    if (!exists && errno != ENOENT) return 0;
+    /* A new installation might have no previous file to preserve. */
+    if (exists) {
+        remove(CONTROLS_OLD);
+        /* Leave the original where it is if the backup cannot be made. */
+        if (!cache_rename(CONTROLS_PATH, CONTROLS_OLD)) return 0;
+    }
+    /* If installation fails the backup remains useful even if restoring fails. */
+    if (!cache_rename(CONTROLS_NEW, CONTROLS_PATH)) {
+        /* A first save has nothing to restore. */
+        if (exists) cache_rename(CONTROLS_OLD, CONTROLS_PATH);
+        return 0;
+    }
+    /* With the new file in place we no longer need the old mapping. */
+    if (exists) remove(CONTROLS_OLD);
+    memcpy(loaded, assigned, sizeof(loaded));
+    /* A second save without another edit now skips all file work. */
+    return 1;
+}
+
+/**
+ * @brief Remember the action chosen in Settings until a fresh press arrives.
+ *
+ * The previous sample already contains the button that opened the prompt.
+ * Holding it therefore cannot immediately assign it to the chosen row.
+ * @param role Valid action from the highlighted Settings row.
+ */
+void controls_listen(ControlRole role) {
+    listening = role;
+}
+
+/**
+ * @brief Tell the renderer whether game commands are temporarily suspended.
+ *
+ * Even when no button is down, Settings needs to draw the same dialog
+ * until a single key closes it. The sentinel cannot name an actual action.
+ * @return Nonzero while waiting for a button.
+ */
+int controls_listening(void) {
+    return listening != CONTROL_ROLE_COUNT;
+}
+
+/**
+ * @brief Assign a single fresh button and transfer the displaced binding.
+ *
+ * With Circle on Play and Square on Stop, choosing Square for Play gives
+ * Circle to Stop. Navigation still owns its own Circle and Square. A key
+ * unused in this group needs no exchange. Only main reads these arrays.
+ * @param pressed Bits newly down since the last controller sample.
+ * @param down All currently held buttons, including any earlier press.
+ * @return Zero to wait, ACTION_KEPT to cancel or ACTION_REMAPPED after an edit.
+ */
+static unsigned int capture_button(unsigned int pressed, unsigned int down) {
+    int key = -1; /* No game key found yet. Ignore system buttons. */
+    /* Check all twelve keys so a chord cannot choose an arbitrary winner. */
+    for (int i = 0; i < CONTROL_BUTTON_COUNT; ++i) {
+        /* A released key has no claim on this assignment. */
+        if (!(down & buttons[i].bit)) continue;
+        /* Wait for a clean press after a chord or a held opening button. */
+        if (key >= 0 || !(pressed & buttons[i].bit)) return 0;
+        key = i;
+    }
+    /* A volume adjustment, for example, leaves the dialog open. */
+    if (key < 0) return 0;
+    int role = listening;
+    listening = CONTROL_ROLE_COUNT; /* Consume this press even on cancellation. */
+    int old = assigned[role];
+    /* The existing key doubles as Cancel so Back can itself be remapped. */
+    if (old == key) return ACTION_KEPT;
+    int first = role < PLAYER_PLAY_PAUSE ? NAV_CONFIRM : PLAYER_PLAY_PAUSE;
+    int end = first == NAV_CONFIRM ? PLAYER_PLAY_PAUSE : CONTROL_ROLE_COUNT;
+    /* A validated group has at most one previous owner. Never search the
+     * other group, where the same button is allowed to do another job. */
+    for (int i = first; i < end; ++i) {
+        /* Give the old key to the displaced action before leaving the loop. */
+        if (assigned[i] == key) {
+            assigned[i] = old;
+            break;
+        }
+    }
+    assigned[role] = key;
+    /* The next frame and the next controller reading see the same map. */
+    return ACTION_REMAPPED;
 }
 
 /**
@@ -133,23 +255,26 @@ static void write_controls(void) {
  * A listener swapping Cross and Square writes one line first. Checking
  * halfway through would reject the temporary duplicate. Check the finished
  * section instead, counting default keys for any lines left out.
+ * @param map Caller-owned trial assignments. Invalid groups revert here only.
  * @param first First role belonging to the section.
  * @param end First role outside this section.
  * @param invalid Nonzero if a line in the section was not understood.
+ * @return One for a usable group, zero after restoring its defaults.
  */
-static void validate_controls(int first, int end, int invalid) {
+static int validate_controls(unsigned char *map, int first, int end, int invalid) {
     unsigned int taken = 0; /* One bit for each button already claimed here. */
     /* Stop on the first conflict or when the last assignment has passed. */
     for (int i = first; !invalid && i < end; ++i) {
-        unsigned int bit = buttons[assigned[i]].bit;
+        unsigned int bit = buttons[map[i]].bit;
         invalid = (taken & bit) != 0;
         taken |= bit;
     }
     /* Undo every edit in just this section. Keep the user's file intact. */
     if (invalid) {
         /* Restore every role through the last one, including unedited keys. */
-        for (int i = first; i < end; ++i) assigned[i] = roles[i].standard;
+        for (int i = first; i < end; ++i) map[i] = roles[i].standard;
     }
+    return !invalid; /* Report a conflict even after fixing the trial map. */
 }
 
 /**
@@ -158,18 +283,22 @@ static void validate_controls(int first, int end, int invalid) {
  * Each value is a single word. Read the file once and remember each edited
  * role in a bit mask, so repeated lines cannot silently override one another.
  * The arrays of button names and defaults live for the whole application.
- * Only the small line buffer and validation flags live on the startup stack.
+ * Only the small line buffer and validation flags live on the caller’s stack.
+ * @param map Storage for all roles, private on the file worker.
+ * @param seed One on startup to create missing defaults. Zero for inspection.
+ * @return One for valid assignments, zero after any required fallback.
  */
-void controls_load(void) {
-    /* Supply every missing setting before attempting any file access. */
-    for (int i = 0; i < CONTROL_ROLE_COUNT; ++i) assigned[i] = roles[i].standard;
+static int read_controls(unsigned char *map, int seed) {
+    /* A partial map inherits the unchanged assignments before validation. */
+    for (int i = 0; i < CONTROL_ROLE_COUNT; ++i) map[i] = roles[i].standard;
     FILE *file = fopen(CONTROLS_PATH, "r");
-    /* A read error on an existing card must never replace personal edits. */
+    /* A cache check is read-only, even if the file disappeared. */
     if (!file) {
-        /* Only a missing file needs the initial copy. */
-        if (errno == ENOENT) write_controls();
-        return;
+        /* Startup owns assigned and can save its defaults once. */
+        if (seed && errno == ENOENT) write_controls(CONTROLS_PATH, "a");
+        return 0; /* The caller still has working defaults in memory. */
     }
+    int malformed = 0; /* Report unknown headers without disabling usable groups. */
     char line[128]; /* A normal assignment fits in 24 bytes. Allow extra spaces. */
     int section = -1; /* Ignore other sections and text before the first header. */
     int invalid[2] = {0}; /* Navigation and playback can fail independently. */
@@ -191,13 +320,22 @@ void controls_load(void) {
         if (!*key) continue;
         /* A header changes which set of action names we search. */
         if (*key == '[') {
-            key[strcspn(key, " \t")] = 0;
+            char *tail = key + strcspn(key, " \t");
+            /* Preserve the original header interpretation but warn
+             * about extra words after a complete section name. */
+            if (tail[strspn(tail, " \t")]) malformed = 1;
+            *tail = 0;
             section = !strcasecmp(key, "[navigation]") ? 0 :
                       !strcasecmp(key, "[now_playing]") ? 1 : -1;
+            /* Preserve the old behavior of ignoring unfamiliar sections. */
+            if (section < 0) malformed = 1;
             continue;
         }
         /* Leave an unknown future section alone until another header. */
-        if (section < 0) continue;
+        if (section < 0) {
+            malformed = 1;
+            continue; /* No group can claim this assignment. */
+        }
         /* Separate the two words in place. For "back = CROSS" skip the
          * spaces after back to check for '=' before terminating the key.
          * Reject a missing separator or extra words like "CROSS CIRCLE". */
@@ -218,6 +356,10 @@ void controls_load(void) {
             continue;
         }
         *end_value = 0;
+        /* Older installations wrote exit=SELECT in both groups. Ignore
+         * that retired row so a custom Confirm key survives the upgrade.
+         * The next real edit writes only the actions that still exist. */
+        if (!strcasecmp(key, "exit")) continue;
         int role = section ? PLAYER_PLAY_PAUSE : NAV_CONFIRM;
         int end = section ? CONTROL_ROLE_COUNT : PLAYER_PLAY_PAUSE;
         /* Stop at the named action or the first slot in the next group. */
@@ -226,19 +368,46 @@ void controls_load(void) {
         /* A name absent from the twelve game buttons cannot claim HOLD or POWER. */
         while (button < CONTROL_BUTTON_COUNT && strcasecmp(value, buttons[button].name)) ++button;
         /* Only known, unique rows enter the live table. Short circuiting
-         * keeps the shift within the 21 meaningful positions. */
+         * keeps the shift within the 19 meaningful positions. */
         if (role == end || button == CONTROL_BUTTON_COUNT || (seen & (1u << role))) {
             invalid[section] = 1;
             continue;
         }
         seen |= 1u << role;
-        assigned[role] = button;
+        map[role] = button;
     }
     /* A device error can hide an entire section, so trust neither half. */
     int failed = ferror(file);
     fclose(file);
-    validate_controls(NAV_CONFIRM, PLAYER_PLAY_PAUSE, failed || invalid[0]);
-    validate_controls(PLAYER_PLAY_PAUSE, CONTROL_ROLE_COUNT, failed || invalid[1]);
+    /* Run both checks. A broken navigation group must never skip the
+     * independent conflict check for playback. */
+    int navigation = validate_controls(map, NAV_CONFIRM, PLAYER_PLAY_PAUSE, failed || invalid[0]);
+    int player = validate_controls(map, PLAYER_PLAY_PAUSE, CONTROL_ROLE_COUNT, failed || invalid[1]);
+    return seen && !malformed && navigation && player;
+}
+
+/**
+ * @brief Verify the saved assignments without changing any physical buttons.
+ *
+ * A listener may have just swapped two buttons in RAM. Rebuilding the
+ * cache must not undo that change or alter what gets saved on exit.
+ * @return One if the saved groups work, zero for a missing or broken file.
+ */
+int controls_check(void) {
+    unsigned char trial[CONTROL_ROLE_COUNT]; /* This map expires on return. */
+    return read_controls(trial, 0); /* The worker never writes a control file. */
+}
+
+/**
+ * @brief Install the listener's assignments before the first button reading.
+ *
+ * Keep the resolved defaults for any broken group. Saving a copy here
+ * allows the exit path to distinguish a user edit from a startup fallback.
+ */
+void controls_load(void) {
+    read_controls(assigned, 1);
+    /* Compare future edits to the working map, including any fallback. */
+    memcpy(loaded, assigned, sizeof(loaded));
 }
 
 /**
@@ -372,20 +541,19 @@ int controls_read(InputSample *sample, int menu) {
     /* Most turns have no new press. Main can still update the indicators. */
     if (!pressed) return 1;
 
+    /* Capture before Exit, tab changes or ordinary commands. Assigning
+     * SELECT must leave the player open and assigning L must keep Settings. */
+    if (controls_listening()) {
+        sample->actions = capture_button(pressed, pad.Buttons);
+        return 1;
+    }
+
     /* A modal always borrows navigation keys, even over Now Playing.
      * Choose the section after detecting edges. Holding Circle across a
      * change of meaning cannot produce a second physical press. */
     int player = app_state.active_screen == AUDIO_PLAYER && !menu;
-    /* Exit takes precedence even if Confirm arrived at the same time.
-     * Main still gives a keyboard or menu its own complete reading. */
-    if (pressed & key_mask(player ? PLAYER_EXIT : NAV_EXIT)) {
-        sample->actions = ACTION_EXIT;
-        return 1;
-    }
-
     /* Consume the context key before a simultaneous press changes rows. */
-    if (app_state.active_screen != SETTINGS &&
-        (pressed & key_mask(player ? PLAYER_CONTEXT : NAV_CONTEXT))) {
+    if (pressed & key_mask(player ? PLAYER_CONTEXT : NAV_CONTEXT)) {
         sample->actions = ACTION_CONTEXT;
         return 1;
     }
@@ -405,7 +573,7 @@ int controls_read(InputSample *sample, int menu) {
     /* Settings uses arrows and face buttons without changing the song.
      * Back wins over Confirm so opposite directions cannot apply a
      * pending choice. Limit each reading to a single menu action. */
-    if (app_state.active_screen == SETTINGS) {
+    if (app_state.active_screen == SETTINGS && !menu) {
         /* Both Parent and Back cancel the current preview. */
         if (pressed & (key_mask(NAV_BACK) | key_mask(NAV_PARENT))) sample->actions = ACTION_BACK;
         /* Open Folder and Confirm both choose the highlighted row here. */

@@ -1,27 +1,39 @@
 /* The packer and renderer share this map. TAB lists the file prefix
  * and used rows in pages A and B. Zero means no file for that page.
- * BACKGROUND gives a PNG name, tab, page (0 = A, 1 = B), first row,
- * width and height. Each rectangle starts at column zero. */
+ * BACKGROUND gives a PNG name, tab, page (0 = A, 1 = B), left, top,
+ * width and height. The right and bottom edges are excluded. Two
+ * rectangles may share rows if their columns never overlap. */
 TAB(BROWSE, "browse", 152, 0)
-BACKGROUND(BROWSE_SELECTION, BROWSE, 0,  0, 480, 20)
-BACKGROUND(BROWSE_NORMAL,    BROWSE, 0, 20, 480, 20)
-BACKGROUND(BROWSE_TABS,      BROWSE, 0, 40, 480, 27)
-BACKGROUND(BROWSE_FOLDER,    BROWSE, 0, 67, 480, 24)
-BACKGROUND(BROWSE_FOOTER,    BROWSE, 0, 91, 480, 61)
+BACKGROUND(BROWSE_SELECTION, BROWSE, 0,   0,  0, 480, 20)
+BACKGROUND(BROWSE_NORMAL,    BROWSE, 0,   0, 20, 480, 20)
+BACKGROUND(BROWSE_TABS,      BROWSE, 0,   0, 40, 480, 27)
+BACKGROUND(BROWSE_FOLDER,    BROWSE, 0,   0, 67, 480, 24)
+BACKGROUND(BROWSE_FOOTER,    BROWSE, 0,   0, 91, 480, 61)
 
 TAB(PLAYER, "now_playing", 256, 61)
-BACKGROUND(NOW_PLAYING_BODY,   PLAYER, 0,   0, 480, 219)
-BACKGROUND(NOW_PLAYING_FOOTER, PLAYER, 0, 219, 480,  22)
-BACKGROUND(PROGRESS_TRACK,     PLAYER, 0, 241, 350,  10)
-BACKGROUND(VOLUME_TRACK,       PLAYER, 0, 251,  60,   5)
-BACKGROUND(NOW_PLAYING_HEADER, PLAYER, 1,   0, 480,  31)
-BACKGROUND(PLAYBACK_BUTTON,    PLAYER, 1,  31, 108,  30)
+BACKGROUND(NOW_PLAYING_BODY,   PLAYER, 0,   0,   0, 480, 219)
+BACKGROUND(NOW_PLAYING_FOOTER, PLAYER, 0,   0, 219, 480,  22)
+BACKGROUND(PROGRESS_TRACK,     PLAYER, 0,   0, 241, 350,  10)
+BACKGROUND(VOLUME_TRACK,       PLAYER, 0,   0, 251,  60,   5)
+BACKGROUND(NOW_PLAYING_HEADER, PLAYER, 1,   0,   0, 480,  31)
+BACKGROUND(PLAYBACK_BUTTON,    PLAYER, 1,   0,  31, 108,  30)
 
 /* One permanent sheet overlays any tab. Each strip spans the panel.
  * Top to bottom, 28 + 24 + 24 + 24 + 28 = 128 rows. */
 TAB(MENU, "menu", 128, 0)
-BACKGROUND(MENU_HEADER,   MENU, 0,   0, 328, 28)
-BACKGROUND(MENU_DETAIL,   MENU, 0,  28, 328, 24)
-BACKGROUND(MENU_NORMAL,   MENU, 0,  52, 328, 24)
-BACKGROUND(MENU_SELECTED, MENU, 0,  76, 328, 24)
-BACKGROUND(MENU_FOOTER,   MENU, 0, 100, 328, 28)
+BACKGROUND(MENU_HEADER,   MENU, 0,   0,   0, 328, 28)
+BACKGROUND(MENU_DETAIL,   MENU, 0,   0,  28, 328, 24)
+BACKGROUND(MENU_NORMAL,   MENU, 0,   0,  52, 328, 24)
+BACKGROUND(MENU_SELECTED, MENU, 0,   0,  76, 328, 24)
+BACKGROUND(MENU_FOOTER,   MENU, 0,   0, 100, 328, 28)
+
+/* The empty screen repeats fifteen copies of the unused right edge
+ * of player A. A divider repeats just enough of its strip to fit.
+ * Player B uses columns beside Play. The two strips beside the menu
+ * each hold eight 13 × 13 frames on the matching footer color. */
+BACKGROUND(EMPTY_TILE,      PLAYER, 0, 480,   0,  32, 241)
+BACKGROUND(PROGRESS_FILL,   PLAYER, 1, 108,  31, 348,   8)
+BACKGROUND(VOLUME_FILL,     PLAYER, 1, 108,  39,  60,   5)
+BACKGROUND(DIVIDER,         BROWSE, 0, 480, 151,  32,   1)
+BACKGROUND(LIST_SPINNER,    MENU,   0, 328,   0, 104,  13)
+BACKGROUND(PLAYER_SPINNER,  MENU,   0, 328,  13, 104,  13)

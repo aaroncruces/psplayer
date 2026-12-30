@@ -9,11 +9,12 @@
  * chose and whether a simulated shoulder press moved to another tab.
  *
  * Only this test keeps counters across frames. After the final release
- * it writes hold-test.txt once beside the test program and presses SELECT.
+ * it writes hold-test.txt once beside the test program and requests a normal shutdown.
  * A missing report means the run cannot be verified. A private folder
  * also keeps the normal exit save away from the listener's bookmark.
  */
 #include "state/app_state.h"
+#include "lib/init_subsystems/psp_callbacks.h"
 #include <pspctrl.h>
 #include <pspthreadman.h>
 #include <stdio.h>
@@ -101,7 +102,7 @@ int __wrap_sceCtrlReadBufferPositive(SceCtrlData *pad, int count) {
                     app_state.active_screen == PLAYLIST);
             fclose(report);
         }
-        pad->Buttons = PSP_CTRL_SELECT;
+        psp_request_exit();
     }
     /* Only the final deliberate press may leave Now Playing. */
     if (!wake && app_state.active_screen != AUDIO_PLAYER) errors++;

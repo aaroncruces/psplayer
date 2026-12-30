@@ -14,9 +14,11 @@
  * after the last poll. Opening a new track does not change the reader.
  * The same startup connects two HOLD calls. Main alone polls sound.
  * The power callback uses the other call and can safely report events
- * before startup or during teardown, when sleep proceeds normally.
+ * after the guard connects. A missing guard leaves sleep to firmware.
  */
 #pragma once
+
+#include "modules/system/power_guard.h"
 
 /** The PSP has 30 volume steps above silence. Negative values are states
  * outside the scale, so a failed read cannot look like zero volume. */
@@ -52,15 +54,24 @@ PspStatus psp_status_read(int hold);
  * An unlock followed by a quick POWER push can protect one sleep query.
  * A low battery, a real suspend or a missing service always passes through.
  * The callback borrows the service only until this function returns.
+ * Main marks the opening of any song. Its worker sends GUARD_READY
+ * on the first block or failure, before main can unload the guard.
+ * The file worker brackets converter startup. Main also brackets the
+ * keyboard and app launch. Each completion leaves a 500 ms grace period.
+ * Main can also finish or cancel a pending ordinary sleep. Send zero flags
+ * with these commands. The module can grant at most one replacement.
+ * @param operation GUARD_REPORT for notifications, otherwise a handoff command.
  * @param flags Complete power notification, including battery status.
- * @return One to ignore this accidental press, zero for ordinary handling.
+ * @return One for a protected report, successful ARM or claimed FINISH.
+ *         Missing support returns zero so firmware can handle the switch.
  */
-int psp_status_guard(unsigned int flags);
+int psp_status_guard(unsigned int flags, GuardOperation operation);
 
 /**
  * @brief Connect the meter and switch guard before the first frame.
  *
- * Call once from main before starting workers. A card installation
+ * Call once from main before starting workers. Send GUARD_INTERACTIVE
+ * after the first usable frame to finish the launch window. A card installation
  * loads the reader beside the app. PSPLink can supply it before main.
  * If neither works, the jack and HOLD readings still remain available.
  */

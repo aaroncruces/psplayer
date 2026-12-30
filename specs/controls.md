@@ -3,7 +3,7 @@
 ## Current player
 
 The [current button table](../README.md#try-it-in-ppsspp) describes the
-development build. SELECT exits YAPMP during development. START opens [playlist options](playlist-menu.md) at the top of Playlist. On a song or folder choose **Add to playlist** to see destinations. Only open saved mixes and the Now Playing shortcut offer **Remove from playlist**.
+development and standalone players. [Exit](#leaving-yapmp) is the last START command. START opens [playlist options](playlist-menu.md) at the top of Playlist. On a song or folder choose **Add to playlist** to see destinations. Only open saved mixes and the Now Playing shortcut offer **Remove from playlist**.
 Use Up and Down, Cross to add or Circle to cancel. In Browse, Cross pauses or resumes the highlighted song if it is already
 open. Square pauses or resumes even if the cursor is on another row.
 In Now Playing, Square stops the song. The [input reader](functions/controls.md)
@@ -21,7 +21,7 @@ change songs in the playing folder.
 Move one tab with L or R. R cycles through Now Playing, Playlist, Browse,
 Settings and back to Now Playing. L reverses that order. Pressing both
 together leaves the tab alone. Circle in Now Playing goes directly to Browse.
-Playlist accepts tab changes and SELECT. In [Settings](functions/settings.md#return-to-now-playing),
+Playlist accepts tab changes and START. In [Settings](functions/settings.md#return-to-now-playing),
 Up and Down move one row. Right or Cross opens Display and confirms the
 chosen wait. Left or Circle cancels. Playback and Language use the same keys. Cross resumes a restored time on
 the matching Browse row or in Now Playing. Stop clears the saved time in RAM.
@@ -38,14 +38,60 @@ buttons went down. [Main](003-now-playing.md#update_current_screen)
 checks for exit during startup and ignores other requests until the
 initial screen is known.
 
-## First release plan
+## Leaving YAPMP
 
-Keep the current editable bindings and the prompts that follow them.
+Play a song and press START. Choose the last command, **Exit**, with ×.
+The next panel has one row, **Exit**. Keeping × down leaves music playing.
+Release and press it again to quit. Back (○ or Left) restores the highlighted
+command. START closes both levels. **Settings → Exit** goes directly to the
+same confirmation. Right can open the question in Settings. Only the
+assigned Confirm button can answer it.
 
-For 1.0, use the PSP logo button (HOME on earlier models) to open the
-system exit prompt. Cancelling should return to the same song. Confirming
-should close the player and save its position once. Remove the SELECT
-exit prompt from both tabs. Its future action is undecided.
+[Build the rows](playlist-menu.md#context_rows) once per input or draw.
+A song in Browse has three choices. In a saved playlist, Remove pushes
+Exit to fourth. The [confirmation](playlist-menu.md#playlist_menu_exit)
+remembers the page and row, so cancelling costs no file access. The
+confirmation uses the theme’s menu strips and the English and Spanish
+dictionaries. The repair screen has no playable session. Confirm exits
+that screen directly, preserving the previous save.
+
+The PSP handles the PS logo or HOME dialog. Cancel leaves the player alone.
+On confirmation the [registered callback](playback-review.md#exit_callback)
+and the player's own menu both [request exit](playback-review.md#psp_request_exit).
+Only [main](003-now-playing.md#main) stops the workers and writes the
+session and changed preferences. Existing save failures remain best effort.
+A PSPLink reset or forced power loss can bypass the save.
+
+```mermaid
+flowchart TD
+    A[START then Exit] --> B[Confirm exit]
+    C[Settings then Exit] --> B
+    B -->|Back| D[Restore previous row]
+    B -->|New Confirm press| F[Request exit]
+    E[PSP HOME dialog] -->|Yes| F
+    E -->|No| G[Stay in the player]
+    F --> H[Main stops workers and saves once]
+```
+
+### Exit verification
+
+- PPSSPP ran the standalone EBOOT. Holding Confirm stayed on the question,
+  Back and Left both restored the first menu and SELECT left audio running.
+  The log showed audio shutdown before kernel exit. Settings saved the delay
+  on exit and read it again at next launch.
+- PSPLink on the PSP-3000 showed Exit last in Now Playing, song actions,
+  the queue shortcut and Settings. Back restored identical pixels. The first
+  exit saved track 8 and the next launch showed track 8. Changing English
+  to Spanish and leaving through Settings saved `choice=es` in a private copy.
+  A run with early captures remained on Loading. A fresh run without captures
+  until pause reached 00:10 with SELECT pressed during playback.
+- A separate test build in PPSSPP and PSPLink recorded the callback number
+  from successful registration. At the final press it used `sceKernelNotifyCallback`
+  to deliver a simulated HOME acceptance to that callback. Only the callback
+  could request shutdown in this build. The PSP saved track 6 and unloaded the
+  player. The listener subsequently approved the physical HOME check
+  in [standalone v0.3](functions/settings.md#v03-on-the-psp).
+- The listener approved the two-step exit on the PSP-3000. PSPLink reconnected and the module list confirmed the listening build had exited.
 
 ## Default bindings
 
@@ -57,7 +103,7 @@ exit prompt from both tabs. Its future action is undecided.
 | Triangle | Stop in Browse or Playlist | Unused |
 | START | Add songs or groups and manage playlists | [Shuffle or choose a repeat mode](playlist-menu.md#shuffle-and-loop) when a queue exists |
 | PSP / HOME | Handled by firmware | Handled by firmware |
-| SELECT | Exit this development build | Exit this development build |
+| SELECT | Unassigned | Unassigned |
 | L / R | Previous or next tab | Previous or next tab |
 | D-pad up / down | Move through lists | Reserved |
 | D-pad left / right | Parent folder or open folder in Browse | Previous or next track immediately |
@@ -81,8 +127,96 @@ and up to three seconds from the first push to let go.
 YAPMP uses one mapping. Each screen automatically uses the appropriate
 section of that mapping. There are no selectable control profiles.
 
-Edit `store/controls.ini` beside the running player, then restart YAPMP. A later release will add a button remapping
-screen in Settings that reads and writes the same file.
+Use Settings to change the map during playback or edit `store/controls.ini`
+beside the player while it is closed. Restart to read manual edits.
+
+## Remapping buttons
+
+**The same key can confirm a menu choice and play a song.** With the
+shipped layout, press × on an album to open it, then × on a song to
+start it. Use × on that same row to pause or resume. In Now Playing,
+× controls playback too. The Japanese layout uses ○ in each example.
+
+The **Pause / resume current song** shortcut in Navigation serves a
+different purpose. Highlight song 3 while listening to song 1. Square
+pauses song 1 without touching the highlight. Confirm starts song 3.
+The two have distinct keys because both actions can happen in Browse.
+
+On a Japanese layout, open **Settings → Controls → Now Playing**. Select
+**Play / Pause** with Circle or Right. Release it, then press Square
+when the question appears. Watch both rows change together.
+
+| Action | Before | After |
+| --- | --- | --- |
+| Play / Pause | ○ | **□** |
+| Stop | □ | **○** |
+| Confirm in Navigation | ○ | ○ |
+
+- **Navigation** covers Browse, Playlist, Settings and context menus.
+  The default Right enters a category or folder. Left leaves it.
+  Changing those buttons applies immediately, including inside Settings.
+- **Now Playing** controls the player with no menu open. A free button
+  changes just one row. An occupied button swaps with the old one
+  [inside this group](functions/controls.md#capture_button).
+- The prompt shows the current button. Press it again to keep the
+  assignment. SELECT and both shoulders can be assigned safely.
+  Release a chord and press one button. HOLD blocks capture.
+- Both changed names stay bold while this action list is open. Undo
+  a swap and both names return to regular type. Leaving the list or
+  switching tabs clears the bold marks while keeping the assignments.
+- **Setting changed** replaces the help text until the next navigation
+  action. This also works in Display, Playback, Language and HOLD. A
+  preview, cancellation or choosing the existing value gives no notice.
+- [Normal exit](functions/controls.md#controls_save) writes one complete
+  file only if the final map differs from the launch map. The generated
+  template replaces hand formatting and comments on an edited map.
+  A reset skips saving. An unchanged visit leaves every byte alone.
+
+The [button prompt](functions/settings.md#draw_button_prompt) uses the
+theme's existing menu header, detail and footer. Both lists use Browse
+row backgrounds, live button pictures and normal or selected text colors.
+Every new label comes from the English and Spanish dictionaries. The wide
+[button column](functions/framebuffer.md#framebuffer_binding) uses the
+localized START label because Classic has no separate START picture.
+
+### Testing the editor
+
+The [emulator check](#checkremap) swaps the navigation arrows, cancels
+an edit of Context menu with START and reassigns Play. The next launch uses
+Spanish and tests actual playback with the saved buttons. The desktop
+test assigns Cross to Confirm and Play at once. It also simulates a failed replacement and checks that the former
+controls still load.
+
+- The desktop check passed, including a held opener, two simultaneous
+  keys, SELECT, a shoulder, an unused button and a failed file replacement.
+- PPSSPP passed all five controls launches using the standalone EBOOT.
+  The eight settings runs also passed after retrying timed-out screenshot
+  reads. That run preceded the final clarification of the Navigation labels.
+  Both outputs had identical Classic assets and all 244 dictionary keys
+  in English and Spanish. A fresh standalone installation on the PSP
+  itself remains untested.
+- On PSPLink, swapping the arrows moved both bold names. The exchanged
+  directions worked immediately. Pressing SELECT on the Exit prompt kept
+  the app open. The file stayed unchanged during editing. Normal exit
+  changed just Play and Stop in the private Japanese layout. After restart
+  Square played and paused a silent track at 00:03. Circle stopped it at
+  00:00. Both bindings remained visible without bold after reopening.
+  The display, language, playback and HOLD pickers showed the notice.
+  Picking the same startup mode again left its ordinary hint intact.
+- Listener feedback on the first screen showed that the two Play / Pause
+  rows made shared buttons look forbidden. The revised Navigation labels
+  distinguish the selected item from the currently playing song. Browse
+  and menus keep their shared assignments.
+- All five controls launches passed again with the clearer labels.
+  On PSPLink the editor accepted Cross for both Confirm and Play.
+  Exiting produced the exact shipped controls.ini. After restart Cross
+  played and paused the silent test song, then opened Kaizin in Browse
+  without changing playback. The first sequence of captures showed the
+  status changing while the clock stayed at 00:03. With no mid-playback
+  captures the second run reached 00:07 after two seconds on the player
+  and five more via Square while another song was highlighted.
+- The listener confirmed that the revised controls work correctly on
+  the PSP-3000 with the regular volume reader and Japanese button layout.
 
 ## Storage and validation
 
@@ -117,15 +251,16 @@ outside the configuration.
   In Settings those roles provide a second Back and Confirm.
 - **now_playing** applies when the player is visible without a menu.
   `previous` and `next` skip tracks. `back` opens Browse.
-- Each section includes `tab_left`, `tab_right`, `context` and `exit`.
+- Each section includes `tab_left`, `tab_right` and `context`.
   Assign the same keys in both sections to keep those controls consistent.
-  Settings has no context menu. Context menus consume tab and exit presses.
+  Settings opens a short menu containing Exit. An old `exit=SELECT` line is ignored.
+  You can assign SELECT to another action. Exit has no one-button binding.
 
 Use one of `CROSS CIRCLE SQUARE TRIANGLE UP DOWN LEFT RIGHT L R START SELECT`
 per action. Names ignore case. A semicolon or number sign begins a comment.
 Keep lines shorter than 127 bytes. Swap both sides together. If confirm and
 back both say CIRCLE, only navigation reverts to its defaults. The same rule
-handles unknown keys and repeated assignments. Existing files stay intact.
+handles unknown keys and repeated assignments. Reading the file alone leaves it intact.
 A missing file gets the defaults on launch when the folder is writable.
 
 [The drawing code](functions/framebuffer.md#framebuffer_button) asks for the
@@ -162,7 +297,7 @@ navigation and audio output after the promised Play key.
   Approved the Japanese confirm and back assignments. The hands-on file
   remains separate from the shipped defaults and installed v0.1 copy.
 
-### [`checkControls`](../tests/ppsspp-navigation.mjs#L2103)
+### [`checkControls`](../tests/ppsspp-navigation.mjs#L2259)
 
 The first run has no file. The second swaps Cross and Circle. The third assigns Circle twice in navigation and keeps a valid player swap. Compare five screens per launch and verify the promised Play key really starts sound.
 
@@ -177,27 +312,27 @@ async function checkControls() {
     const back = circle ? 'cross' : 'circle';
     const file = process.argv[2] + '/store/controls.ini';
     const original = readFileSync(file);
-    await capture(mode + 'Player', circle ? '28cb587d19367dba6dc841503608237e97584cc09ae2a197d923063a8b7534c3'
-        : mode === 'controls-conflict' ? 'f2aa39d96f7afbdd84bbe41ae73142766a57a153f9b8ac7dd68e8a28fbbe6bb1'
-        : '1da71e7391692d152f1e7dfb9aa790467cca50861b5dbb6386165dae19f6372c');
+    await capture(mode + 'Player', circle ? 'e52e2750eb8b9582a0bb34e5a9f6ea98207c3db640a2185797af3d69a74f88cf'
+        : mode === 'controls-conflict' ? 'a33b0e8bc97852383cbc2231aa518a6288c1c9ca6ad9cb2ff5001b24e8d82cc5'
+        : '62e6666138f5364221357e85daf81df36bff3171e14f61926cd22bfafd468c74');
     await press(back);
     // A restored bookmark also reopens its album. Go to the parent
     // first so Confirm must open a folder before it can play a song.
     await press(back);
     await press(confirm);
-    await capture(mode + 'Songs', circle ? 'dbc62da17883e408361c878fd0663a6d292637c17d9b9ff886bf8ac8918e0620'
-        : '440e76befd5cb44ec68cfd2d457f7bd0e6688bf24da7697a0c71e89801359bc0');
+    await capture(mode + 'Songs', circle ? 'cc4c2a6b3240da35b700b4cfd43236cb9a89c73cb5dc2e89a21b2668a8c581ec'
+        : '0e9c906bb1298270c270a24a51885abf2f08c2824d4720506002c887f0b1d4e1');
     await press('start');
-    await capture(mode + 'Menu', circle ? '3e7dde51b5d26c5d69a77a961f945a96697abb29d125ca0961e427fd49897cb8'
-        : 'f269a6840316d7322fce5601f1e1518855fe47779b1a81f4d3d11b638c2c867b');
+    await capture(mode + 'Menu', circle ? 'fdac3410cb65fccd139f33ddd9b76296c5db68f50b2d88d90ea2b2eb6d852a93'
+        : 'eb83e6e464753d4654d1143d6dc16007564ddcf6124a9fcaf6c40e70981034cf');
     await press(back);
     await press(back);
-    await capture(mode + 'Root', circle ? '06e607a2ace4260e2fb8ae76c41f07c224f702a50d85ef847eeaab1be69523a3'
-        : '87abe9dc65a974f7589804ee14e74c337f54be7f533e24d31fe70d8d469ff86d');
+    await capture(mode + 'Root', circle ? '9bc3f5d681764080e3c2b9c90fb0acd56c313b3d1574cd45bb79149c20610dfc'
+        : 'fc54870745141d72793510400ecd1b98fdde1de066b53b10a3e3851db281f167');
     await press('rtrigger');
     await press(confirm);
-    await capture(mode + 'Settings', circle ? 'd213c52b53fa74bf4ba66182045bb6629ca3dc3d3dfc0e28dc0de6695c7d118e'
-        : '38892e1f7754dee0806933aa4a78f06d37ad732e6778720c22819ee93bcb83de');
+    await capture(mode + 'Settings', circle ? '5500667254a171d621e96cc5f30cc2410b2e03c7e81479a7c72dc49d7ed2a681'
+        : '74c3aafd14c0452971a5bc41cf503d95ecf648b8630566f73f4e5e7fccfff2ef');
     await press(back);
     await press('rtrigger');
     assert.equal(outputs().length, 0);
@@ -205,6 +340,83 @@ async function checkControls() {
     assert.ok(outputs().length > 0);
     assert.deepEqual(readFileSync(file), original);
     console.log('PASS', mode, 'navigation, prompts and playback');
+}
+```
+
+</details>
+
+### [`checkRemap`](../tests/ppsspp-navigation.mjs#L2437)
+
+Start with Japanese controls. Swap the two arrows, undo them, then exchange Circle and Square in Now Playing. Check that the file stays unchanged until the second Exit. Read it again after restart and play the test tone with Square.
+
+<details>
+<summary>Read the full function</summary>
+
+```js
+async function checkRemap() {
+    const reload = process.argv[3] === 'controls-reload';
+    const file = process.argv[2] + '/store/controls.ini';
+    const before = readFileSync(file, 'utf8');
+    assert.match(before, /confirm=CIRCLE\nback=CROSS/);
+    for (const key of ['ltrigger', 'down', 'down', 'down', 'down', 'right', 'right']) await press(key);
+    await capture(reload ? 'navES' : 'navEN', reload
+        ? '5d3ef58df50a73a9a66dbec2da45663c13de341a5fa2d17132ea4ea88656c3cd'
+        : '005396c81141dfbdfbc45993d7efcc3df5f7b2679a484f5afcab389e2d2dee67');
+    if (!reload) {
+        // Enter and leave use the same bindings as the folder arrows.
+        for (const key of ['down', 'down', 'down', 'down', 'circle', 'left']) await press(key);
+        await capture('swappedArrows', '4bc2cdd59b21f1e00e8d592f356ed8c184e97c1324a40b5eb04b8fab3d021b25');
+        await press('right');
+        await press('left');
+        await capture('navAgain', '44242bd67049a0c4517b61231fe720cfecd052586a13fabb46e35b87bd9b07e4');
+        // Return the arrows to their original assignments for the next launch.
+        for (const key of ['down', 'down', 'down', 'down', 'circle', 'right']) await press(key);
+        for (let i = 0; i < 7; ++i) await press('down');
+        const last = await capture('contextBinding', 'ff9546eb9a34bbac38bba6d0dace8027cc5678876d67879d58b5ff33e0dbe0eb');
+        await press('circle');
+        await press('start');
+        await capture('contextCancelled', last);
+    }
+    for (const key of ['left', 'down', 'right']) await press(key);
+    const initial = await capture(reload ? 'playerES' : 'playerEN', reload
+        ? '2e6ecf5151f87541f8d26666d75eb836d315b5d7062af52f372eebcc72566bb0'
+        : '4d27e2fbbb1c8617b5b419076a0ca815b0a0448a85aec05675a014a44b79432c');
+    await press('circle');
+    await capture(reload ? 'promptES' : 'promptEN', reload
+        ? 'e41c45c5f852139117508f547d7d2f5d49d5e317af501d40a29ed6a59dcd3281'
+        : 'd02ac5b305f26b020a2d01801c5ee5ef7b25464bf98fc313de7da8bb99de6fd9');
+    if (reload) {
+        assert.match(before, /\[now_playing\]\nplay_pause=SQUARE\nback=CROSS\nstop=CIRCLE/);
+        await press('square');
+        await capture('unchangedES', initial);
+        await press('rtrigger');
+        await press('square');
+        assert.ok(outputs().length > 0);
+        await press('circle');
+        assert.ok(releases() > 0);
+        console.log('PASS saved Spanish button prompts and exchanged Play and Stop');
+        return;
+    }
+    await press('square');
+    const swapped = await capture('swappedKeys', 'bd571c045d261c7bbb283f4f5a86872341a35dfed35e2143e951b991d2b7474b');
+    assert.notEqual(swapped, initial);
+    await press('down');
+    await capture('boldStop', 'b640975f7cbdb5131017dbb243f7b78f51068d542a786f5e1207f44a39c56a30');
+    for (const key of ['up', 'circle', 'circle']) await press(key);
+    await capture('revertedKeys', '71ebda5b28c42c1fb207b5090387e54d83bb8891a6f91d56166d97c50a01d0cd');
+    for (const key of ['circle', 'square']) await press(key);
+    await capture('redone', swapped);
+    await press('left');
+    await press('right');
+    await capture('cleanVisit', '12c3bc0f52a8f00625d8f3e412474d2c0450bed61861fa170c48bbe45e18f286');
+    assert.equal(readFileSync(file, 'utf8'), before);
+    assert.equal(outputs().length, 0);
+    await exitFromMenu('circle');
+    for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
+    assert.match(log(), /sceKernelExitGame\(/);
+    assert.equal(readFileSync(file, 'utf8'), before.replace('play_pause=CIRCLE', 'play_pause=SQUARE')
+        .replace('stop=SQUARE', 'stop=CIRCLE'));
+    console.log('PASS automatic exchange, cancellation, undo and save on exit');
 }
 ```
 

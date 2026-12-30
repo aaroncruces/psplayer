@@ -50,7 +50,7 @@ gapless cuts, read loop markers or apply game loop points.
 3. [Pass each packet](playback-review.md#pcm_read) to the module below.
    [Close the song](playback-review.md#pcm_close) after sound drains,
    then [return both Sony services](playback-review.md#pcm_release).
-4. [Firmware imports](../src/codecs/at3_import.S) use the packet calls
+4. [Firmware imports](../src/modules/codecs/at3_import.S) use the packet calls
    listed in [PPSSPP's Sony API table](https://github.com/hrydgard/ppsspp/blob/v1.20.4/Core/HLE/sceAtrac.cpp#L1063-L1097).
    These two calls are absent from the installed SDK header.
 
@@ -106,7 +106,7 @@ zero packet length. These were separate from the PSP listening check.
 
 ## Functions in at3.c
 
-### [`atrac_decode`](../src/codecs/at3.c#L74)
+### [`atrac_decode`](../src/modules/codecs/at3.c#L74)
 
 Follow the address of the first row. After submission the next call writes into row one, leaving row zero alone until the speaker channel takes the next block. On the PSP the first plus packet produces zero bytes, so bank zero stays free for the next packet. A partial write fails.
 
@@ -144,7 +144,7 @@ static int atrac_decode(int16_t **samples) {
 
 </details>
 
-### [`module_start`](../src/codecs/at3.c#L112)
+### [`module_start`](../src/modules/codecs/at3.c#L112)
 
 Try a 384-byte recording. The request for 1,024 pairs selects ATRAC3. A failed configuration returns the reservation here because only successful starts get a stop call.
 
@@ -178,7 +178,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`module_stop`](../src/codecs/at3.c#L145)
+### [`module_stop`](../src/modules/codecs/at3.c#L145)
 
 The channel has already drained. Sony takes back the decoder slot before the worker unloads the module. A failed release leaves its ID available for a retry.
 

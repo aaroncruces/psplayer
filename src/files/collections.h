@@ -78,9 +78,12 @@ typedef enum library_step {
  * as a finished scan. Only the latter can require a new file on disk.
  * On a failed refresh the previous list remains available.
  * @param cancelled Flag owned by main. A newer request can interrupt a walk.
- * @return The next step for the file scheduler.
+ * @param force Pass one throughout a manual walk to skip restoring cached
+ *        rows and request a write even if the songs have the same names.
+ * @return The next step for the file scheduler. During a forced walk DONE
+ *         without a save means a complete new index could not be built.
  */
-LibraryStep collections_scan(const atomic_uint *cancelled);
+LibraryStep collections_scan(const atomic_uint *cancelled, int force);
 
 /**
  * @brief Install a complete list between frames on the main thread.
@@ -93,9 +96,9 @@ LibraryStep collections_scan(const atomic_uint *cancelled);
 int collections_publish(int row);
 
 /**
- * @brief Install a library index or finished cover in the application cache.
+ * @brief Install a closed file in the application directory.
  *
- * Pass the two relative names from the file thread. The destination is
+ * Use on the file thread, or on main for controls after worker shutdown. The destination is
  * expanded to a full path for drivers that resolve it from the old file.
  * Only rename a closed file. Handle any existing destination beforehand.
  * @param source Old relative filename, borrowed until this call returns.
@@ -110,8 +113,9 @@ int cache_rename(const char *source, const char *target);
  * Only use after a complete refresh or a confirmed create or delete.
  * Opening a song always reads its own current file. A failed cache write
  * leaves the active names in RAM and the next launch can scan again.
+ * @return One if the new index is readable on disk, zero otherwise.
  */
-void collections_save(void);
+int collections_save(void);
 
 /**
  * @brief Discard a private walk when leaving or restarting after an edit.

@@ -1,0 +1,20 @@
+YAPMP uses FFmpeg 0.8.2 in its on-demand audio fallback, ffmpeg.prx.
+Thank you to Fabrice Bellard and all FFmpeg contributors for FFmpeg.
+https://github.com/FFmpeg/FFmpeg
+https://ffmpeg.org/releases/ffmpeg-0.8.2.tar.bz2
+
+Special thanks to RNB_PSP, author of PSP Music Center, for the 2011
+FFmpeg PSP port. We use the two libavutil byte-order changes from
+pmc/trunk/ffpsp-082.patch, including RNB_PSP's MIPS header.
+https://code.google.com/archive/p/pmc/
+https://storage.googleapis.com/google-code-archive-source/v2/code.google.com/pmc/source-archive.zip
+
+FFmpeg is copyright its respective developers. The components built
+here and the PSP header are licensed under the GNU Lesser General
+Public License version 2.1 or later. See ffmpeg-LGPLv2.1.txt.
+Source and individual credits are under src/third_party/ffmpeg-0.8.2
+in the corresponding YAPMP source tree. See src/modules/codecs/ffmpeg.mk
+and src/modules/codecs/ffmpeg.c to rebuild and relink the module.
+
+The FFmpeg badge follows the 2007 logo by Måns Rullgård.
+https://commons.wikimedia.org/wiki/File:FFmpeg-Logo.svg

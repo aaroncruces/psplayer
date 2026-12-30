@@ -1,0 +1,814 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YAPMP · Theme gallery</title>
+<style>
+*{box-sizing:border-box}
+body{font:16px/1.5 system-ui,sans-serif;background:#eff3f8;color:#203447;margin:0 auto;max-width:1160px;padding:24px}
+h1,h2{letter-spacing:-.025em;line-height:1.25}h1{margin:6px 0 12px}
+p{margin:0 0 20px}a{color:#165fa2}h2{margin:32px 0 12px}
+section{border-radius:12px;overflow:hidden;border:1px solid #cdd7e0;background:white}
+header,article{display:grid;grid-template-columns:1fr 1fr}
+header{font-weight:600;text-align:center}
+header b{padding:12px}
+b:nth-child(2),article>div:nth-child(2){background:#101820;color:#e8f0fa}
+article{border-top:1px solid #93a6bc55}
+article>div{display:flex;align-items:center;justify-content:space-evenly;flex-wrap:wrap;padding:12px 0;gap:10px 0}
+article a{display:grid;justify-items:center;gap:5px;text-decoration:none;color:inherit;font:13px/1.3 system-ui,sans-serif}
+article a:hover{text-decoration:underline}
+img{image-rendering:pixelated;max-width:100%;height:auto;object-fit:contain}
+.selected{background:#1265b5;color:white}
+.selected:first-child{background:#1064b9}
+label{display:inline-block;cursor:pointer;background:#dae6f3;border-radius:7px;padding:6px 12px}
+#scale:checked~section img{width:auto}
+@media(max-width:750px){body{padding:10px}article>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}article.bg>div{display:block}}
+#cake:checked~section :is(header,article)>:nth-child(-n+2),
+#original:checked~section :is(header,article)>:nth-child(n+3){display:none}
+header b:nth-child(3), article>div:nth-child(3){background:#100b0b;color:#ffefe3}
+header b:nth-child(4), article>div:nth-child(4){background:#080808;color:#ffefe3}
+article>div.selected:nth-child(3){background:#ac1231}
+article>div.selected:nth-child(4){background:#b90e22}
+header,article{grid-template-columns:repeat(2,minmax(0,1fr))}
+article a{max-width:100%}
+input:checked+label{background:#373031;color:white}
+</style>
+<h1>YAPMP themes</h1>
+<p>Compare the original YAPMP artwork before the PSP packs it into textures.
+Open any drawing to see its PNG. Choose a pair. The highlight color behind an icon shows its selected state.
+<a href="theme-design.md">Theme guide</a></p>
+<input type="radio" id="cake" name="pair" checked> <label for="cake">Schwarzwalder pair</label>
+<input type="radio" id="original" name="pair"> <label for="original">Classic and Dark Mode</label>
+<input type="checkbox" id="scale"> <label for="scale">Show icons at native size</label>
+<h2>PSP buttons</h2>
+<section><header><b>Classic</b><b>Dark Mode</b><b>Schwarzwalder</b><b>Schwarzwalder Black</b></header>
+<article>
+<div>
+<a href="../src/themes/classic/icons/cross.png" title="cross.png · 32 × 20"><img src="../src/themes/classic/icons/cross.png" alt="" width="96">cross</a>
+<a href="../src/themes/classic/icons/circle.png" title="circle.png · 32 × 20"><img src="../src/themes/classic/icons/circle.png" alt="" width="96">circle</a>
+<a href="../src/themes/classic/icons/square.png" title="square.png · 32 × 20"><img src="../src/themes/classic/icons/square.png" alt="" width="96">square</a>
+<a href="../src/themes/classic/icons/triangle.png" title="triangle.png · 32 × 20"><img src="../src/themes/classic/icons/triangle.png" alt="" width="96">triangle</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/icons/cross.png" title="cross.png · 32 × 20"><img src="../src/themes/dark_mode/icons/cross.png" alt="" width="96">cross</a>
+<a href="../src/themes/dark_mode/icons/circle.png" title="circle.png · 32 × 20"><img src="../src/themes/dark_mode/icons/circle.png" alt="" width="96">circle</a>
+<a href="../src/themes/dark_mode/icons/square.png" title="square.png · 32 × 20"><img src="../src/themes/dark_mode/icons/square.png" alt="" width="96">square</a>
+<a href="../src/themes/dark_mode/icons/triangle.png" title="triangle.png · 32 × 20"><img src="../src/themes/dark_mode/icons/triangle.png" alt="" width="96">triangle</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/icons/cross.png" title="cross.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/cross.png" alt="" width="96">cross</a>
+<a href="../src/themes/schwarzwalder/icons/circle.png" title="circle.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/circle.png" alt="" width="96">circle</a>
+<a href="../src/themes/schwarzwalder/icons/square.png" title="square.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/square.png" alt="" width="96">square</a>
+<a href="../src/themes/schwarzwalder/icons/triangle.png" title="triangle.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/triangle.png" alt="" width="96">triangle</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/icons/cross.png" title="cross.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/cross.png" alt="" width="96">cross</a>
+<a href="../src/themes/schwarzwalder_black/icons/circle.png" title="circle.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/circle.png" alt="" width="96">circle</a>
+<a href="../src/themes/schwarzwalder_black/icons/square.png" title="square.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/square.png" alt="" width="96">square</a>
+<a href="../src/themes/schwarzwalder_black/icons/triangle.png" title="triangle.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/triangle.png" alt="" width="96">triangle</a>
+</div>
+</article>
+<article>
+<div>
+<a href="../src/themes/classic/icons/left.png" title="left.png · 32 × 20"><img src="../src/themes/classic/icons/left.png" alt="" width="96">left</a>
+<a href="../src/themes/classic/icons/up.png" title="up.png · 32 × 20"><img src="../src/themes/classic/icons/up.png" alt="" width="96">up</a>
+<a href="../src/themes/classic/icons/down.png" title="down.png · 32 × 20"><img src="../src/themes/classic/icons/down.png" alt="" width="96">down</a>
+<a href="../src/themes/classic/icons/right.png" title="right.png · 32 × 20"><img src="../src/themes/classic/icons/right.png" alt="" width="96">right</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/icons/left.png" title="left.png · 32 × 20"><img src="../src/themes/dark_mode/icons/left.png" alt="" width="96">left</a>
+<a href="../src/themes/dark_mode/icons/up.png" title="up.png · 32 × 20"><img src="../src/themes/dark_mode/icons/up.png" alt="" width="96">up</a>
+<a href="../src/themes/dark_mode/icons/down.png" title="down.png · 32 × 20"><img src="../src/themes/dark_mode/icons/down.png" alt="" width="96">down</a>
+<a href="../src/themes/dark_mode/icons/right.png" title="right.png · 32 × 20"><img src="../src/themes/dark_mode/icons/right.png" alt="" width="96">right</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/icons/left.png" title="left.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/left.png" alt="" width="96">left</a>
+<a href="../src/themes/schwarzwalder/icons/up.png" title="up.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/up.png" alt="" width="96">up</a>
+<a href="../src/themes/schwarzwalder/icons/down.png" title="down.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/down.png" alt="" width="96">down</a>
+<a href="../src/themes/schwarzwalder/icons/right.png" title="right.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/right.png" alt="" width="96">right</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/icons/left.png" title="left.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/left.png" alt="" width="96">left</a>
+<a href="../src/themes/schwarzwalder_black/icons/up.png" title="up.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/up.png" alt="" width="96">up</a>
+<a href="../src/themes/schwarzwalder_black/icons/down.png" title="down.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/down.png" alt="" width="96">down</a>
+<a href="../src/themes/schwarzwalder_black/icons/right.png" title="right.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/right.png" alt="" width="96">right</a>
+</div>
+</article>
+<article>
+<div>
+<a href="../src/themes/classic/icons/l.png" title="l.png · 32 × 20"><img src="../src/themes/classic/icons/l.png" alt="" width="96">L</a>
+<a href="../src/themes/classic/icons/r.png" title="r.png · 32 × 20"><img src="../src/themes/classic/icons/r.png" alt="" width="96">R</a>
+<a href="../src/themes/classic/icons/select.png" title="select.png · 32 × 20"><img src="../src/themes/classic/icons/select.png" alt="" width="96">select</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/icons/l.png" title="l.png · 32 × 20"><img src="../src/themes/dark_mode/icons/l.png" alt="" width="96">L</a>
+<a href="../src/themes/dark_mode/icons/r.png" title="r.png · 32 × 20"><img src="../src/themes/dark_mode/icons/r.png" alt="" width="96">R</a>
+<a href="../src/themes/dark_mode/icons/select.png" title="select.png · 32 × 20"><img src="../src/themes/dark_mode/icons/select.png" alt="" width="96">select</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/icons/l.png" title="l.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/l.png" alt="" width="96">L</a>
+<a href="../src/themes/schwarzwalder/icons/r.png" title="r.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/r.png" alt="" width="96">R</a>
+<a href="../src/themes/schwarzwalder/icons/select.png" title="select.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/select.png" alt="" width="96">select</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/icons/l.png" title="l.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/l.png" alt="" width="96">L</a>
+<a href="../src/themes/schwarzwalder_black/icons/r.png" title="r.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/r.png" alt="" width="96">R</a>
+<a href="../src/themes/schwarzwalder_black/icons/select.png" title="select.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/select.png" alt="" width="96">select</a>
+</div>
+</article>
+</section>
+<h2>Playback and status</h2>
+<section><header><b>Classic</b><b>Dark Mode</b><b>Schwarzwalder</b><b>Schwarzwalder Black</b></header>
+<article>
+<div>
+<a href="../src/themes/classic/icons/previous.png" title="previous.png · 32 × 20"><img src="../src/themes/classic/icons/previous.png" alt="" width="96">previous</a>
+<a href="../src/themes/classic/icons/play.png" title="play.png · 32 × 20"><img src="../src/themes/classic/icons/play.png" alt="" width="96">play</a>
+<a href="../src/themes/classic/icons/pause.png" title="pause.png · 32 × 20"><img src="../src/themes/classic/icons/pause.png" alt="" width="96">pause</a>
+<a href="../src/themes/classic/icons/next.png" title="next.png · 32 × 20"><img src="../src/themes/classic/icons/next.png" alt="" width="96">next</a>
+<a href="../src/themes/classic/icons/stop.png" title="stop.png · 32 × 20"><img src="../src/themes/classic/icons/stop.png" alt="" width="96">stop</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/icons/previous.png" title="previous.png · 32 × 20"><img src="../src/themes/dark_mode/icons/previous.png" alt="" width="96">previous</a>
+<a href="../src/themes/dark_mode/icons/play.png" title="play.png · 32 × 20"><img src="../src/themes/dark_mode/icons/play.png" alt="" width="96">play</a>
+<a href="../src/themes/dark_mode/icons/pause.png" title="pause.png · 32 × 20"><img src="../src/themes/dark_mode/icons/pause.png" alt="" width="96">pause</a>
+<a href="../src/themes/dark_mode/icons/next.png" title="next.png · 32 × 20"><img src="../src/themes/dark_mode/icons/next.png" alt="" width="96">next</a>
+<a href="../src/themes/dark_mode/icons/stop.png" title="stop.png · 32 × 20"><img src="../src/themes/dark_mode/icons/stop.png" alt="" width="96">stop</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/icons/previous.png" title="previous.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/previous.png" alt="" width="96">previous</a>
+<a href="../src/themes/schwarzwalder/icons/play.png" title="play.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/play.png" alt="" width="96">play</a>
+<a href="../src/themes/schwarzwalder/icons/pause.png" title="pause.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/pause.png" alt="" width="96">pause</a>
+<a href="../src/themes/schwarzwalder/icons/next.png" title="next.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/next.png" alt="" width="96">next</a>
+<a href="../src/themes/schwarzwalder/icons/stop.png" title="stop.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/stop.png" alt="" width="96">stop</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/icons/previous.png" title="previous.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/previous.png" alt="" width="96">previous</a>
+<a href="../src/themes/schwarzwalder_black/icons/play.png" title="play.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/play.png" alt="" width="96">play</a>
+<a href="../src/themes/schwarzwalder_black/icons/pause.png" title="pause.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/pause.png" alt="" width="96">pause</a>
+<a href="../src/themes/schwarzwalder_black/icons/next.png" title="next.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/next.png" alt="" width="96">next</a>
+<a href="../src/themes/schwarzwalder_black/icons/stop.png" title="stop.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/stop.png" alt="" width="96">stop</a>
+</div>
+</article>
+<article>
+<div>
+<a href="../src/themes/classic/icons/replay.png" title="replay.png · 32 × 20"><img src="../src/themes/classic/icons/replay.png" alt="" width="96">replay</a>
+<a href="../src/themes/classic/icons/loop.png" title="loop.png · 12 × 10"><img src="../src/themes/classic/icons/loop.png" alt="" width="36">loop</a>
+<a href="../src/themes/classic/icons/loop_one.png" title="loop_one.png · 12 × 10"><img src="../src/themes/classic/icons/loop_one.png" alt="" width="36">loop one</a>
+<a href="../src/themes/classic/icons/lock.png" title="lock.png · 32 × 20"><img src="../src/themes/classic/icons/lock.png" alt="" width="96">lock</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/icons/replay.png" title="replay.png · 32 × 20"><img src="../src/themes/dark_mode/icons/replay.png" alt="" width="96">replay</a>
+<a href="../src/themes/dark_mode/icons/loop.png" title="loop.png · 12 × 10"><img src="../src/themes/dark_mode/icons/loop.png" alt="" width="36">loop</a>
+<a href="../src/themes/dark_mode/icons/loop_one.png" title="loop_one.png · 12 × 10"><img src="../src/themes/dark_mode/icons/loop_one.png" alt="" width="36">loop one</a>
+<a href="../src/themes/dark_mode/icons/lock.png" title="lock.png · 32 × 20"><img src="../src/themes/dark_mode/icons/lock.png" alt="" width="96">lock</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/icons/replay.png" title="replay.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/replay.png" alt="" width="96">replay</a>
+<a href="../src/themes/schwarzwalder/icons/loop.png" title="loop.png · 12 × 10"><img src="../src/themes/schwarzwalder/icons/loop.png" alt="" width="36">loop</a>
+<a href="../src/themes/schwarzwalder/icons/loop_one.png" title="loop_one.png · 12 × 10"><img src="../src/themes/schwarzwalder/icons/loop_one.png" alt="" width="36">loop one</a>
+<a href="../src/themes/schwarzwalder/icons/lock.png" title="lock.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/lock.png" alt="" width="96">lock</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/icons/replay.png" title="replay.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/replay.png" alt="" width="96">replay</a>
+<a href="../src/themes/schwarzwalder_black/icons/loop.png" title="loop.png · 12 × 10"><img src="../src/themes/schwarzwalder_black/icons/loop.png" alt="" width="36">loop</a>
+<a href="../src/themes/schwarzwalder_black/icons/loop_one.png" title="loop_one.png · 12 × 10"><img src="../src/themes/schwarzwalder_black/icons/loop_one.png" alt="" width="36">loop one</a>
+<a href="../src/themes/schwarzwalder_black/icons/lock.png" title="lock.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/lock.png" alt="" width="96">lock</a>
+</div>
+</article>
+<article>
+<div>
+<a href="../src/themes/classic/icons/speaker.png" title="speaker.png · 32 × 20"><img src="../src/themes/classic/icons/speaker.png" alt="" width="96">speaker</a>
+<a href="../src/themes/classic/icons/headphones.png" title="headphones.png · 32 × 20"><img src="../src/themes/classic/icons/headphones.png" alt="" width="96">headphones</a>
+<a href="../src/themes/classic/icons/mute.png" title="mute.png · 32 × 20"><img src="../src/themes/classic/icons/mute.png" alt="" width="96">mute</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/icons/speaker.png" title="speaker.png · 32 × 20"><img src="../src/themes/dark_mode/icons/speaker.png" alt="" width="96">speaker</a>
+<a href="../src/themes/dark_mode/icons/headphones.png" title="headphones.png · 32 × 20"><img src="../src/themes/dark_mode/icons/headphones.png" alt="" width="96">headphones</a>
+<a href="../src/themes/dark_mode/icons/mute.png" title="mute.png · 32 × 20"><img src="../src/themes/dark_mode/icons/mute.png" alt="" width="96">mute</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/icons/speaker.png" title="speaker.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/speaker.png" alt="" width="96">speaker</a>
+<a href="../src/themes/schwarzwalder/icons/headphones.png" title="headphones.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/headphones.png" alt="" width="96">headphones</a>
+<a href="../src/themes/schwarzwalder/icons/mute.png" title="mute.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/mute.png" alt="" width="96">mute</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/icons/speaker.png" title="speaker.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/speaker.png" alt="" width="96">speaker</a>
+<a href="../src/themes/schwarzwalder_black/icons/headphones.png" title="headphones.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/headphones.png" alt="" width="96">headphones</a>
+<a href="../src/themes/schwarzwalder_black/icons/mute.png" title="mute.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/mute.png" alt="" width="96">mute</a>
+</div>
+</article>
+</section>
+<h2>Normal and selected</h2>
+<section><header><b>Classic</b><b>Dark Mode</b><b>Schwarzwalder</b><b>Schwarzwalder Black</b></header>
+<article>
+<div>
+<a href="../src/themes/classic/icons/folder.png" title="folder.png · 32 × 20"><img src="../src/themes/classic/icons/folder.png" alt="" width="96">folder</a>
+<a href="../src/themes/classic/icons/song.png" title="song.png · 16 × 20"><img src="../src/themes/classic/icons/song.png" alt="" width="48">song</a>
+<a href="../src/themes/classic/icons/m3u.png" title="m3u.png · 16 × 8"><img src="../src/themes/classic/icons/m3u.png" alt="" width="48">m3u</a>
+<a href="../src/themes/classic/icons/m3u8.png" title="m3u8.png · 24 × 8"><img src="../src/themes/classic/icons/m3u8.png" alt="" width="72">m3u8</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/icons/folder.png" title="folder.png · 32 × 20"><img src="../src/themes/dark_mode/icons/folder.png" alt="" width="96">folder</a>
+<a href="../src/themes/dark_mode/icons/song.png" title="song.png · 16 × 20"><img src="../src/themes/dark_mode/icons/song.png" alt="" width="48">song</a>
+<a href="../src/themes/dark_mode/icons/m3u.png" title="m3u.png · 16 × 8"><img src="../src/themes/dark_mode/icons/m3u.png" alt="" width="48">m3u</a>
+<a href="../src/themes/dark_mode/icons/m3u8.png" title="m3u8.png · 24 × 8"><img src="../src/themes/dark_mode/icons/m3u8.png" alt="" width="72">m3u8</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/icons/folder.png" title="folder.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/folder.png" alt="" width="96">folder</a>
+<a href="../src/themes/schwarzwalder/icons/song.png" title="song.png · 16 × 20"><img src="../src/themes/schwarzwalder/icons/song.png" alt="" width="48">song</a>
+<a href="../src/themes/schwarzwalder/icons/m3u.png" title="m3u.png · 16 × 8"><img src="../src/themes/schwarzwalder/icons/m3u.png" alt="" width="48">m3u</a>
+<a href="../src/themes/schwarzwalder/icons/m3u8.png" title="m3u8.png · 24 × 8"><img src="../src/themes/schwarzwalder/icons/m3u8.png" alt="" width="72">m3u8</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/icons/folder.png" title="folder.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/folder.png" alt="" width="96">folder</a>
+<a href="../src/themes/schwarzwalder_black/icons/song.png" title="song.png · 16 × 20"><img src="../src/themes/schwarzwalder_black/icons/song.png" alt="" width="48">song</a>
+<a href="../src/themes/schwarzwalder_black/icons/m3u.png" title="m3u.png · 16 × 8"><img src="../src/themes/schwarzwalder_black/icons/m3u.png" alt="" width="48">m3u</a>
+<a href="../src/themes/schwarzwalder_black/icons/m3u8.png" title="m3u8.png · 24 × 8"><img src="../src/themes/schwarzwalder_black/icons/m3u8.png" alt="" width="72">m3u8</a>
+</div>
+</article>
+<article>
+<div class="selected">
+<a href="../src/themes/classic/icons/folder_selected.png" title="folder_selected.png · 32 × 20"><img src="../src/themes/classic/icons/folder_selected.png" alt="" width="96">folder</a>
+<a href="../src/themes/classic/icons/song_selected.png" title="song_selected.png · 16 × 20"><img src="../src/themes/classic/icons/song_selected.png" alt="" width="48">song</a>
+<a href="../src/themes/classic/icons/m3u_selected.png" title="m3u_selected.png · 16 × 8"><img src="../src/themes/classic/icons/m3u_selected.png" alt="" width="48">m3u</a>
+<a href="../src/themes/classic/icons/m3u8_selected.png" title="m3u8_selected.png · 24 × 8"><img src="../src/themes/classic/icons/m3u8_selected.png" alt="" width="72">m3u8</a>
+</div>
+<div class="selected">
+<a href="../src/themes/dark_mode/icons/folder_selected.png" title="folder_selected.png · 32 × 20"><img src="../src/themes/dark_mode/icons/folder_selected.png" alt="" width="96">folder</a>
+<a href="../src/themes/dark_mode/icons/song_selected.png" title="song_selected.png · 16 × 20"><img src="../src/themes/dark_mode/icons/song_selected.png" alt="" width="48">song</a>
+<a href="../src/themes/dark_mode/icons/m3u_selected.png" title="m3u_selected.png · 16 × 8"><img src="../src/themes/dark_mode/icons/m3u_selected.png" alt="" width="48">m3u</a>
+<a href="../src/themes/dark_mode/icons/m3u8_selected.png" title="m3u8_selected.png · 24 × 8"><img src="../src/themes/dark_mode/icons/m3u8_selected.png" alt="" width="72">m3u8</a>
+</div>
+<div class="selected">
+<a href="../src/themes/schwarzwalder/icons/folder_selected.png" title="folder_selected.png · 32 × 20"><img src="../src/themes/schwarzwalder/icons/folder_selected.png" alt="" width="96">folder</a>
+<a href="../src/themes/schwarzwalder/icons/song_selected.png" title="song_selected.png · 16 × 20"><img src="../src/themes/schwarzwalder/icons/song_selected.png" alt="" width="48">song</a>
+<a href="../src/themes/schwarzwalder/icons/m3u_selected.png" title="m3u_selected.png · 16 × 8"><img src="../src/themes/schwarzwalder/icons/m3u_selected.png" alt="" width="48">m3u</a>
+<a href="../src/themes/schwarzwalder/icons/m3u8_selected.png" title="m3u8_selected.png · 24 × 8"><img src="../src/themes/schwarzwalder/icons/m3u8_selected.png" alt="" width="72">m3u8</a>
+</div>
+<div class="selected">
+<a href="../src/themes/schwarzwalder_black/icons/folder_selected.png" title="folder_selected.png · 32 × 20"><img src="../src/themes/schwarzwalder_black/icons/folder_selected.png" alt="" width="96">folder</a>
+<a href="../src/themes/schwarzwalder_black/icons/song_selected.png" title="song_selected.png · 16 × 20"><img src="../src/themes/schwarzwalder_black/icons/song_selected.png" alt="" width="48">song</a>
+<a href="../src/themes/schwarzwalder_black/icons/m3u_selected.png" title="m3u_selected.png · 16 × 8"><img src="../src/themes/schwarzwalder_black/icons/m3u_selected.png" alt="" width="48">m3u</a>
+<a href="../src/themes/schwarzwalder_black/icons/m3u8_selected.png" title="m3u8_selected.png · 24 × 8"><img src="../src/themes/schwarzwalder_black/icons/m3u8_selected.png" alt="" width="72">m3u8</a>
+</div>
+</article>
+<article>
+<div>
+<a href="../src/themes/classic/icons/mp3.png" title="mp3.png · 20 × 10"><img src="../src/themes/classic/icons/mp3.png" alt="" width="60">MP3</a>
+<a href="../src/themes/classic/icons/flac.png" title="flac.png · 20 × 10"><img src="../src/themes/classic/icons/flac.png" alt="" width="60">flac</a>
+<a href="../src/themes/classic/icons/wav.png" title="wav.png · 20 × 10"><img src="../src/themes/classic/icons/wav.png" alt="" width="60">wav</a>
+<a href="../src/themes/classic/icons/wma.png" title="wma.png · 20 × 10"><img src="../src/themes/classic/icons/wma.png" alt="" width="60">wma</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/icons/mp3.png" title="mp3.png · 20 × 10"><img src="../src/themes/dark_mode/icons/mp3.png" alt="" width="60">MP3</a>
+<a href="../src/themes/dark_mode/icons/flac.png" title="flac.png · 20 × 10"><img src="../src/themes/dark_mode/icons/flac.png" alt="" width="60">flac</a>
+<a href="../src/themes/dark_mode/icons/wav.png" title="wav.png · 20 × 10"><img src="../src/themes/dark_mode/icons/wav.png" alt="" width="60">wav</a>
+<a href="../src/themes/dark_mode/icons/wma.png" title="wma.png · 20 × 10"><img src="../src/themes/dark_mode/icons/wma.png" alt="" width="60">wma</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/icons/mp3.png" title="mp3.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/mp3.png" alt="" width="60">MP3</a>
+<a href="../src/themes/schwarzwalder/icons/flac.png" title="flac.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/flac.png" alt="" width="60">flac</a>
+<a href="../src/themes/schwarzwalder/icons/wav.png" title="wav.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/wav.png" alt="" width="60">wav</a>
+<a href="../src/themes/schwarzwalder/icons/wma.png" title="wma.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/wma.png" alt="" width="60">wma</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/icons/mp3.png" title="mp3.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/mp3.png" alt="" width="60">MP3</a>
+<a href="../src/themes/schwarzwalder_black/icons/flac.png" title="flac.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/flac.png" alt="" width="60">flac</a>
+<a href="../src/themes/schwarzwalder_black/icons/wav.png" title="wav.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/wav.png" alt="" width="60">wav</a>
+<a href="../src/themes/schwarzwalder_black/icons/wma.png" title="wma.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/wma.png" alt="" width="60">wma</a>
+</div>
+</article>
+<article>
+<div class="selected">
+<a href="../src/themes/classic/icons/mp3_selected.png" title="mp3_selected.png · 20 × 10"><img src="../src/themes/classic/icons/mp3_selected.png" alt="" width="60">MP3</a>
+<a href="../src/themes/classic/icons/flac_selected.png" title="flac_selected.png · 20 × 10"><img src="../src/themes/classic/icons/flac_selected.png" alt="" width="60">flac</a>
+<a href="../src/themes/classic/icons/wav_selected.png" title="wav_selected.png · 20 × 10"><img src="../src/themes/classic/icons/wav_selected.png" alt="" width="60">wav</a>
+<a href="../src/themes/classic/icons/wma_selected.png" title="wma_selected.png · 20 × 10"><img src="../src/themes/classic/icons/wma_selected.png" alt="" width="60">wma</a>
+</div>
+<div class="selected">
+<a href="../src/themes/dark_mode/icons/mp3_selected.png" title="mp3_selected.png · 20 × 10"><img src="../src/themes/dark_mode/icons/mp3_selected.png" alt="" width="60">MP3</a>
+<a href="../src/themes/dark_mode/icons/flac_selected.png" title="flac_selected.png · 20 × 10"><img src="../src/themes/dark_mode/icons/flac_selected.png" alt="" width="60">flac</a>
+<a href="../src/themes/dark_mode/icons/wav_selected.png" title="wav_selected.png · 20 × 10"><img src="../src/themes/dark_mode/icons/wav_selected.png" alt="" width="60">wav</a>
+<a href="../src/themes/dark_mode/icons/wma_selected.png" title="wma_selected.png · 20 × 10"><img src="../src/themes/dark_mode/icons/wma_selected.png" alt="" width="60">wma</a>
+</div>
+<div class="selected">
+<a href="../src/themes/schwarzwalder/icons/mp3_selected.png" title="mp3_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/mp3_selected.png" alt="" width="60">MP3</a>
+<a href="../src/themes/schwarzwalder/icons/flac_selected.png" title="flac_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/flac_selected.png" alt="" width="60">flac</a>
+<a href="../src/themes/schwarzwalder/icons/wav_selected.png" title="wav_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/wav_selected.png" alt="" width="60">wav</a>
+<a href="../src/themes/schwarzwalder/icons/wma_selected.png" title="wma_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/wma_selected.png" alt="" width="60">wma</a>
+</div>
+<div class="selected">
+<a href="../src/themes/schwarzwalder_black/icons/mp3_selected.png" title="mp3_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/mp3_selected.png" alt="" width="60">MP3</a>
+<a href="../src/themes/schwarzwalder_black/icons/flac_selected.png" title="flac_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/flac_selected.png" alt="" width="60">flac</a>
+<a href="../src/themes/schwarzwalder_black/icons/wav_selected.png" title="wav_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/wav_selected.png" alt="" width="60">wav</a>
+<a href="../src/themes/schwarzwalder_black/icons/wma_selected.png" title="wma_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/wma_selected.png" alt="" width="60">wma</a>
+</div>
+</article>
+<article>
+<div>
+<a href="../src/themes/classic/icons/aac.png" title="aac.png · 26 × 10"><img src="../src/themes/classic/icons/aac.png" alt="" width="78">AAC</a>
+<a href="../src/themes/classic/icons/he1.png" title="he1.png · 30 × 10"><img src="../src/themes/classic/icons/he1.png" alt="" width="90">he1</a>
+<a href="../src/themes/classic/icons/he2.png" title="he2.png · 30 × 10"><img src="../src/themes/classic/icons/he2.png" alt="" width="90">he2</a>
+<a href="../src/themes/classic/icons/mono.png" title="mono.png · 20 × 10"><img src="../src/themes/classic/icons/mono.png" alt="" width="60">mono</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/icons/aac.png" title="aac.png · 26 × 10"><img src="../src/themes/dark_mode/icons/aac.png" alt="" width="78">AAC</a>
+<a href="../src/themes/dark_mode/icons/he1.png" title="he1.png · 30 × 10"><img src="../src/themes/dark_mode/icons/he1.png" alt="" width="90">he1</a>
+<a href="../src/themes/dark_mode/icons/he2.png" title="he2.png · 30 × 10"><img src="../src/themes/dark_mode/icons/he2.png" alt="" width="90">he2</a>
+<a href="../src/themes/dark_mode/icons/mono.png" title="mono.png · 20 × 10"><img src="../src/themes/dark_mode/icons/mono.png" alt="" width="60">mono</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/icons/aac.png" title="aac.png · 26 × 10"><img src="../src/themes/schwarzwalder/icons/aac.png" alt="" width="78">AAC</a>
+<a href="../src/themes/schwarzwalder/icons/he1.png" title="he1.png · 30 × 10"><img src="../src/themes/schwarzwalder/icons/he1.png" alt="" width="90">he1</a>
+<a href="../src/themes/schwarzwalder/icons/he2.png" title="he2.png · 30 × 10"><img src="../src/themes/schwarzwalder/icons/he2.png" alt="" width="90">he2</a>
+<a href="../src/themes/schwarzwalder/icons/mono.png" title="mono.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/mono.png" alt="" width="60">mono</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/icons/aac.png" title="aac.png · 26 × 10"><img src="../src/themes/schwarzwalder_black/icons/aac.png" alt="" width="78">AAC</a>
+<a href="../src/themes/schwarzwalder_black/icons/he1.png" title="he1.png · 30 × 10"><img src="../src/themes/schwarzwalder_black/icons/he1.png" alt="" width="90">he1</a>
+<a href="../src/themes/schwarzwalder_black/icons/he2.png" title="he2.png · 30 × 10"><img src="../src/themes/schwarzwalder_black/icons/he2.png" alt="" width="90">he2</a>
+<a href="../src/themes/schwarzwalder_black/icons/mono.png" title="mono.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/mono.png" alt="" width="60">mono</a>
+</div>
+</article>
+<article>
+<div class="selected">
+<a href="../src/themes/classic/icons/aac_selected.png" title="aac_selected.png · 26 × 10"><img src="../src/themes/classic/icons/aac_selected.png" alt="" width="78">AAC</a>
+<a href="../src/themes/classic/icons/he1_selected.png" title="he1_selected.png · 30 × 10"><img src="../src/themes/classic/icons/he1_selected.png" alt="" width="90">he1</a>
+<a href="../src/themes/classic/icons/he2_selected.png" title="he2_selected.png · 30 × 10"><img src="../src/themes/classic/icons/he2_selected.png" alt="" width="90">he2</a>
+<a href="../src/themes/classic/icons/mono_selected.png" title="mono_selected.png · 20 × 10"><img src="../src/themes/classic/icons/mono_selected.png" alt="" width="60">mono</a>
+</div>
+<div class="selected">
+<a href="../src/themes/dark_mode/icons/aac_selected.png" title="aac_selected.png · 26 × 10"><img src="../src/themes/dark_mode/icons/aac_selected.png" alt="" width="78">AAC</a>
+<a href="../src/themes/dark_mode/icons/he1_selected.png" title="he1_selected.png · 30 × 10"><img src="../src/themes/dark_mode/icons/he1_selected.png" alt="" width="90">he1</a>
+<a href="../src/themes/dark_mode/icons/he2_selected.png" title="he2_selected.png · 30 × 10"><img src="../src/themes/dark_mode/icons/he2_selected.png" alt="" width="90">he2</a>
+<a href="../src/themes/dark_mode/icons/mono_selected.png" title="mono_selected.png · 20 × 10"><img src="../src/themes/dark_mode/icons/mono_selected.png" alt="" width="60">mono</a>
+</div>
+<div class="selected">
+<a href="../src/themes/schwarzwalder/icons/aac_selected.png" title="aac_selected.png · 26 × 10"><img src="../src/themes/schwarzwalder/icons/aac_selected.png" alt="" width="78">AAC</a>
+<a href="../src/themes/schwarzwalder/icons/he1_selected.png" title="he1_selected.png · 30 × 10"><img src="../src/themes/schwarzwalder/icons/he1_selected.png" alt="" width="90">he1</a>
+<a href="../src/themes/schwarzwalder/icons/he2_selected.png" title="he2_selected.png · 30 × 10"><img src="../src/themes/schwarzwalder/icons/he2_selected.png" alt="" width="90">he2</a>
+<a href="../src/themes/schwarzwalder/icons/mono_selected.png" title="mono_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/mono_selected.png" alt="" width="60">mono</a>
+</div>
+<div class="selected">
+<a href="../src/themes/schwarzwalder_black/icons/aac_selected.png" title="aac_selected.png · 26 × 10"><img src="../src/themes/schwarzwalder_black/icons/aac_selected.png" alt="" width="78">AAC</a>
+<a href="../src/themes/schwarzwalder_black/icons/he1_selected.png" title="he1_selected.png · 30 × 10"><img src="../src/themes/schwarzwalder_black/icons/he1_selected.png" alt="" width="90">he1</a>
+<a href="../src/themes/schwarzwalder_black/icons/he2_selected.png" title="he2_selected.png · 30 × 10"><img src="../src/themes/schwarzwalder_black/icons/he2_selected.png" alt="" width="90">he2</a>
+<a href="../src/themes/schwarzwalder_black/icons/mono_selected.png" title="mono_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/mono_selected.png" alt="" width="60">mono</a>
+</div>
+</article>
+<article>
+<div>
+<a href="../src/themes/classic/icons/at1.png" title="at1.png · 20 × 10"><img src="../src/themes/classic/icons/at1.png" alt="" width="60">at1</a>
+<a href="../src/themes/classic/icons/at3.png" title="at3.png · 20 × 10"><img src="../src/themes/classic/icons/at3.png" alt="" width="60">at3</a>
+<a href="../src/themes/classic/icons/at3plus.png" title="at3plus.png · 20 × 10"><img src="../src/themes/classic/icons/at3plus.png" alt="" width="60">at3plus</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/icons/at1.png" title="at1.png · 20 × 10"><img src="../src/themes/dark_mode/icons/at1.png" alt="" width="60">at1</a>
+<a href="../src/themes/dark_mode/icons/at3.png" title="at3.png · 20 × 10"><img src="../src/themes/dark_mode/icons/at3.png" alt="" width="60">at3</a>
+<a href="../src/themes/dark_mode/icons/at3plus.png" title="at3plus.png · 20 × 10"><img src="../src/themes/dark_mode/icons/at3plus.png" alt="" width="60">at3plus</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/icons/at1.png" title="at1.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/at1.png" alt="" width="60">at1</a>
+<a href="../src/themes/schwarzwalder/icons/at3.png" title="at3.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/at3.png" alt="" width="60">at3</a>
+<a href="../src/themes/schwarzwalder/icons/at3plus.png" title="at3plus.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/at3plus.png" alt="" width="60">at3plus</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/icons/at1.png" title="at1.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/at1.png" alt="" width="60">at1</a>
+<a href="../src/themes/schwarzwalder_black/icons/at3.png" title="at3.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/at3.png" alt="" width="60">at3</a>
+<a href="../src/themes/schwarzwalder_black/icons/at3plus.png" title="at3plus.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/at3plus.png" alt="" width="60">at3plus</a>
+</div>
+</article>
+<article>
+<div class="selected">
+<a href="../src/themes/classic/icons/at1_selected.png" title="at1_selected.png · 20 × 10"><img src="../src/themes/classic/icons/at1_selected.png" alt="" width="60">at1</a>
+<a href="../src/themes/classic/icons/at3_selected.png" title="at3_selected.png · 20 × 10"><img src="../src/themes/classic/icons/at3_selected.png" alt="" width="60">at3</a>
+<a href="../src/themes/classic/icons/at3plus_selected.png" title="at3plus_selected.png · 20 × 10"><img src="../src/themes/classic/icons/at3plus_selected.png" alt="" width="60">at3plus</a>
+</div>
+<div class="selected">
+<a href="../src/themes/dark_mode/icons/at1_selected.png" title="at1_selected.png · 20 × 10"><img src="../src/themes/dark_mode/icons/at1_selected.png" alt="" width="60">at1</a>
+<a href="../src/themes/dark_mode/icons/at3_selected.png" title="at3_selected.png · 20 × 10"><img src="../src/themes/dark_mode/icons/at3_selected.png" alt="" width="60">at3</a>
+<a href="../src/themes/dark_mode/icons/at3plus_selected.png" title="at3plus_selected.png · 20 × 10"><img src="../src/themes/dark_mode/icons/at3plus_selected.png" alt="" width="60">at3plus</a>
+</div>
+<div class="selected">
+<a href="../src/themes/schwarzwalder/icons/at1_selected.png" title="at1_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/at1_selected.png" alt="" width="60">at1</a>
+<a href="../src/themes/schwarzwalder/icons/at3_selected.png" title="at3_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/at3_selected.png" alt="" width="60">at3</a>
+<a href="../src/themes/schwarzwalder/icons/at3plus_selected.png" title="at3plus_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/at3plus_selected.png" alt="" width="60">at3plus</a>
+</div>
+<div class="selected">
+<a href="../src/themes/schwarzwalder_black/icons/at1_selected.png" title="at1_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/at1_selected.png" alt="" width="60">at1</a>
+<a href="../src/themes/schwarzwalder_black/icons/at3_selected.png" title="at3_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/at3_selected.png" alt="" width="60">at3</a>
+<a href="../src/themes/schwarzwalder_black/icons/at3plus_selected.png" title="at3plus_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/at3plus_selected.png" alt="" width="60">at3plus</a>
+</div>
+</article>
+<article>
+<div>
+<a href="../src/themes/classic/icons/vorbis.png" title="vorbis.png · 26 × 10"><img src="../src/themes/classic/icons/vorbis.png" alt="" width="78">vorbis</a>
+<a href="../src/themes/classic/icons/opus.png" title="opus.png · 20 × 10"><img src="../src/themes/classic/icons/opus.png" alt="" width="60">opus</a>
+<a href="../src/themes/classic/icons/ac3.png" title="ac3.png · 20 × 10"><img src="../src/themes/classic/icons/ac3.png" alt="" width="60">ac3</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/icons/vorbis.png" title="vorbis.png · 26 × 10"><img src="../src/themes/dark_mode/icons/vorbis.png" alt="" width="78">vorbis</a>
+<a href="../src/themes/dark_mode/icons/opus.png" title="opus.png · 20 × 10"><img src="../src/themes/dark_mode/icons/opus.png" alt="" width="60">opus</a>
+<a href="../src/themes/dark_mode/icons/ac3.png" title="ac3.png · 20 × 10"><img src="../src/themes/dark_mode/icons/ac3.png" alt="" width="60">ac3</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/icons/vorbis.png" title="vorbis.png · 26 × 10"><img src="../src/themes/schwarzwalder/icons/vorbis.png" alt="" width="78">vorbis</a>
+<a href="../src/themes/schwarzwalder/icons/opus.png" title="opus.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/opus.png" alt="" width="60">opus</a>
+<a href="../src/themes/schwarzwalder/icons/ac3.png" title="ac3.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/ac3.png" alt="" width="60">ac3</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/icons/vorbis.png" title="vorbis.png · 26 × 10"><img src="../src/themes/schwarzwalder_black/icons/vorbis.png" alt="" width="78">vorbis</a>
+<a href="../src/themes/schwarzwalder_black/icons/opus.png" title="opus.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/opus.png" alt="" width="60">opus</a>
+<a href="../src/themes/schwarzwalder_black/icons/ac3.png" title="ac3.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/ac3.png" alt="" width="60">ac3</a>
+</div>
+</article>
+<article>
+<div class="selected">
+<a href="../src/themes/classic/icons/vorbis_selected.png" title="vorbis_selected.png · 26 × 10"><img src="../src/themes/classic/icons/vorbis_selected.png" alt="" width="78">vorbis</a>
+<a href="../src/themes/classic/icons/opus_selected.png" title="opus_selected.png · 20 × 10"><img src="../src/themes/classic/icons/opus_selected.png" alt="" width="60">opus</a>
+<a href="../src/themes/classic/icons/ac3_selected.png" title="ac3_selected.png · 20 × 10"><img src="../src/themes/classic/icons/ac3_selected.png" alt="" width="60">ac3</a>
+</div>
+<div class="selected">
+<a href="../src/themes/dark_mode/icons/vorbis_selected.png" title="vorbis_selected.png · 26 × 10"><img src="../src/themes/dark_mode/icons/vorbis_selected.png" alt="" width="78">vorbis</a>
+<a href="../src/themes/dark_mode/icons/opus_selected.png" title="opus_selected.png · 20 × 10"><img src="../src/themes/dark_mode/icons/opus_selected.png" alt="" width="60">opus</a>
+<a href="../src/themes/dark_mode/icons/ac3_selected.png" title="ac3_selected.png · 20 × 10"><img src="../src/themes/dark_mode/icons/ac3_selected.png" alt="" width="60">ac3</a>
+</div>
+<div class="selected">
+<a href="../src/themes/schwarzwalder/icons/vorbis_selected.png" title="vorbis_selected.png · 26 × 10"><img src="../src/themes/schwarzwalder/icons/vorbis_selected.png" alt="" width="78">vorbis</a>
+<a href="../src/themes/schwarzwalder/icons/opus_selected.png" title="opus_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/opus_selected.png" alt="" width="60">opus</a>
+<a href="../src/themes/schwarzwalder/icons/ac3_selected.png" title="ac3_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/ac3_selected.png" alt="" width="60">ac3</a>
+</div>
+<div class="selected">
+<a href="../src/themes/schwarzwalder_black/icons/vorbis_selected.png" title="vorbis_selected.png · 26 × 10"><img src="../src/themes/schwarzwalder_black/icons/vorbis_selected.png" alt="" width="78">vorbis</a>
+<a href="../src/themes/schwarzwalder_black/icons/opus_selected.png" title="opus_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/opus_selected.png" alt="" width="60">opus</a>
+<a href="../src/themes/schwarzwalder_black/icons/ac3_selected.png" title="ac3_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/ac3_selected.png" alt="" width="60">ac3</a>
+</div>
+</article>
+<article>
+<div>
+<a href="../src/themes/classic/icons/rate_44100.png" title="rate_44100.png · 20 × 10"><img src="../src/themes/classic/icons/rate_44100.png" alt="" width="60">44.1k</a>
+<a href="../src/themes/classic/icons/rate_48000.png" title="rate_48000.png · 20 × 10"><img src="../src/themes/classic/icons/rate_48000.png" alt="" width="60">48k</a>
+<a href="../src/themes/classic/icons/cpu.png" title="cpu.png · 12 × 10"><img src="../src/themes/classic/icons/cpu.png" alt="" width="36">cpu</a>
+<a href="../src/themes/classic/icons/ffmpeg.png" title="ffmpeg.png · 12 × 10"><img src="../src/themes/classic/icons/ffmpeg.png" alt="" width="36">ffmpeg</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/icons/rate_44100.png" title="rate_44100.png · 20 × 10"><img src="../src/themes/dark_mode/icons/rate_44100.png" alt="" width="60">44.1k</a>
+<a href="../src/themes/dark_mode/icons/rate_48000.png" title="rate_48000.png · 20 × 10"><img src="../src/themes/dark_mode/icons/rate_48000.png" alt="" width="60">48k</a>
+<a href="../src/themes/dark_mode/icons/cpu.png" title="cpu.png · 12 × 10"><img src="../src/themes/dark_mode/icons/cpu.png" alt="" width="36">cpu</a>
+<a href="../src/themes/dark_mode/icons/ffmpeg.png" title="ffmpeg.png · 12 × 10"><img src="../src/themes/dark_mode/icons/ffmpeg.png" alt="" width="36">ffmpeg</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/icons/rate_44100.png" title="rate_44100.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/rate_44100.png" alt="" width="60">44.1k</a>
+<a href="../src/themes/schwarzwalder/icons/rate_48000.png" title="rate_48000.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/rate_48000.png" alt="" width="60">48k</a>
+<a href="../src/themes/schwarzwalder/icons/cpu.png" title="cpu.png · 12 × 10"><img src="../src/themes/schwarzwalder/icons/cpu.png" alt="" width="36">cpu</a>
+<a href="../src/themes/schwarzwalder/icons/ffmpeg.png" title="ffmpeg.png · 12 × 10"><img src="../src/themes/schwarzwalder/icons/ffmpeg.png" alt="" width="36">ffmpeg</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/icons/rate_44100.png" title="rate_44100.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/rate_44100.png" alt="" width="60">44.1k</a>
+<a href="../src/themes/schwarzwalder_black/icons/rate_48000.png" title="rate_48000.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/rate_48000.png" alt="" width="60">48k</a>
+<a href="../src/themes/schwarzwalder_black/icons/cpu.png" title="cpu.png · 12 × 10"><img src="../src/themes/schwarzwalder_black/icons/cpu.png" alt="" width="36">cpu</a>
+<a href="../src/themes/schwarzwalder_black/icons/ffmpeg.png" title="ffmpeg.png · 12 × 10"><img src="../src/themes/schwarzwalder_black/icons/ffmpeg.png" alt="" width="36">ffmpeg</a>
+</div>
+</article>
+<article>
+<div class="selected">
+<a href="../src/themes/classic/icons/rate_44100_selected.png" title="rate_44100_selected.png · 20 × 10"><img src="../src/themes/classic/icons/rate_44100_selected.png" alt="" width="60">44.1k</a>
+<a href="../src/themes/classic/icons/rate_48000_selected.png" title="rate_48000_selected.png · 20 × 10"><img src="../src/themes/classic/icons/rate_48000_selected.png" alt="" width="60">48k</a>
+<a href="../src/themes/classic/icons/cpu_selected.png" title="cpu_selected.png · 12 × 10"><img src="../src/themes/classic/icons/cpu_selected.png" alt="" width="36">cpu</a>
+<a href="../src/themes/classic/icons/ffmpeg_selected.png" title="ffmpeg_selected.png · 12 × 10"><img src="../src/themes/classic/icons/ffmpeg_selected.png" alt="" width="36">ffmpeg</a>
+</div>
+<div class="selected">
+<a href="../src/themes/dark_mode/icons/rate_44100_selected.png" title="rate_44100_selected.png · 20 × 10"><img src="../src/themes/dark_mode/icons/rate_44100_selected.png" alt="" width="60">44.1k</a>
+<a href="../src/themes/dark_mode/icons/rate_48000_selected.png" title="rate_48000_selected.png · 20 × 10"><img src="../src/themes/dark_mode/icons/rate_48000_selected.png" alt="" width="60">48k</a>
+<a href="../src/themes/dark_mode/icons/cpu_selected.png" title="cpu_selected.png · 12 × 10"><img src="../src/themes/dark_mode/icons/cpu_selected.png" alt="" width="36">cpu</a>
+<a href="../src/themes/dark_mode/icons/ffmpeg_selected.png" title="ffmpeg_selected.png · 12 × 10"><img src="../src/themes/dark_mode/icons/ffmpeg_selected.png" alt="" width="36">ffmpeg</a>
+</div>
+<div class="selected">
+<a href="../src/themes/schwarzwalder/icons/rate_44100_selected.png" title="rate_44100_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/rate_44100_selected.png" alt="" width="60">44.1k</a>
+<a href="../src/themes/schwarzwalder/icons/rate_48000_selected.png" title="rate_48000_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder/icons/rate_48000_selected.png" alt="" width="60">48k</a>
+<a href="../src/themes/schwarzwalder/icons/cpu_selected.png" title="cpu_selected.png · 12 × 10"><img src="../src/themes/schwarzwalder/icons/cpu_selected.png" alt="" width="36">cpu</a>
+<a href="../src/themes/schwarzwalder/icons/ffmpeg_selected.png" title="ffmpeg_selected.png · 12 × 10"><img src="../src/themes/schwarzwalder/icons/ffmpeg_selected.png" alt="" width="36">ffmpeg</a>
+</div>
+<div class="selected">
+<a href="../src/themes/schwarzwalder_black/icons/rate_44100_selected.png" title="rate_44100_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/rate_44100_selected.png" alt="" width="60">44.1k</a>
+<a href="../src/themes/schwarzwalder_black/icons/rate_48000_selected.png" title="rate_48000_selected.png · 20 × 10"><img src="../src/themes/schwarzwalder_black/icons/rate_48000_selected.png" alt="" width="60">48k</a>
+<a href="../src/themes/schwarzwalder_black/icons/cpu_selected.png" title="cpu_selected.png · 12 × 10"><img src="../src/themes/schwarzwalder_black/icons/cpu_selected.png" alt="" width="36">cpu</a>
+<a href="../src/themes/schwarzwalder_black/icons/ffmpeg_selected.png" title="ffmpeg_selected.png · 12 × 10"><img src="../src/themes/schwarzwalder_black/icons/ffmpeg_selected.png" alt="" width="36">ffmpeg</a>
+</div>
+</article>
+</section>
+<h2>Meters, motion and patterns</h2>
+<section><header><b>Classic</b><b>Dark Mode</b><b>Schwarzwalder</b><b>Schwarzwalder Black</b></header>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/progress_fill.png" title="progress_fill.png · 348 × 8"><img src="../src/themes/classic/backgrounds/progress_fill.png" alt="" width="348">progress fill</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/progress_fill.png" title="progress_fill.png · 348 × 8"><img src="../src/themes/dark_mode/backgrounds/progress_fill.png" alt="" width="348">progress fill</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/progress_fill.png" title="progress_fill.png · 348 × 8"><img src="../src/themes/schwarzwalder/backgrounds/progress_fill.png" alt="" width="348">progress fill</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/progress_fill.png" title="progress_fill.png · 348 × 8"><img src="../src/themes/schwarzwalder_black/backgrounds/progress_fill.png" alt="" width="348">progress fill</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/volume_fill.png" title="volume_fill.png · 60 × 5"><img src="../src/themes/classic/backgrounds/volume_fill.png" alt="" width="60">volume fill</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/volume_fill.png" title="volume_fill.png · 60 × 5"><img src="../src/themes/dark_mode/backgrounds/volume_fill.png" alt="" width="60">volume fill</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/volume_fill.png" title="volume_fill.png · 60 × 5"><img src="../src/themes/schwarzwalder/backgrounds/volume_fill.png" alt="" width="60">volume fill</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/volume_fill.png" title="volume_fill.png · 60 × 5"><img src="../src/themes/schwarzwalder_black/backgrounds/volume_fill.png" alt="" width="60">volume fill</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/list_spinner.png" title="list_spinner.png · 104 × 13"><img src="../src/themes/classic/backgrounds/list_spinner.png" alt="" width="104">list spinner</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/list_spinner.png" title="list_spinner.png · 104 × 13"><img src="../src/themes/dark_mode/backgrounds/list_spinner.png" alt="" width="104">list spinner</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/list_spinner.png" title="list_spinner.png · 104 × 13"><img src="../src/themes/schwarzwalder/backgrounds/list_spinner.png" alt="" width="104">list spinner</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/list_spinner.png" title="list_spinner.png · 104 × 13"><img src="../src/themes/schwarzwalder_black/backgrounds/list_spinner.png" alt="" width="104">list spinner</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/player_spinner.png" title="player_spinner.png · 104 × 13"><img src="../src/themes/classic/backgrounds/player_spinner.png" alt="" width="104">player spinner</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/player_spinner.png" title="player_spinner.png · 104 × 13"><img src="../src/themes/dark_mode/backgrounds/player_spinner.png" alt="" width="104">player spinner</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/player_spinner.png" title="player_spinner.png · 104 × 13"><img src="../src/themes/schwarzwalder/backgrounds/player_spinner.png" alt="" width="104">player spinner</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/player_spinner.png" title="player_spinner.png · 104 × 13"><img src="../src/themes/schwarzwalder_black/backgrounds/player_spinner.png" alt="" width="104">player spinner</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/divider.png" title="divider.png · 32 × 1"><img src="../src/themes/classic/backgrounds/divider.png" alt="" width="32">divider</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/divider.png" title="divider.png · 32 × 1"><img src="../src/themes/dark_mode/backgrounds/divider.png" alt="" width="32">divider</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/divider.png" title="divider.png · 32 × 1"><img src="../src/themes/schwarzwalder/backgrounds/divider.png" alt="" width="32">divider</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/divider.png" title="divider.png · 32 × 1"><img src="../src/themes/schwarzwalder_black/backgrounds/divider.png" alt="" width="32">divider</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/empty_tile.png" title="empty_tile.png · 32 × 241"><img src="../src/themes/classic/backgrounds/empty_tile.png" alt="" width="32">empty tile</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/empty_tile.png" title="empty_tile.png · 32 × 241"><img src="../src/themes/dark_mode/backgrounds/empty_tile.png" alt="" width="32">empty tile</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/empty_tile.png" title="empty_tile.png · 32 × 241"><img src="../src/themes/schwarzwalder/backgrounds/empty_tile.png" alt="" width="32">empty tile</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/empty_tile.png" title="empty_tile.png · 32 × 241"><img src="../src/themes/schwarzwalder_black/backgrounds/empty_tile.png" alt="" width="32">empty tile</a>
+</div>
+</article>
+</section>
+<h2>Backgrounds and controls</h2>
+<section><header><b>Classic</b><b>Dark Mode</b><b>Schwarzwalder</b><b>Schwarzwalder Black</b></header>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/browse_tabs.png" title="browse_tabs.png · 480 × 27"><img src="../src/themes/classic/backgrounds/browse_tabs.png" alt="" width="480">browse tabs</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/browse_tabs.png" title="browse_tabs.png · 480 × 27"><img src="../src/themes/dark_mode/backgrounds/browse_tabs.png" alt="" width="480">browse tabs</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/browse_tabs.png" title="browse_tabs.png · 480 × 27"><img src="../src/themes/schwarzwalder/backgrounds/browse_tabs.png" alt="" width="480">browse tabs</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/browse_tabs.png" title="browse_tabs.png · 480 × 27"><img src="../src/themes/schwarzwalder_black/backgrounds/browse_tabs.png" alt="" width="480">browse tabs</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/browse_folder.png" title="browse_folder.png · 480 × 24"><img src="../src/themes/classic/backgrounds/browse_folder.png" alt="" width="480">browse folder</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/browse_folder.png" title="browse_folder.png · 480 × 24"><img src="../src/themes/dark_mode/backgrounds/browse_folder.png" alt="" width="480">browse folder</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/browse_folder.png" title="browse_folder.png · 480 × 24"><img src="../src/themes/schwarzwalder/backgrounds/browse_folder.png" alt="" width="480">browse folder</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/browse_folder.png" title="browse_folder.png · 480 × 24"><img src="../src/themes/schwarzwalder_black/backgrounds/browse_folder.png" alt="" width="480">browse folder</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/browse_normal.png" title="browse_normal.png · 480 × 20"><img src="../src/themes/classic/backgrounds/browse_normal.png" alt="" width="480">browse normal</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/browse_normal.png" title="browse_normal.png · 480 × 20"><img src="../src/themes/dark_mode/backgrounds/browse_normal.png" alt="" width="480">browse normal</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/browse_normal.png" title="browse_normal.png · 480 × 20"><img src="../src/themes/schwarzwalder/backgrounds/browse_normal.png" alt="" width="480">browse normal</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/browse_normal.png" title="browse_normal.png · 480 × 20"><img src="../src/themes/schwarzwalder_black/backgrounds/browse_normal.png" alt="" width="480">browse normal</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/browse_selection.png" title="browse_selection.png · 480 × 20"><img src="../src/themes/classic/backgrounds/browse_selection.png" alt="" width="480">browse selection</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/browse_selection.png" title="browse_selection.png · 480 × 20"><img src="../src/themes/dark_mode/backgrounds/browse_selection.png" alt="" width="480">browse selection</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/browse_selection.png" title="browse_selection.png · 480 × 20"><img src="../src/themes/schwarzwalder/backgrounds/browse_selection.png" alt="" width="480">browse selection</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/browse_selection.png" title="browse_selection.png · 480 × 20"><img src="../src/themes/schwarzwalder_black/backgrounds/browse_selection.png" alt="" width="480">browse selection</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/browse_footer.png" title="browse_footer.png · 480 × 61"><img src="../src/themes/classic/backgrounds/browse_footer.png" alt="" width="480">browse footer</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/browse_footer.png" title="browse_footer.png · 480 × 61"><img src="../src/themes/dark_mode/backgrounds/browse_footer.png" alt="" width="480">browse footer</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/browse_footer.png" title="browse_footer.png · 480 × 61"><img src="../src/themes/schwarzwalder/backgrounds/browse_footer.png" alt="" width="480">browse footer</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/browse_footer.png" title="browse_footer.png · 480 × 61"><img src="../src/themes/schwarzwalder_black/backgrounds/browse_footer.png" alt="" width="480">browse footer</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/now_playing_header.png" title="now_playing_header.png · 480 × 31"><img src="../src/themes/classic/backgrounds/now_playing_header.png" alt="" width="480">now playing header</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/now_playing_header.png" title="now_playing_header.png · 480 × 31"><img src="../src/themes/dark_mode/backgrounds/now_playing_header.png" alt="" width="480">now playing header</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/now_playing_header.png" title="now_playing_header.png · 480 × 31"><img src="../src/themes/schwarzwalder/backgrounds/now_playing_header.png" alt="" width="480">now playing header</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/now_playing_header.png" title="now_playing_header.png · 480 × 31"><img src="../src/themes/schwarzwalder_black/backgrounds/now_playing_header.png" alt="" width="480">now playing header</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/now_playing_body.png" title="now_playing_body.png · 480 × 219"><img src="../src/themes/classic/backgrounds/now_playing_body.png" alt="" width="480">now playing body</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/now_playing_body.png" title="now_playing_body.png · 480 × 219"><img src="../src/themes/dark_mode/backgrounds/now_playing_body.png" alt="" width="480">now playing body</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/now_playing_body.png" title="now_playing_body.png · 480 × 219"><img src="../src/themes/schwarzwalder/backgrounds/now_playing_body.png" alt="" width="480">now playing body</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/now_playing_body.png" title="now_playing_body.png · 480 × 219"><img src="../src/themes/schwarzwalder_black/backgrounds/now_playing_body.png" alt="" width="480">now playing body</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/now_playing_footer.png" title="now_playing_footer.png · 480 × 22"><img src="../src/themes/classic/backgrounds/now_playing_footer.png" alt="" width="480">now playing footer</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/now_playing_footer.png" title="now_playing_footer.png · 480 × 22"><img src="../src/themes/dark_mode/backgrounds/now_playing_footer.png" alt="" width="480">now playing footer</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/now_playing_footer.png" title="now_playing_footer.png · 480 × 22"><img src="../src/themes/schwarzwalder/backgrounds/now_playing_footer.png" alt="" width="480">now playing footer</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/now_playing_footer.png" title="now_playing_footer.png · 480 × 22"><img src="../src/themes/schwarzwalder_black/backgrounds/now_playing_footer.png" alt="" width="480">now playing footer</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/playback_button.png" title="playback_button.png · 108 × 30"><img src="../src/themes/classic/backgrounds/playback_button.png" alt="" width="108">playback button</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/playback_button.png" title="playback_button.png · 108 × 30"><img src="../src/themes/dark_mode/backgrounds/playback_button.png" alt="" width="108">playback button</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/playback_button.png" title="playback_button.png · 108 × 30"><img src="../src/themes/schwarzwalder/backgrounds/playback_button.png" alt="" width="108">playback button</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/playback_button.png" title="playback_button.png · 108 × 30"><img src="../src/themes/schwarzwalder_black/backgrounds/playback_button.png" alt="" width="108">playback button</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/progress_track.png" title="progress_track.png · 350 × 10"><img src="../src/themes/classic/backgrounds/progress_track.png" alt="" width="350">progress track</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/progress_track.png" title="progress_track.png · 350 × 10"><img src="../src/themes/dark_mode/backgrounds/progress_track.png" alt="" width="350">progress track</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/progress_track.png" title="progress_track.png · 350 × 10"><img src="../src/themes/schwarzwalder/backgrounds/progress_track.png" alt="" width="350">progress track</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/progress_track.png" title="progress_track.png · 350 × 10"><img src="../src/themes/schwarzwalder_black/backgrounds/progress_track.png" alt="" width="350">progress track</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/volume_track.png" title="volume_track.png · 60 × 5"><img src="../src/themes/classic/backgrounds/volume_track.png" alt="" width="60">volume track</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/volume_track.png" title="volume_track.png · 60 × 5"><img src="../src/themes/dark_mode/backgrounds/volume_track.png" alt="" width="60">volume track</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/volume_track.png" title="volume_track.png · 60 × 5"><img src="../src/themes/schwarzwalder/backgrounds/volume_track.png" alt="" width="60">volume track</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/volume_track.png" title="volume_track.png · 60 × 5"><img src="../src/themes/schwarzwalder_black/backgrounds/volume_track.png" alt="" width="60">volume track</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/menu_header.png" title="menu_header.png · 328 × 28"><img src="../src/themes/classic/backgrounds/menu_header.png" alt="" width="328">menu header</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/menu_header.png" title="menu_header.png · 328 × 28"><img src="../src/themes/dark_mode/backgrounds/menu_header.png" alt="" width="328">menu header</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/menu_header.png" title="menu_header.png · 328 × 28"><img src="../src/themes/schwarzwalder/backgrounds/menu_header.png" alt="" width="328">menu header</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/menu_header.png" title="menu_header.png · 328 × 28"><img src="../src/themes/schwarzwalder_black/backgrounds/menu_header.png" alt="" width="328">menu header</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/menu_normal.png" title="menu_normal.png · 328 × 24"><img src="../src/themes/classic/backgrounds/menu_normal.png" alt="" width="328">menu normal</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/menu_normal.png" title="menu_normal.png · 328 × 24"><img src="../src/themes/dark_mode/backgrounds/menu_normal.png" alt="" width="328">menu normal</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/menu_normal.png" title="menu_normal.png · 328 × 24"><img src="../src/themes/schwarzwalder/backgrounds/menu_normal.png" alt="" width="328">menu normal</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/menu_normal.png" title="menu_normal.png · 328 × 24"><img src="../src/themes/schwarzwalder_black/backgrounds/menu_normal.png" alt="" width="328">menu normal</a>
+</div>
+</article>
+<article class="bg">
+<div class="selected">
+<a href="../src/themes/classic/backgrounds/menu_selected.png" title="menu_selected.png · 328 × 24"><img src="../src/themes/classic/backgrounds/menu_selected.png" alt="" width="328">menu</a>
+</div>
+<div class="selected">
+<a href="../src/themes/dark_mode/backgrounds/menu_selected.png" title="menu_selected.png · 328 × 24"><img src="../src/themes/dark_mode/backgrounds/menu_selected.png" alt="" width="328">menu</a>
+</div>
+<div class="selected">
+<a href="../src/themes/schwarzwalder/backgrounds/menu_selected.png" title="menu_selected.png · 328 × 24"><img src="../src/themes/schwarzwalder/backgrounds/menu_selected.png" alt="" width="328">menu</a>
+</div>
+<div class="selected">
+<a href="../src/themes/schwarzwalder_black/backgrounds/menu_selected.png" title="menu_selected.png · 328 × 24"><img src="../src/themes/schwarzwalder_black/backgrounds/menu_selected.png" alt="" width="328">menu</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/menu_detail.png" title="menu_detail.png · 328 × 24"><img src="../src/themes/classic/backgrounds/menu_detail.png" alt="" width="328">menu detail</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/menu_detail.png" title="menu_detail.png · 328 × 24"><img src="../src/themes/dark_mode/backgrounds/menu_detail.png" alt="" width="328">menu detail</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/menu_detail.png" title="menu_detail.png · 328 × 24"><img src="../src/themes/schwarzwalder/backgrounds/menu_detail.png" alt="" width="328">menu detail</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/menu_detail.png" title="menu_detail.png · 328 × 24"><img src="../src/themes/schwarzwalder_black/backgrounds/menu_detail.png" alt="" width="328">menu detail</a>
+</div>
+</article>
+<article class="bg">
+<div>
+<a href="../src/themes/classic/backgrounds/menu_footer.png" title="menu_footer.png · 328 × 28"><img src="../src/themes/classic/backgrounds/menu_footer.png" alt="" width="328">menu footer</a>
+</div>
+<div>
+<a href="../src/themes/dark_mode/backgrounds/menu_footer.png" title="menu_footer.png · 328 × 28"><img src="../src/themes/dark_mode/backgrounds/menu_footer.png" alt="" width="328">menu footer</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder/backgrounds/menu_footer.png" title="menu_footer.png · 328 × 28"><img src="../src/themes/schwarzwalder/backgrounds/menu_footer.png" alt="" width="328">menu footer</a>
+</div>
+<div>
+<a href="../src/themes/schwarzwalder_black/backgrounds/menu_footer.png" title="menu_footer.png · 328 × 28"><img src="../src/themes/schwarzwalder_black/backgrounds/menu_footer.png" alt="" width="328">menu footer</a>
+</div>
+</article>
+</section>
+</html>

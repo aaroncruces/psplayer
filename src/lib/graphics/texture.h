@@ -20,7 +20,7 @@
  *   Background A  VRAM        512 × 256        512      1,024 bytes
  *   Background B  VRAM        512 × 64         512      1,024 bytes
  *   Cover         RAM         256 × 256       256        512 bytes
- *   Font          RAM         128 × 128       128        256 bytes
+ *   Font          RAM         256 × 256       256        512 bytes
  * @endverbatim
  *
  * Follow the key sheet's first two rows. Starting at its first pixel,

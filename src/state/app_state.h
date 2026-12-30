@@ -65,8 +65,8 @@ typedef struct app_state {
     PlaybackStart startup; /**< Main applies this choice only at the next launch. */
     unsigned int return_seconds; /**< Display setting in seconds. Zero keeps the tab open. */
     unsigned int idle_since; /**< Low clock reading in microseconds at the last activity. */
-    unsigned int fade_alpha; /**< Black over the current screen, from clear (0) to solid (255). */
-    unsigned int art_phase; /**< Main owns the footer indicator. Zero hides it, 1 through 8 move its leading dot. */
+    unsigned int fade_alpha; /**< Opacity of the theme fade color, from clear (0) to solid (255). */
+    unsigned int art_phase; /**< Main owns the footer indicator. Zero hides it, 1 through 8 select frames in the spinner PNG. */
     ActiveScreen active_screen; /**< Which screen should handle the next button and draw the next picture? */
     /* Main confirms both choices. The power callback can interrupt a
      * redraw, so give it one complete number even during a change. */

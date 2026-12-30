@@ -11,6 +11,7 @@
  * prepares separate records on the first WMA. Main releases those only
  * after that worker finishes. No module is loaded while drawing a frame.
  */
+#include "lib/package.h"
 #include "psp_service.h"
 
 /**
@@ -60,8 +61,8 @@ int psp_service_start(PspService *service, const char *path, PspLoad load, void 
     psp_service_release(service);
     /* Keep a failed unload visible and never call an absent loader. */
     if (service->id >= 0 || !load) return 0;
-    service->id = load(path, 0, NULL);
-    /* A missing file or denied load leaves no module to start. */
+    service->id = package_load(path, load);
+    /* A damaged reader or denied load leaves no module to start. */
     if (service->id < 0) return 0;
     /* Modules without a reply receive zero bytes and a null address.
      * Initialize status for modules which leave their exit code untouched. */

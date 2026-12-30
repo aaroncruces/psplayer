@@ -658,7 +658,7 @@ int matroska_packet(FILE *file, MatroskaStream *stream, unsigned char *data) {
 
 </details>
 
-### [`movie_close`](../src/codecs/ogg.c#L67)
+### [`movie_close`](../src/modules/codecs/ogg.c#L67)
 
 Closing during an unsuccessful open may find a file but no decoder. Free only the initialized resources. An ordinary Ogg keeps this pointer empty and follows its own cleanup path.
 
@@ -684,7 +684,7 @@ static void movie_close(void) {
 
 </details>
 
-### [`movie_packet`](../src/codecs/ogg.c#L92)
+### [`movie_packet`](../src/modules/codecs/ogg.c#L92)
 
 The first packet gets sequence number zero and the beginning flag. Later packets reuse the same temporary bytes. A failed read ends this request before the old contents can be decoded again.
 
@@ -705,7 +705,7 @@ static int movie_packet(ogg_packet *packet) {
 
 </details>
 
-### [`movie_open`](../src/codecs/ogg.c#L113)
+### [`movie_open`](../src/modules/codecs/ogg.c#L113)
 
 At 48 kHz a 27-second bookmark asks to skip 1,296,000 pairs. This function sets the count. Only after all three headers succeed can the normal read path consume it.
 
@@ -750,7 +750,7 @@ static int movie_open(FILE *file, unsigned int second) {
 
 </details>
 
-### [`movie_decode`](../src/codecs/ogg.c#L157)
+### [`movie_decode`](../src/modules/codecs/ogg.c#L157)
 
 Two adjacent 2,048-sample windows produce 1,024 pairs. Count them without decoding distant packets, then prime the overlap before the target. A missing packet before the target gives an error instead of restarting the song.
 
@@ -791,7 +791,7 @@ static int movie_decode(void) {
 
 </details>
 
-### [`movie_read`](../src/codecs/ogg.c#L197)
+### [`movie_read`](../src/modules/codecs/ogg.c#L197)
 
 Suppose there are 900 pairs in the bank and 300 available. Copy 124, leaving 176 for the next call. The two channel pointers point into decoder memory, so read their values before releasing that part of the block.
 

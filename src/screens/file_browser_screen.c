@@ -8,6 +8,10 @@
  * @brief Let the listener browse folders and choose songs without
  *        interrupting playback.
  *
+ * For a Japanese name, keep the exact bytes for the file worker.
+ * Only the temporary label uses UTF-8. Measure wide letters in two
+ * seven-pixel steps so a clipped title leaves the format badge clear.
+ *
  * Playlist borrows the same song rows. A separate cursor remembers its
  * open list, so browsing a different album never moves the highlight here.
  * Press START at the top level to edit playlists or on a folder or song in either
@@ -60,6 +64,7 @@
 #include "audio/folder_queue.h"
 #include "audio/mp3_player.h"
 #include "lib/graphics/framebuffer.h"
+#include "lib/music_text.h"
 #include "state/app_state.h"
 
 /* The visible window holds eight rows. The directory itself may have many
@@ -605,8 +610,16 @@ static void draw_collection(int line, int y, int active, CollectionLayout map) {
         int loop = map.queue && !line && app_state.repeat != REPEAT_OFF;
         int width = 7 * (int)strlen(text); /* One byte per translated glyph. */
         int x = (480 - width - (loop ? 17 : 0)) / 2;
-        framebuffer_fill_rect(14, y + 10, x - 26, 1, MUTED);
-        framebuffer_fill_rect(492 - x, y + 10, x - 26, 1, MUTED);
+        /* Repeat the designer's line on either side. Subtract the left
+         * margin (14) and the gap (12) from the centered title position.
+         * With a long translation the title can leave no room for lines. */
+        int span = x - 26;
+        /* When the sheet is unavailable, the heading alone still identifies
+         * the group. Both strips have the same owner and the same length. */
+        if (span > 0) {
+            framebuffer_strip(BACKGROUND_DIVIDER, 14, y + 10, 0, span);
+            framebuffer_strip(BACKGROUND_DIVIDER, 492 - x, y + 10, 0, span);
+        }
         framebuffer_text(x, y + 6, text, MUTED);
         /* Icon coordinates name its center, six pixels beyond the gap. */
         if (loop) {
@@ -642,12 +655,12 @@ static void draw_collection(int line, int y, int active, CollectionLayout map) {
     const char *slash = strrchr(path, '/');
     const char *name = slash ? slash + 1 : path;
     TextureRegion tile; /* Only a successful lookup initializes these coordinates. */
-    int limit = 58; /* Keep seven-pixel letters clear of the arrow at x=460. */
+    size_t bytes = strlen(name); /* Exclude the mix extension before translating. */
     /* Hide the extension in the caption. The stored path stays intact. */
     if (mix) {
         const char *dot = strrchr(name, '.');
-        /* A long title still needs the same margin as an album. */
-        if (dot && dot > name && dot - name < limit) limit = dot - name;
+        /* Keep all bytes before the last dot, even for wide characters. */
+        if (dot && dot > name) bytes = dot - name;
         /* Discovery accepts both extensions in any letter case. Read
          * the real suffix before clipping the caption. Walk.M3U and
          * Walk.m3u8 must stay distinguishable even on the blue row. */
@@ -664,9 +677,9 @@ static void draw_collection(int line, int y, int active, CollectionLayout map) {
         /* A missing or pending picture never hides the album name. */
         framebuffer_icon(active ? ICON_FOLDER_SELECTED : ICON_FOLDER, 20, y + 10);
     }
-    char label[59]; /* Up to 58 bytes and the terminating zero. */
-    snprintf(label, sizeof(label), "%.*s", limit, name);
-    framebuffer_text(40, y + 6, label, active ? SELECTED_TEXT : INK);
+    char label[3 * 58 + 1]; /* Even a three-byte symbol per step fits. */
+    music_filename(label, sizeof(label), name, bytes);
+    framebuffer_music(40, y + 6, label, 58, active ? SELECTED_TEXT : INK, 0);
     framebuffer_text(460, y + 6, ui.arrow, active ? SELECTED_TEXT : ACCENT);
 }
 
@@ -701,15 +714,15 @@ void file_browser_screen_render(void) {
      *   191 │  slot 7 ends at y = 210                       │
      *   213 ├───────────────────────────────────────────────┤
      *   226 │  Current song                     Art   00:47 │
-     *   255 │  Open    Up    Pause    Stop   Folders  Exit  │
+     *   255 │  Open    Up    Pause    Stop   Folders  Menu  │
      *   271 └───────────────────────────────────────────────┘
      *
      * The counter follows the highlighted row. The bottom song comes
      * from the playing list even when the two lists are different. */
     /* line is a temporary string. The drawing code reads it immediately
      * and saves the letters' positions. We can therefore reuse the same
-     * 66 bytes for the next row. */
-    char line[66];
+     * storage for the next row. Allow three bytes per visible step. */
+    char line[3 * 58 + 1];
     /* Use the same geometry and footer in both tabs. A root has no
      * MusicFolder. Never read its counters while the worker sorts them. */
     int playlist = app_state.active_screen == PLAYLIST;
@@ -768,8 +781,15 @@ void file_browser_screen_render(void) {
     const char *title = !playlist ? folder : root ? ui.music :
                         listing ? listing->path : collections_path(collection_row);
     const char *slash = strrchr(title, '/');
-    snprintf(line, sizeof(line), "%.49s", slash ? slash + 1 : title);
-    framebuffer_text(12, 35, line, INK);
+    const char *base = slash ? slash + 1 : title;
+    /* A translated header already uses SDK accents. Only real names
+     * need decoding from the filesystem's character set. */
+    if (root) framebuffer_text(12, 35, title, INK);
+    /* A folder name must end before the Up and Down buttons. */
+    else {
+        music_filename(line, sizeof(line), base, strlen(base));
+        framebuffer_music(12, 35, line, 49, INK, 0);
+    }
     /* Up and Down only have a job when there is another row to reach. */
     if (count > 1) {
         framebuffer_button(NAV_UP, 371, 39);
@@ -817,8 +837,8 @@ void file_browser_screen_render(void) {
             /* At most 58 letters fit before the arrow. Preserve dots in
              * folder names, even when a folder itself ends in .mp3. */
             framebuffer_icon(active ? ICON_FOLDER_SELECTED : ICON_FOLDER, 20, y + 10);
-            snprintf(line, sizeof(line), "%.58s", entry->name);
-            framebuffer_text(40, y + 6, line, active ? SELECTED_TEXT : INK);
+            music_filename(line, sizeof(line), entry->name, strlen(entry->name));
+            framebuffer_music(40, y + 6, line, 58, active ? SELECTED_TEXT : INK, 0);
             framebuffer_text(460, y + 6, ui.arrow, active ? SELECTED_TEXT : ACCENT);
         } else {
             /* LCD coordinates for one 20-pixel song row. The right
@@ -846,15 +866,12 @@ void file_browser_screen_render(void) {
              * At seven pixels per letter, 48 letters end at 396
              * and 45 end at 375. Shorten only the displayed name. */
             if (audio_uses_ffmpeg(entry->format)) limit = entry->mono ? 45 : 48;
-            /* A shorter stem fits in full, without its file extension. */
-            if (dot && dot - entry->name < limit) {
-                /* Subtracting these two pointers counts bytes in the stem. */
-                limit = (int)(dot - entry->name);
-            }
+            /* Hide only the final extension. Translate the entire stem
+             * before measuring the space up to the first badge. */
+            size_t bytes = dot ? (size_t)(dot - entry->name) : strlen(entry->name);
             song_badges(entry->format, entry->rate, entry->mono, active, 412, y + 10);
-            /* The star in %.*s takes the byte limit from the next argument. */
-            snprintf(line, sizeof(line), "%.*s", limit, entry->name);
-            framebuffer_text(60, y + 6, line, active ? SELECTED_TEXT : INK);
+            music_filename(line, sizeof(line), entry->name, bytes);
+            framebuffer_music(60, y + 6, line, limit, active ? SELECTED_TEXT : INK, 0);
         }
     }
 
@@ -871,17 +888,16 @@ void file_browser_screen_render(void) {
     } else {
         /* Once playback has a state to report, use the queue's saved filename.
          * The highlighted row may belong to another folder entirely. */
-        snprintf(line, sizeof(line), "%s  %d/%d  %.32s", labels[status],
-                 app_state.queue.position, app_state.queue.count, mp3_name());
+        size_t used = snprintf(line, sizeof(line), "%s  %d/%d  ", labels[status],
+                               app_state.queue.position, app_state.queue.count);
+        /* End the filename on a complete letter. The status is already
+         * translated, so only decode the bytes after the queue count. */
+        if (used < sizeof(line)) {
+            const char *name = mp3_name();
+            music_filename(line + used, sizeof(line) - used, name, strlen(name));
+            line[used + music_prefix(line + used, 32)] = 0;
+        }
     }
-    /* Allow 56 cells from x=12 to x=404 before the clock at 416.
-     * A longer translation can otherwise push a filename into the time. */
-    line[56] = 0;
-    /* During conversion the dots start at x = 352. Ending the summary
-     * after 47 characters leaves a gap of 352 - (12 + 47 × 7) = 11
-     * pixels. Only this temporary copy loses its tail. A shorter line
-     * already has an earlier zero byte, so its visible length stays put. */
-    if (app_state.art_phase) line[47] = '\0';
     /* A directory notice temporarily replaces the playback summary.
      * Even the longest folder error fits in the space before Art. */
     static const char *const errors[] = {
@@ -889,7 +905,9 @@ void file_browser_screen_render(void) {
         [FOLDER_READ_ERROR] = ui.folder_read_error,
         [FOLDER_LONG_PATH] = ui.long_path
     };
-    framebuffer_text(12, 226, notice ? errors[notice] : line, INK);
+    /* When Art is moving, stop at 47 steps before its dots. Otherwise
+     * all 56 steps up to the clock are available to the filename. */
+    framebuffer_music(12, 226, notice ? errors[notice] : line, app_state.art_phase ? 47 : 56, INK, 0);
     /* An error or Ready has no useful time to show. Otherwise 94 divided
      * by 60 gives 1 minute and 94 % 60 gives 34 seconds. The 02 in %02u
      * puts a zero before a single digit, giving 01:34. */
@@ -898,7 +916,7 @@ void file_browser_screen_render(void) {
         framebuffer_text(416, 226, line, ACCENT);
     }
     /* The six groups share one center line at y = 255. The D-pad pair
-     * and the wider SELECT key need more room than the round buttons.
+     * and the wider START label need more room than the round buttons.
      * Confirm follows the selected row. Play/Pause always controls playback. */
     framebuffer_button(NAV_CONFIRM, 21, 255);
     /* There is no parent above the collection list. */
@@ -916,7 +934,7 @@ void file_browser_screen_render(void) {
         framebuffer_button(NAV_OPEN_FOLDER, 326, 255);
         framebuffer_text(341, 251, root ? ui.open : ui.folders, MUTED);
     }
-    framebuffer_button(NAV_EXIT, 422, 255);
+    framebuffer_binding(NAV_CONTEXT, 422, 255, MUTED);
     /* Keep the legend in step with the input rule. Resume and Seguir are six letters
      * wide, ending before the Circle key. Other rows still say Open. */
     const char *confirm = ui.open;
@@ -929,7 +947,7 @@ void file_browser_screen_render(void) {
     if (!root) framebuffer_text(107, 251, ui.up, MUTED);
     framebuffer_text(square_x + 15, 251, status == PLAYBACK_PAUSED ? ui.resume_short : ui.pause, MUTED);
     framebuffer_text(248, 251, ui.stop, MUTED);
-    framebuffer_text(442, 251, ui.exit, MUTED);
+    framebuffer_text(442, 251, ui.menu, MUTED);
 }
 
 /**

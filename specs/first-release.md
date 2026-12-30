@@ -40,8 +40,8 @@ success. Keep the old index if a scan or write fails.
    cover independently. Skip image comparisons and deduplication.
 3. Show the active theme's default cover if neither source works.
 
-The current build [prepares folder art during startup](006-artwork.md).
-Embedded pictures and manual refresh are later steps. During discovery, prepare [PSP-ready textures](architecture.md#album-artwork-cache)
+The current build [prepares folder and MP3 art at startup](006-artwork.md#embedded-mp3-front-covers).
+Manual refresh is a later step. During discovery, prepare [PSP-ready textures](architecture.md#album-artwork-cache)
 for later launches within a fixed disk budget. Start with 64 MiB, adjustable
 at build time only. A valid cache hit avoids decoding the source again.
 Refresh Library updates changed artwork. Clearing the cache must leave
@@ -86,6 +86,9 @@ entries, the bar continues to show the playing song and its playback state.
 From Browse, two taps of L or two taps of R reach Now Playing.
 
 ### Playback order
+
+On Now Playing, Left and Right [choose a neighbor](002-folder-playback.md#choose-a-song-before-pressing-play).
+Keep playing during playback. From Ready or Pause, wait for Play on the new song.
 
 Use normal order by default. The START menu in Now Playing and on its
 Playlist shortcut offers Shuffle and Repeat. Repeat song restarts the same
@@ -138,9 +141,8 @@ See [theme design](theme-design.md) for requirements and implementation ideas.
 
 ### Leaving the player
 
-Use the [system exit prompt](controls.md#first-release-plan) on the PSP
-logo or HOME button. Keep the quick SELECT exit only during development.
-Decide its next action later.
+Use the [system exit prompt](controls.md#leaving-yapmp) on the PSP
+logo or HOME button. Both builds also offer Exit as the final command in START and Settings. SELECT is free by default.
 
 ## Ideas to explore
 

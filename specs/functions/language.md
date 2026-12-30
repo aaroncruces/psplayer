@@ -41,8 +41,8 @@ choice=es
 Edit [en.ini](../../src/languages/en.ini) or [es.ini](../../src/languages/es.ini)
 to change the defaults for a build. The SDK embeds both dictionaries.
 The [installer](asset-tools.md#build) also puts editable copies in
-`languages/` next to the EBOOT and the PSPLink player. Adjust those copies
-directly to test wording without recompiling. PSPLink uses `tmp/languages/`.
+`language/dictionary/` next to the EBOOT and the PSPLink player. Adjust those copies
+directly to test wording without recompiling. PSPLink uses `tmp/language/dictionary/`.
 Reopen the app or switch away and back to read an edit.
 
 Save as UTF-8. Keep the section and spell the keys exactly as in the
@@ -85,7 +85,7 @@ replacement temporarily uses a 4,097-byte buffer, with one extra byte to
 detect an oversized file. No frame reads translation files, allocates
 strings on the heap or needs a new texture in VRAM.
 
-### [`language_init`](../../src/state/language.c#L190)
+### [`language_init`](../../src/state/language.c#L253)
 
 If the PSP is set to Spanish, a first launch shows Ajustes. Save English
 and launch again on that same console. The reader now finds en in
@@ -120,7 +120,7 @@ void language_init(void) {
 
 </details>
 
-### [`language_apply`](../../src/state/language.c#L158)
+### [`language_apply`](../../src/state/language.c#L231)
 
 On a Spanish PSP, confirming Español while System is selected still
 changes the preference. The words are already Spanish, so there is
@@ -142,24 +142,18 @@ void language_apply(Language choice) {
     if (ui.settings[0] && previous == spanish) return;
     /* Start with a complete set so missing edits never leak old words. */
     read_dictionary(spanish ? spanish_ini : english_ini,
-                    spanish ? size_spanish_ini : size_english_ini);
-    FILE *file = fopen(spanish ? "languages/es.ini" : "languages/en.ini", "rb");
-    /* The built-in copy also serves incomplete installations. */
-    if (!file) return;
-    /* Use temporary stack only while switching. One extra byte detects
-     * files larger than 8 KiB without accepting half a final phrase. */
-    unsigned char buffer[8192 + 1];
-    size_t count = fread(buffer, 1, sizeof(buffer), file);
-    int complete = count < sizeof(buffer) && !ferror(file);
-    fclose(file);
-    /* Only a complete, readable file can override the bundled text. */
-    if (complete) read_dictionary(buffer, count);
+                    spanish ? size_spanish_ini : size_english_ini, 1);
+    installed_dictionary(spanish, 1); /* Keep usable edits even if another line failed. */
 }
 ```
 
 </details>
 
-### [`read_dictionary`](../../src/state/language.c#L107)
+### [`read_dictionary`](../../src/state/language.c#L123)
+
+The [background check](../integrity.md#language_check) asks for the same
+width and character tests as main with no destination for the new phrase.
+The seen array also catches duplicate and missing keys.
 
 Follow the line pause=Pausar. The first equals sign becomes a zero
 in a temporary copy. The loader can now compare pause with each key
@@ -170,7 +164,9 @@ before testing the key keeps even an invalid line from repeating.
 <summary>Read the full function</summary>
 
 ```c
-static void read_dictionary(const unsigned char *bytes, size_t size) {
+static int read_dictionary(const unsigned char *bytes, size_t size, int apply) {
+    unsigned char seen[sizeof(fields) / sizeof(*fields)] = {0}; /* One byte per key. */
+    int valid = 1, header = 0; /* A repeated section is ambiguous even if empty. */
     int active = 0; /* Ignore notes and other sections before [ui]. */
     /* A UTF-8 editor may add a three-byte marker before the first header. */
     size_t start = size >= 3 && !memcmp(bytes, "\xef\xbb\xbf", 3) ? 3 : 0;
@@ -186,7 +182,10 @@ static void read_dictionary(const unsigned char *bytes, size_t size) {
          * leave room for its key in this 192-byte temporary line. */
         char line[192];
         /* Never interpret the tail of a damaged line as a second key. */
-        if (length >= sizeof(line) || memchr(row, 0, length)) continue;
+        if (length >= sizeof(line) || memchr(row, 0, length)) {
+            valid = 0;
+            continue; /* The following line starts at a known boundary. */
+        }
         memcpy(line, row, length);
         line[length] = 0;
         /* Windows editors leave a carriage return before the newline. */
@@ -194,27 +193,45 @@ static void read_dictionary(const unsigned char *bytes, size_t size) {
         /* A section line changes how we interpret the following entries. */
         if (line[0] == '[') {
             active = !strcmp(line, "[ui]");
+            /* Only the first [ui] belongs in this dictionary. */
+            if (!active || header) valid = 0;
+            header = 1;
             continue;
         }
         char *equals = strchr(line, '=');
-        /* Skip blank lines, comments and assignments outside [ui]. */
-        if (!active || !equals || line[0] == ';' || line[0] == '#') continue;
+        /* A comment may contain examples with equals signs. */
+        if (!line[0] || line[0] == ';' || line[0] == '#') continue;
+        /* A misplaced translation cannot override a field. */
+        if (!active || !equals) {
+            valid = 0;
+            continue; /* Later well-formed lines can still help the reader. */
+        }
         *equals = 0;
+        int known = 0;
         /* Compare one key per step. An unfamiliar key changes nothing. */
         for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
             /* Only the matching field can receive this phrase. */
             if (strcmp(fields[i].key, line)) continue;
-            copy_phrase(fields[i].destination, fields[i].width, (unsigned char *)(equals + 1));
+            known = 1;
+            /* Check the value even on a duplicate. Main still uses the last
+             * usable spelling, as it did before adding the warning. */
+            if (!copy_phrase(apply ? fields[i].destination : NULL, fields[i].width,
+                             (unsigned char *)(equals + 1)) || seen[i]) valid = 0;
+            seen[i] = 1;
             /* Each key has a unique destination. Move to the next line. */
             break;
         }
+        /* A typo such as puase must not pass just because pause also exists. */
+        if (!known) valid = 0;
     }
+    /* Any zero left in the table means one label has no translation. */
+    return valid && !memchr(seen, 0, sizeof(seen));
 }
 ```
 
 </details>
 
-### [`copy_phrase`](../../src/state/language.c#L62)
+### [`copy_phrase`](../../src/state/language.c#L65)
 
 Try Español. The two bytes for ñ turn into one picture, so the whole
 word occupies seven cells. The temporary array lets the reader reject
@@ -225,44 +242,54 @@ translated button on the next frame.
 <summary>Read the full function</summary>
 
 ```c
-static void copy_phrase(char *destination, unsigned int width, const unsigned char *source) {
-    /* The widest label fits inside 480 / 7 = 68 cells. */
+static int copy_phrase(char *destination, unsigned int width, const unsigned char *source) {
+    /* The widest label fits inside 480 / 7 = 68 cells. * @return One for a complete, displayable phrase, zero to keep the fallback.
+ */
     char converted[69];
     unsigned int used = 0;
     /* Consume one ordinary byte or one pair for each visible letter.
-     * Stop at the end of the line, before touching the next field. */
+     * Stop at the end of the line, before touching the next field. * @return One for a complete, displayable phrase, zero to keep the fallback.
+ */
     while (*source) {
-        /* Keep the entire previous label if even one letter would spill. */
-        if (used >= width || used == sizeof(converted) - 1) return;
+        /* Keep the entire previous label if even one letter would spill. * @return One for a complete, displayable phrase, zero to keep the fallback.
+ */
+        if (used >= width || used == sizeof(converted) - 1) return 0;
         unsigned char cell = *source++;
         /* Spanish accents have a shared first byte in UTF-8. Each
-         * second byte below selects an existing picture in the font. */
+         * second byte below selects an existing picture in the font. * @return One for a complete, displayable phrase, zero to keep the fallback.
+ */
         if (cell == 0xc3) {
             /* Same positions in both arrays mean the same letter.
-             *             á   é   í   ó   ú   ü   ñ   Ñ   É */
+             *             á   é   í   ó   ú   ü   ñ   Ñ   É * @return One for a complete, displayable phrase, zero to keep the fallback.
+ */
             static const unsigned char tails[] = {0xa1,0xa9,0xad,0xb3,0xba,0xbc,0xb1,0x91,0x89};
             static const unsigned char glyphs[] = {0xa0,0x82,0xa1,0xa2,0xa3,0x81,0xa4,0xa5,0x90};
             const unsigned char *match = memchr(tails, *source, sizeof(tails));
-            /* A missing or unsupported second byte has no matching cell. */
-            if (!match) return;
+            /* A missing or unsupported second byte has no matching cell. * @return One for a complete, displayable phrase, zero to keep the fallback.
+ */
+            if (!match) return 0;
             cell = glyphs[match - tails];
             ++source;
         } else if (cell < 32 || cell > 126) {
-            /* Controls or other encodings would show unrelated symbols. */
-            return;
+            /* Controls or other encodings would show unrelated symbols. * @return One for a complete, displayable phrase, zero to keep the fallback.
+ */
+            return 0;
         }
         converted[used++] = (char)cell;
     }
-    /* An accidental empty assignment should never hide a button. */
-    if (!used) return;
+    /* An accidental empty assignment should never hide a button. * @return One for a complete, displayable phrase, zero to keep the fallback.
+ */
+    if (!used) return 0;
     converted[used] = 0;
-    memcpy(destination, converted, used + 1);
+    /* An audit borrows only the widths. It never writes into the live UI. */
+    if (destination) memcpy(destination, converted, used + 1);
+    return 1; /* A valid phrase counts even when checking the unused language. */
 }
 ```
 
 </details>
 
-### [`language_save`](../../src/state/language.c#L220)
+### [`language_save`](../../src/state/language.c#L283)
 
 If you select Spanish and go back to System before exiting, the final
 row still matches the one on first launch. The card stays untouched.

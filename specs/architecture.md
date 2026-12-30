@@ -13,6 +13,72 @@ The [prototype review](prototype-review.md) records the dependency checks,
 build results, and removal candidates. See the [project checklist](../TODO.md)
 for the order of work.
 
+## Where to find loadable modules
+
+When you press Play on a FLAC song, the player opens `codecs/flac.prx`
+beside the executable. A PRX is a separate PSP program that can lend a
+function to the player. The decoder stays available for the next FLAC song.
+Switch to MP3 and the player can return the FLAC code and its heap to the
+system. If the file is missing, that FLAC selection fails and you can
+still choose an MP3.
+
+Find the source by what the listener is doing.
+
+| What you see or hear | Source | Files the PSP opens |
+| --- | --- | --- |
+| A song starts | [Audio decoders](../src/modules/codecs/) | For example, `flac.prx` or `aac.prx` |
+| A folder cover appears | [Image conversion](../src/modules/graphics/artwork.c) | `artwork.prx` when the file worker needs to prepare a cover |
+| The volume bar moves | [Volume reader](../src/modules/system/volume_reader.c) and [adapter](../src/modules/system/volume.c) | `volume-reader.prx` and, on a card launch, `volume.prx` |
+| HOLD protects the switch | [POWER guard](../src/modules/system/power_guard.c) and [adapter](../src/modules/system/guard.c) | `power-guard.prx` and, on a card launch, `guard.prx` |
+| The PSP prepares to play WMA | [Firmware loader](../src/modules/system/wml.c) and [audio startup](../src/modules/system/wma_helper.c) | The card uses `wml.prx` and `wmb.prx`. PSPLink loads the same helper from `wma/helper.prx`. |
+
+For example, the [build](../makefile) compiles `src/modules/graphics/artwork.c`
+into `tmp/codecs/artwork.o`. It links that object with the image libraries
+and [shared module entry points](../src/modules/exports.exp) to produce
+`tmp/codecs/artwork.prx`. The release receives an identical copy under
+`release/codecs/`. This keeps existing installations and PSPLink launches
+on the same relative path. The build skips the entire `src/modules/` tree
+when gathering the main player's objects, so installing a decoder adds
+no permanent copy of it to the main executable.
+
+The SDK can generate `name.c` beside `name.exp`. A list called
+`volume.exp` beside the handwritten `volume.c` would overwrite the
+adapter. Use [volume_exports.exp](../src/modules/system/volume_exports.exp)
+and generate both sides of the call in `tmp/volume/`. The
+[clean build check](../tests/check-build.py) compares every module source
+before and after compilation. The separate [WMA test screen](wma-probe.md#draw_song)
+stays in tests and uses the same firmware calls as the player.
+
+### Checks for the source move
+
+- The clean SDK build preserved the module sources, both dictionaries and
+  Classic assets. The 15 installed PRXs, EBOOT and five development binaries
+  matched their previous bytes. The WMA comparison program also linked.
+- The [ATRAC1 comparison](minidisc.md) checked 5,193,728 samples within one
+  rounding unit and rejected an invalid width.
+- PPSSPP played FLAC and WAV at both rates and MP3 at 44.1 kHz. Removing
+  FLAC in an isolated test still allowed WAV and MP3 playback. The emulator
+  rejected native 48 kHz MP3. The shared FFmpeg test switched between three
+  decoders and released the module before MP3. The artwork test kept audio
+  playing during conversion.
+- All six [indicator readings](003-device-status.md#emulator-and-hardware-checks)
+  matched their reference images. The [demo](003-playback-tests.md#checkalbum)
+  returned to the empty player and the separate SELECT check released audio.
+- On PSPLink, the PSP-3000 generated the cover and paused a silent MP3 at
+  00:03. Two runs with screenshots stalled in `SceMediaEngineRpcWait`,
+  once during opening and once after resuming. The same pause and resume
+  sequence with no captures until after playback reached the empty player.
+  These observations do not establish the cause of the stalls.
+- In a separate run the PSP loaded the volume reader, switch guard, ASF
+  reader and WMA helper. The Spanish player showed Kaizin, its cover and
+  volume 26. A fresh standalone launch remains pending. The installed
+  player and wake experiment were left in place.
+- During the listener's turn an accidental sleep interrupted the test.
+  PSPLink still answered after wake and listed two breakpoint exceptions
+  at `0x08CBC600`. This does not identify the cause. After a PSPLink
+  reset the same build launched again. The listener confirmed playback,
+  pause and resume, the Kaizin cover and the volume bar.
+
 ## Hardware target
 
 Target all PSP models for the [first release](first-release.md). Use the
@@ -222,7 +288,7 @@ remains future work.
   before processing embedded images. With a usable folder cover, store one
   artwork reference on the album. Read song metadata as usual but skip ID3
   picture payloads. Never extract, decode, compare, or cache them.
-- Otherwise use the track as the cache key for its embedded front cover.
+- Otherwise use the [full MP3 path](006-artwork.md#embedded-mp3-front-covers) as the cache key for its embedded front cover.
   Identical pictures in two MP3s may occupy two entries. No content hashing
   or deduplication pass is needed.
 - Have the worker check source dimensions and estimated peak memory before
@@ -250,7 +316,7 @@ remains future work.
   directly from Files before scanning. Avoid duplicate requests for the
   same cover. Keep file access and decoding off the audio and rendering threads.
 - Set the disk cache limit at compile time, initially 64 MiB. Keep it out
-  of Settings and INI files. Today 769 [album entries](006-artwork.md#what-stays-on-the-card)
+  of Settings and INI files. Today 769 [folder or song entries](006-artwork.md#what-stays-on-the-card)
   fit with room for a temporary write, counting file contents.
 - When discovery fills the cache, keep indexing tracks and defer additional
   conversions until requested. On a playback miss, evict the least recently

@@ -9,6 +9,10 @@ rows. Browse, playback and button handling remain available. A small card
 may finish before you see the dots. The folder count is unknown at launch,
 so the dots mean work is in progress and make no percentage claim.
 
+[Force rebuild cache](cache-rebuild.md) starts this same walk from Settings.
+Its extra flag asks for a fresh save even when the final names are identical.
+A missing root or an incomplete listing leaves the previous index in place.
+
 ## How a new album appears
 
 Suppose you add A before Eve. Leave Eve highlighted during the refresh.
@@ -89,7 +93,7 @@ new index. Opening a mix reads its current contents.
 Start with [collections_scan](#collections_scan), then follow the answer through
 [file_worker_publish](#file_worker_publish) and [file_browser_refresh](#file_browser_refresh).
 
-### [`clear_index`](../src/files/collections.c#L141)
+### [`clear_index`](../src/files/collections.c#L150)
 
 With two albums and one mix, free slots 0, 1 and 1023. Stopping at slot 2 would lose the mix, and freeing all 1,024 slots could touch old pointers left in the gap.
 
@@ -109,7 +113,7 @@ static void clear_index(CollectionIndex *list) {
 
 </details>
 
-### [`collections_discard`](../src/files/collections.c#L157)
+### [`collections_discard`](../src/files/collections.c#L166)
 
 Imagine exiting while checking Eve. Close Eve first and MUSIC next. The screen can still draw from its own separate set of names.
 
@@ -128,7 +132,7 @@ void collections_discard(void) {
 
 </details>
 
-### [`sort_index`](../src/files/collections.c#L176)
+### [`sort_index`](../src/files/collections.c#L185)
 
 Sort only the occupied ends. A new playlist can then take the slot just left of the other playlists without changing any album number.
 
@@ -146,7 +150,7 @@ static void sort_index(void) {
 
 </details>
 
-### [`read_index`](../src/files/collections.c#L243)
+### [`read_index`](../src/files/collections.c#L252)
 
 For a 14-byte name the reader consumes 16 disk bytes and charges 15 bytes against the RAM budget. If the last path is cut short, discard this whole attempt before trying the backup.
 
@@ -232,7 +236,7 @@ close_file:
 
 </details>
 
-### [`cache_rename`](../src/files/collections.c#L329)
+### [`cache_rename`](../src/files/collections.c#L338)
 
 The USB bridge starts a relative destination in the old file’s folder. Giving it the whole name prevents a second cache directory from appearing in the path. Both cover and library writers use this call.
 
@@ -260,7 +264,7 @@ int cache_rename(const char *source, const char *target) {
 
 </details>
 
-### [`collections_save`](../src/files/collections.c#L354)
+### [`collections_save`](../src/files/collections.c#L364)
 
 Imagine the card fills during the final row. The temporary copy fails verification or close, so the previous file stays in place. The player still has the new list in memory.
 
@@ -268,13 +272,13 @@ Imagine the card fills during the final row. The temporary copy fails verificati
 <summary>Read the full function</summary>
 
 ```c
-void collections_save(void) {
+int collections_save(void) {
     /* Never replace a complete library with a partial or unavailable tree. */
-    if (!collections.root || collections.truncated) return;
+    if (!collections.root || collections.truncated) return 0;
     sceIoMkdir("cache", 0777); /* An existing cache directory is fine. */
     FILE *out = fopen(INDEX_TEMP, "wb");
     /* A read-only card still permits listening with the in-memory list. */
-    if (!out) return;
+    if (!out) return 0;
     /* The scanner always supplies one of the three permanent roots.
      * Write the same little-endian fields on every machine, with no
      * compiler padding, addresses or track metadata on disk. */
@@ -317,7 +321,7 @@ void collections_save(void) {
         if (read_index(INDEX_PATH, collections.root, 1)) {
             sceIoRemove(INDEX_BACKUP);
             recovered = 0;
-            return;
+            return 1; /* The primary passed verification under its final name. */
         }
         sceIoRemove(INDEX_PATH);
     }
@@ -325,12 +329,14 @@ void collections_save(void) {
     if (saved) cache_rename(INDEX_BACKUP, INDEX_PATH);
 discard:
     sceIoRemove(INDEX_TEMP);
+    /* Let a manual refresh distinguish a write failure from success. */
+    return 0;
 }
 ```
 
 </details>
 
-### [`collections_scan`](../src/files/collections.c#L425)
+### [`collections_scan`](../src/files/collections.c#L438)
 
 After opening a folder, its directory handle remembers which name comes next. A Play request between the 64th and 65th reads leaves that position intact. Compare paths at the end to catch a rename with no change in count.
 
@@ -338,7 +344,7 @@ After opening a folder, its directory handle remembers which name comes next. A 
 <summary>Read the full function</summary>
 
 ```c
-LibraryStep collections_scan(const atomic_uint *cancelled) {
+LibraryStep collections_scan(const atomic_uint *cancelled, int force) {
     /* Only the first turn of a walk needs to choose a music root. */
     if (!walk.depth) {
         const char *root = NULL;
@@ -356,7 +362,7 @@ LibraryStep collections_scan(const atomic_uint *cancelled) {
         }
         /* Only a cold launch can restore the previous list. An edit that
          * restarted this walk already has a newer visible list in RAM. */
-        if (!collections_ready()) {
+        if (!force && !collections_ready()) {
             /* A missing or damaged primary may have a backup from a
              * previous interrupted save. Never combine their partial rows. */
             static const char *const files[] = {INDEX_PATH, INDEX_BACKUP};
@@ -374,7 +380,7 @@ LibraryStep collections_scan(const atomic_uint *cancelled) {
             }
         }
         /* A missing root is not evidence that the library was emptied. */
-        if (!root) return collections_ready() ? LIBRARY_DONE : LIBRARY_REFRESHED;
+        if (!root) return force || collections_ready() ? LIBRARY_DONE : LIBRARY_REFRESHED;
     }
     /* Publishing a cached list clears pending. The directory handles
      * and the active root belong to the walk and survive that handoff. */
@@ -432,7 +438,7 @@ LibraryStep collections_scan(const atomic_uint *cancelled) {
     pending.truncated |= walk.failed;
     /* On first launch a partial list is useful, but never save it. With
      * a previous list, keep every old row until a complete scan succeeds. */
-    if (pending.truncated && collections_ready()) {
+    if (pending.truncated && (force || collections_ready())) {
         collections_discard();
         return LIBRARY_DONE;
     }
@@ -448,8 +454,9 @@ LibraryStep collections_scan(const atomic_uint *cancelled) {
             if (strcmp(pending.paths[slot], collections.paths[slot])) return LIBRARY_REFRESHED;
         }
         collections_discard();
-        /* Even identical names need a primary if only the backup worked. */
-        return recovered ? LIBRARY_SAVE : LIBRARY_DONE;
+        /* A manual rebuild must repair even a missing index with unchanged
+         * names. A normal launch only rewrites a recovered backup here. */
+        return force || recovered ? LIBRARY_SAVE : LIBRARY_DONE;
     }
     /* The caller will remap the highlight before the first cover job. */
     return LIBRARY_REFRESHED;
@@ -458,7 +465,7 @@ LibraryStep collections_scan(const atomic_uint *cancelled) {
 
 </details>
 
-### [`file_worker_publish`](../src/files/file_worker.c#L736)
+### [`file_worker_publish`](../src/files/file_worker.c#L854)
 
 A cached answer schedules the folder walk. A changed answer schedules one save. While a read is active only the worker knows which answer it is preparing, so main waits for another turn.
 
@@ -481,7 +488,7 @@ int file_worker_publish(int *row) {
 
 </details>
 
-### [`file_worker_indexing`](../src/files/file_worker.c#L755)
+### [`file_worker_indexing`](../src/files/file_worker.c#L873)
 
 Main records the current activity when it accepts a reply. The renderer can query that copy even if the worker has already begun its next read.
 
@@ -497,7 +504,7 @@ int file_worker_indexing(void) {
 
 </details>
 
-### [`file_browser_refresh`](../src/screens/file_browser_screen.c#L379)
+### [`file_browser_refresh`](../src/screens/file_browser_screen.c#L384)
 
 If a menu is about to delete Mix A, its path must remain valid until confirmation or cancellation. On a later frame the browser can switch lists and refit the scrolling window.
 
@@ -528,7 +535,7 @@ int file_browser_refresh(void) {
 
 </details>
 
-### [`checkLibrary`](../tests/ppsspp-navigation.mjs#L2063)
+### [`checkLibrary`](../tests/ppsspp-navigation.mjs#L2219)
 
 The same private card survives six launches. Compare the actual Playlist pixels, exported paths and a deliberately old file timestamp. The overflow case also opens the saved mix and checks the audio channel.
 
@@ -542,9 +549,9 @@ async function checkLibrary() {
     const original = mode === 'library';
     const repair = mode === 'library-repair';
     await press('rtrigger');
-    const expected = original ? '075f8c16e3f355d95f383c7bb6cfe5fdcd177c63059c5548780c7cfa5ec61a8e'
-        : repair ? '1f7499cf31ad2fe8785393cabc3fbbd17d4435b120d06f2205eecb87770c0fa8'
-        : 'e50fe81291f067643423e2db4aee8a895e5d693a118c5472740fde2783c31c65';
+    const expected = original ? '6b29518228448a7b0a2b1e3552494bc53919e265ba001e373f59307f97865b13'
+        : repair ? 'a19d2ce1d4299c8114bf1b7656f6f53157b3df30820f5ad74c1168c819b98095'
+        : '6bddd6057022bce2e3d074a4725accfc17d68eb0ceb69f317d9a593db0b868fa';
     await capture(mode, expected);
     const index = JSON.parse(execFileSync('python3', ['-B', 'scripts/inspect-library.py', cache]));
     // FAT short names can come back in uppercase even when the host
@@ -563,7 +570,7 @@ async function checkLibrary() {
         // A partial replacement would have inserted hundreds of empty mixes.
         // Open the first saved entry and play its song from the cached list.
         await press('cross');
-        await capture('cachedSongs', 'c24ba08ee2d96d68a76f5c5a49801a69a22ccd2e92839c9aaef80027554282cb');
+        await capture('cachedSongs', 'e8d5fa3f873f7466a929cdef7ff7c9312f5f00ff6a62be50856fb0216bf6f3bd');
         await press('cross');
         assert.ok(outputs().length > 0);
     }

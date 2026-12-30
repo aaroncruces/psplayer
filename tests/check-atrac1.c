@@ -11,7 +11,7 @@
  * math without exporting a second interface to the PSP player.
  */
 #define AT1_HOST_TEST
-#include "codecs/at1.c"
+#include "modules/codecs/at1.c"
 #include <stdio.h>
 
 /**

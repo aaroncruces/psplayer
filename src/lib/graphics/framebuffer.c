@@ -2,10 +2,17 @@
  * @file framebuffer.c
  * @brief Draw the player's screens with the PSP graphics chip.
  *
+ * Startup prefers the chosen theme’s own verified cache. When the
+ * worker hands main a replacement, framebuffer_install_theme swaps that
+ * one sheet between frames. No drawing call decodes a PNG or opens a file.
+ *
  * For a control hint, framebuffer_button() first looks up the physical
- * key from the launch settings. The same icon sheet serves both layouts.
+ * key from the live settings. Settings borrows the same sheet for its full-width button column.
  * When the listener presses Pause, the LCD must keep showing a complete
- * picture while we prepare the new one. We use two areas of video memory,
+ * picture while we prepare the new one. For music labels we expand
+ * just the Japanese letters we need into the free quadrants of the
+ * font texture in main RAM. They stay valid through the last GPU read.
+ * We use two areas of video memory,
  * each large enough for one screen. Such an area is a framebuffer. One is on
  * display and the other is where we draw. After the picture is complete we
  * exchange their roles.
@@ -63,6 +70,7 @@
  */
 #include "state/language.h"
 #include "framebuffer.h"
+#include "lib/music_text.h"
 
 #include <pspdisplay.h>
 #include <pspge.h>
@@ -129,11 +137,11 @@ static TexturePage background_pages[PAGE_COUNT] = {
 	{NULL, PSP_FRAMEBUFFER_WIDTH, SMALL_ROWS, PSP_FRAMEBUFFER_WIDTH, TEXTURE_RGB565}
 };
 
-/* The ten words in colors.def keep labels readable on the fallback
+/* The fallback words in colors.def keep labels readable on the fallback
  * screen. A valid tab can instead use the author's table from RAM.
  * Only the pointer changes on a switch. Icons keep their own colors. */
 static const unsigned int defaults[COLOR_COUNT] = {
-#define COLOR(name, fallback) [COLOR_##name] = fallback,
+#define COLOR(name, fallback, digits) [COLOR_##name] = fallback,
 #include "themes/classic/colors.def"
 #undef COLOR
 };
@@ -167,7 +175,7 @@ typedef struct background_tab {
 		{"themes/classic/" prefix "_a.rgb565", "themes/classic/" prefix "_b.rgb565"}, \
 		{large, small}, {NULL, NULL} \
 	};
-#define BACKGROUND(name, tab, page, top, width, height)
+#define BACKGROUND(name, tab, page, left, top, width, height)
 #include "themes/classic/backgrounds.def"
 #undef TAB
 #undef BACKGROUND
@@ -176,7 +184,7 @@ typedef struct background_tab {
  * the count from the array includes any future tab in both operations. */
 static BackgroundTab *const tabs[] = {
 #define TAB(name, prefix, large, small) &tab_##name,
-#define BACKGROUND(name, tab, page, top, width, height)
+#define BACKGROUND(name, tab, page, left, top, width, height)
 #include "themes/classic/backgrounds.def"
 #undef TAB
 #undef BACKGROUND
@@ -191,8 +199,8 @@ static const struct {
 	TextureRegion region;
 } backgrounds[BACKGROUND_COUNT] = {
 #define TAB(name, prefix, large, small)
-#define BACKGROUND(name, tab, page, top, width, height) \
-	[BACKGROUND_##name] = {&tab_##tab, {&background_pages[page], 0, top, width, height}},
+#define BACKGROUND(name, tab, page, left, top, width, height) \
+	[BACKGROUND_##name] = {&tab_##tab, {&background_pages[page], left, top, width, height}},
 #include "themes/classic/backgrounds.def"
 #undef TAB
 #undef BACKGROUND
@@ -211,10 +219,11 @@ static unsigned int commands[LIST_BYTES / sizeof(unsigned int)] __attribute__((a
 
 /* msx is the set of dot patterns supplied by the PSP development kit. The
  * finished grid has 16 letters across and 16 down, each eight dots
- * square. It is 128 pixels on a side. Moving seven pixels per letter
+ * square. It fills the first 128 by 128 quadrant of the shared page.
+ * Moving seven pixels per letter
  * keeps the labels close together. */
 extern unsigned char msx[256 * 8];
-#define FONT_SIDE 128
+#define FONT_SIDE 256
 #define GLYPH_SIZE 8
 #define GLYPH_STEP 7
 static unsigned short font[FONT_SIDE * FONT_SIDE] __attribute__((aligned(64)));
@@ -312,7 +321,7 @@ static void prepare_font(void) {
 	/* The grid is 16 letters across and 16 down. Each cell holds 8 × 8
 	 * dots. The top left of A is one cell right and four cells down.
 	 *
-	 *   code 65 = 4 × 16 + 1      Source in the 128 × 128 page
+	 *   code 65 = 4 × 16 + 1      Source in the 128 × 128 quadrant
 	 *                             u = 0     8      16
 	 *                     v = 32     ┌──────┬──────┬──────┐
 	 *                                │  @   │  A   │  B   │ ...
@@ -366,6 +375,8 @@ static void finish_list(void) {
  * @brief Read a whole texture or text color table into aligned main RAM.
  *
  * A short background page could leave old colors in the selected row.
+ * The theme reader uses Classic filenames to identify the matching
+ * Dark Mode sheets too. It tries a verified cache first.
  * Read the expected byte count and check for one more byte to catch
  * oversized files too. Buttons can still work without a header. If
  * the backgrounds fail, their labels also use the Classic defaults.
@@ -375,16 +386,22 @@ static void finish_list(void) {
  * @return Owned bytes, or NULL on failure. Free icons after upload and tab data at exit.
  */
 static unsigned char *read_atlas(const char *path, size_t bytes) {
-	/* Binary mode preserves all color values, including zero bytes. */
-	FILE *file = fopen(path, "rb");
-	/* With no theme installed the screens can draw their built-in versions. */
-	if (!file) return NULL;
-	/* Align to a CPU cache line. If allocation fails, the first test
-	 * stops the expression before fread could write to a NULL pointer. */
+	/* A cache read and its fallback share one aligned allocation.
+	 * Partial cache data is never visible to the graphics chip. */
 	unsigned char *packed = memalign(64, bytes);
-	int complete = packed && fread(packed, 1, bytes, file) == bytes &&
-	               fgetc(file) == EOF && !ferror(file);
-	fclose(file);
+	/* No storage means this page must use the ordinary fallback. */
+	if (!packed) return NULL;
+	int complete = theme_cache_load(path, packed, bytes);
+	/* A fresh installation or damaged sheet can still draw Classic. */
+	if (!complete) {
+		FILE *file = fopen(path, "rb");
+		/* Leave complete at zero when the original is missing too. */
+		if (file) {
+			complete = fread(packed, 1, bytes, file) == bytes &&
+			           fgetc(file) == EOF && !ferror(file);
+			fclose(file);
+		}
+	}
 	/* Never upload an incomplete image. free(NULL) is safe too. */
 	if (!complete) {
 		free(packed);
@@ -413,16 +430,19 @@ static unsigned char *read_atlas(const char *path, size_t bytes) {
  *   byte 16,384 (end)              rows 256 through 271 untouched
  * @endverbatim
  *
- * @param path Installed file to read once during startup.
+ * @param path Installed file to read once during startup, NULL for a replacement.
+ * @param packed New aligned pixels to consume, NULL to read the startup file.
  * @param page Permanent descriptor with dimensions, format and row step.
  *             Its pixel pointer stays NULL if the transfer cannot start.
  * @param destination First pixel of this page inside video memory.
  */
-static void upload_page(const char *path, TexturePage *page, unsigned char *destination) {
+static void upload_page(const char *path, TexturePage *page, unsigned char *destination, unsigned char *packed) {
 	/* Width counts the pixels in each file row. Using stride here would
 	 * ask for 512 pixels per icon row and reject a valid 16 KiB file. */
 	const size_t bytes = page->width * page->height * PIXEL_BYTES;
-	unsigned char *packed = read_atlas(path, bytes);
+	/* Live replacements already came from the worker. Never reopen
+	 * their files from the main loop. */
+	if (!packed && path) packed = read_atlas(path, bytes);
 	/* One bad icon file affects only its own page. load_theme still tries
 	 * the remaining files, and the screen can use its normal fallback. */
 	if (!packed) return;
@@ -456,7 +476,7 @@ static void upload_page(const char *path, TexturePage *page, unsigned char *dest
  *   now_playing_b.rgb565        61 KiB until exit     0x0c8000
  *   formats.rgba4444           16 KiB during upload   0x0d8000
  *   menu_a.rgb565             128 KiB during upload   0x0dc000
- *   colors.rgba8888            40 bytes until exit    CPU reads directly
+ *   colors.rgba8888            56 bytes until exit    CPU reads directly
  * @endverbatim
  */
 static void load_theme(void) {
@@ -464,8 +484,8 @@ static void load_theme(void) {
 	 * hidden pixel is 480 × 2 = 960 bytes from either buffer's start. */
 	unsigned char *vram = sceGeEdramGetAddr();
 	unsigned char *margin = vram + PSP_SCREEN_WIDTH * PIXEL_BYTES;
-	upload_page("themes/classic/buttons.rgba4444", &icon_pages[0], margin);
-	upload_page("themes/classic/symbols.rgba4444", &icon_pages[1], margin + FRAME_BYTES);
+	upload_page("themes/classic/buttons.rgba4444", &icon_pages[0], margin, NULL);
+	upload_page("themes/classic/symbols.rgba4444", &icon_pages[1], margin + FRAME_BYTES, NULL);
 
 	/* Reserve two fixed destinations. They acquire their first pixels
 	 * only when select_backgrounds queues the corresponding transfers. */
@@ -475,7 +495,7 @@ static void load_theme(void) {
 	/* Tab changes can overwrite both background pages. Keep the badges
 	 * beyond the last reserved row, including the unused rows of B. */
 	upload_page("themes/classic/formats.rgba4444", &icon_pages[2],
-	            base + (LARGE_ROWS + SMALL_ROWS) * ROW_BYTES);
+	            base + (LARGE_ROWS + SMALL_ROWS) * ROW_BYTES, NULL);
 	palette = (unsigned int *)read_atlas("themes/classic/colors.rgba8888", sizeof(defaults));
 
 	/* Visit every tab, even if an earlier one had a damaged file. */
@@ -486,7 +506,7 @@ static void load_theme(void) {
 		if (tab == &tab_MENU) {
 			unsigned char *after_badges = base + (LARGE_ROWS + SMALL_ROWS) * ROW_BYTES
 			                              + BADGE_WIDTH * BADGE_ROWS * PIXEL_BYTES;
-			upload_page(tab->path[0], &menu_page, after_badges);
+			upload_page(tab->path[0], &menu_page, after_badges, NULL);
 			continue;
 		}
 		/* Read A then B, stopping after the last required page. A zero
@@ -501,6 +521,49 @@ static void load_theme(void) {
 				tab->source[0] = NULL;
 				break;
 			}
+		}
+	}
+}
+
+/**
+ * @brief Apply one finished sheet between frames, leaving the live song alone.
+ *
+ * Buttons use the hidden part of each framebuffer. The tab strips instead
+ * live in RAM until their next draw. Replacing a strip clears resident so
+ * even staying on the same tab refreshes its pixels. Main owns this call
+ * after the worker signals DONE and before another frame starts.
+ * @param sheet Output number identifying the exact destination.
+ * @param packed Complete aligned image. This function takes ownership.
+ */
+void framebuffer_install_theme(ThemeSheet sheet, unsigned char *packed) {
+	/* Text and overlay colors stay in RAM. Update the public pointer too
+	 * so no caption can refer to memory that was just released. */
+	if (sheet == THEME_COLORS) {
+		free(palette);
+		palette = (unsigned int *)packed;
+		theme_colors = palette;
+	} else if (sheet >= THEME_BROWSE && sheet <= THEME_HEADER) {
+		/* Browse uses one sheet. Player uses A for the body, B for
+		 * the header. No GPU work is outstanding between frames. */
+		BackgroundTab *tab = sheet == THEME_BROWSE ? &tab_BROWSE : &tab_PLAYER;
+		int page = sheet == THEME_HEADER;
+		free(tab->source[page]);
+		tab->source[page] = packed;
+		resident = NULL;
+	} else {
+		/* Use the same permanent VRAM offsets as startup, even if
+		 * the original file was missing and that page has no pointer. */
+		unsigned char *vram = sceGeEdramGetAddr();
+		unsigned char *formats_base = vram + 2 * FRAME_BYTES + (LARGE_ROWS + SMALL_ROWS) * ROW_BYTES;
+		/* The menu starts just past the formats sheet. */
+		if (sheet == THEME_MENU) {
+			upload_page(NULL, &menu_page, formats_base + BADGE_WIDTH * BADGE_ROWS * PIXEL_BYTES, packed);
+		} else {
+			/* Buttons use margin A, symbols margin B. Formats sit
+			 * beyond both tab pages. Upload frees the worker's copy. */
+			unsigned char *margin = vram + PSP_SCREEN_WIDTH * PIXEL_BYTES;
+			unsigned char *dest = sheet == THEME_FORMATS ? formats_base : margin + sheet * FRAME_BYTES;
+			upload_page(NULL, &icon_pages[sheet], dest, packed);
 		}
 	}
 }
@@ -956,10 +1019,10 @@ void framebuffer_draw_region(int x, int y, const TextureRegion *region) {
  * @return 1 when the requested pixels are ready or queued, 0 for built-in fills.
  */
 static int select_backgrounds(const BackgroundTab *tab) {
-	/* A missing first file also represents an incomplete set. Restore
+	/* A live repair can deliver the two player sheets on different turns. Restore
 	 * readable labels before the screen paints its white fallback.
 	 * Leave resident alone because no VRAM was overwritten. */
-	if (!tab->source[0]) {
+	if (!tab->source[0] || (tab->rows[1] && !tab->source[1])) {
 		theme_colors = defaults;
 		return 0;
 	}
@@ -1016,26 +1079,67 @@ static int select_backgrounds(const BackgroundTab *tab) {
  * @return 1 when drawn, 0 when the caller should draw the original fill.
  */
 int framebuffer_background(ThemeBackground background, int x, int y) {
-	/* Unsigned comparison also rejects a negative index before we
-	 * borrow an owner or source rectangle from the map. */
+	/* A corrupt identifier must never index the table, even to get its width. */
 	if ((unsigned)background >= BACKGROUND_COUNT) return 0;
-	/* A menu uses its own sheet without switching the tab underneath.
-	 * Copy only the small rectangle descriptor, never the pixels. */
+	/* Starting at zero and taking the full width gives exactly one copy. */
+	return framebuffer_strip(background, x, y, 0, backgrounds[background].region.width);
+}
+
+/**
+ * @brief Show part of a theme image or repeat a narrow pattern across a row.
+ *
+ * At 47 seconds in a 94-second song, the caller asks for 174 of the
+ * 348 progress pixels. The first pixel lives beside Play on player B.
+ * Shorten a local rectangle so the next frame can grow to 175 pixels
+ * without losing the original width. The graphics engine reads the
+ * existing sheet directly. No new texture or file read is needed.
+ *
+ * @verbatim
+ *   Page B, rows [31,39)     0       108       282        456   512
+ *                            | Play   | played  | unplayed | gap |
+ *   LCD, rows [231,239)               66       240        414
+ *                                     | drawn   | track    |
+ * @endverbatim
+ * @param background Compiled rectangle, owned by the renderer until shutdown.
+ * @param x First screen column.
+ * @param y First screen row.
+ * @param offset Number of source columns to skip before the first draw.
+ * @param width Number of LCD columns to cover, at most one screen.
+ * @return One on success, including a zero width, or zero for a bad or missing strip.
+ */
+int framebuffer_strip(ThemeBackground background, int x, int y, int offset, int width) {
+	/* Validate the identifier before looking up the artwork. A negative
+	 * width also fails the unsigned comparison instead of wrapping around. */
+	if ((unsigned)background >= BACKGROUND_COUNT || (unsigned)width > PSP_SCREEN_WIDTH) return 0;
+	/* A stopped song or volume zero leaves its entire empty track visible. */
+	if (!width) return 1;
+	TextureRegion tile = backgrounds[background].region;
+	/* A first pixel outside this tile could read the neighboring control. */
+	if ((unsigned)offset >= tile.width) return 0;
+	/* Spinner frames and menu panels share a permanent page, even when
+	 * the user switches from the music list to the player underneath. */
 	if (backgrounds[background].owner == &tab_MENU) {
-		/* A missing sheet leaves all menu strips on the color fallback. */
+		/* Without the permanent page, leave a plain menu or text-only notice. */
 		if (!menu_page.pixels) return 0;
-		TextureRegion strip = backgrounds[background].region;
-		strip.page = &menu_page;
-		framebuffer_draw_region(x, y, &strip);
-		return 1;
+		tile.page = &menu_page;
+	} else if (!select_backgrounds(backgrounds[background].owner)) {
+		/* A missing tab cannot safely reuse the previous tab's pixels. */
+		return 0;
 	}
-	/* Never sample stale pixels when the incoming tab lacks a file.
-	 * The screen can safely use its built-in colors instead. */
-	if (!select_backgrounds(backgrounds[background].owner)) return 0;
-	/* The packer checks the crop against the rows actually uploaded.
-	 * The whole tab is available, so its later regions can draw too. */
-	framebuffer_draw_region(x, y, &backgrounds[background].region);
-	return 1;
+	/* The empty screen takes fifteen 32-pixel tiles. A 70-pixel divider
+	 * takes two whole tiles and six pixels. Each draw consumes at least
+	 * one column, so the last shortened copy ends precisely at the label gap. */
+	while (width > 0) {
+		TextureRegion part = tile; /* Change only this copy of the coordinates. */
+		int available = tile.width - offset;
+		part.u += offset;
+		part.width = width < available ? width : available;
+		framebuffer_draw_region(x, y, &part);
+		x += part.width;
+		width -= part.width;
+		offset = 0; /* Only the first copy can begin partway through a tile. */
+	}
+	return 1; /* The caller can now draw text over the completed background. */
 }
 
 /**
@@ -1081,11 +1185,46 @@ void framebuffer_icon(ThemeIcon icon, int x, int y) {
 	framebuffer_draw_region(x - cell->width / 2, y - cell->height / 2, cell);
 }
 
+/* This table lives beside the atlas lookup. START takes the text
+ * branch below and never uses the out-of-range ICON_COUNT marker. */
+static const ThemeIcon pictures[CONTROL_BUTTON_COUNT] = {
+    [BUTTON_CROSS] = ICON_CROSS, [BUTTON_CIRCLE] = ICON_CIRCLE,
+    [BUTTON_SQUARE] = ICON_SQUARE, [BUTTON_TRIANGLE] = ICON_TRIANGLE,
+    [BUTTON_UP] = ICON_UP, [BUTTON_DOWN] = ICON_DOWN,
+    [BUTTON_LEFT] = ICON_LEFT, [BUTTON_RIGHT] = ICON_RIGHT,
+    [BUTTON_L] = ICON_L, [BUTTON_R] = ICON_R,
+    [BUTTON_START] = ICON_COUNT, [BUTTON_SELECT] = ICON_SELECT
+};
+
+/**
+ * @brief Show a binding in a wide Settings row or the button prompt.
+ *
+ * There is room for the entire shoulder or SELECT drawing here. START
+ * has no picture, so center its translated name in the row's text color.
+ * A white caption on the normal white background would disappear.
+ *
+ * @param role Action whose assignment main is showing.
+ * @param x Center of the button column in screen pixels.
+ * @param y Center of the row in screen pixels.
+ * @param color Theme ink for this row, including the selected state.
+ */
+void framebuffer_binding(ControlRole role, int x, int y, unsigned int color) {
+    ControlButton button = controls_button(role);
+    /* Only draw an atlas cell if the theme supplies one for this button. */
+    if (button == BUTTON_START || !icons[pictures[button]].region.page->pixels) {
+        const char *name = button == BUTTON_START ? ui.bind_start : icons[pictures[button]].label;
+        framebuffer_text(x - (int)strlen(name) * GLYPH_STEP / 2, y - GLYPH_SIZE / 2, name, color);
+    } else {
+        /* Reuse the same positions and textures as the footer icons. */
+        framebuffer_icon(pictures[button], x, y);
+    }
+}
+
 /**
  * @brief Draw the current physical key in the existing space for a prompt.
  *
  * A round key uses 20 visible pixels. A shoulder needs 26 and SELECT
- * needs 32. Keep the wide drawings in the tab and exit slots. In smaller
+ * needs 32. Keep the wide drawings in the tab and menu slots. In smaller
  * slots use their short dictionary captions so adjacent keys stay legible.
  * START has no original atlas cell and always uses its caption.
  *
@@ -1094,21 +1233,11 @@ void framebuffer_icon(ThemeIcon icon, int x, int y) {
  * @param y Center row in LCD pixels.
  */
 void framebuffer_button(ControlRole role, int x, int y) {
-	/* This table lives beside the atlas lookup. START takes the text
-	 * branch below and never uses the out-of-range ICON_COUNT marker. */
-	static const ThemeIcon pictures[CONTROL_BUTTON_COUNT] = {
-		[BUTTON_CROSS] = ICON_CROSS, [BUTTON_CIRCLE] = ICON_CIRCLE,
-		[BUTTON_SQUARE] = ICON_SQUARE, [BUTTON_TRIANGLE] = ICON_TRIANGLE,
-		[BUTTON_UP] = ICON_UP, [BUTTON_DOWN] = ICON_DOWN,
-		[BUTTON_LEFT] = ICON_LEFT, [BUTTON_RIGHT] = ICON_RIGHT,
-		[BUTTON_L] = ICON_L, [BUTTON_R] = ICON_R,
-		[BUTTON_START] = ICON_COUNT, [BUTTON_SELECT] = ICON_SELECT
-	};
 	ControlButton button = controls_button(role);
-	/* The tabs and exit prompts have at least 32 pixels to spare.
+	/* The tabs and menu prompts have at least 32 pixels to spare.
 	 * Adjacent direction prompts have centers just 19 pixels apart. */
-	int wide = role == NAV_TAB_LEFT || role == NAV_TAB_RIGHT || role == NAV_EXIT ||
-	           role == PLAYER_TAB_LEFT || role == PLAYER_TAB_RIGHT || role == PLAYER_EXIT;
+	int wide = role == NAV_TAB_LEFT || role == NAV_TAB_RIGHT || role == NAV_CONTEXT ||
+	           role == PLAYER_TAB_LEFT || role == PLAYER_TAB_RIGHT || role == PLAYER_CONTEXT;
 	/* Use local short names where a full button would cover a neighbor. */
 	if (button == BUTTON_START || (!wide && (button == BUTTON_SELECT ||
 	                                      button == BUTTON_L || button == BUTTON_R))) {
@@ -1188,6 +1317,138 @@ void framebuffer_text(int x, int y, const char *text, unsigned int color) {
 	sceGuColor(color);
 	sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2 * length, NULL, vertices);
 }
+
+/* The original SDK grid occupies the top left. Each other quadrant has
+ * nine rows of nine 14-pixel drawings. A 128-pixel side leaves two spare
+ * pixels. The whole atlas lives in system RAM and uses one GU binding.
+ *
+ *     0             128             256
+ *   0 +---------------+---------------+
+ *     | SDK 8 x 8     | slots   0..80 |
+ * 128 +---------------+---------------+
+ *     | slots 81..161 | slots 162..242|
+ * 256 +---------------+---------------+
+ */
+enum { MUSIC_SIDE = 14, MUSIC_SLOTS = 3 * 81 };
+static unsigned short letters[MUSIC_SLOTS]; /* Unicode key per occupied slot. */
+static int occupied; /* Only the first occupied keys have matching pixels. */
+
+/**
+ * @brief Reuse a Japanese character or unpack its fourteen rows once.
+ *
+ * The first occurrence of 勇 fills slot zero at (128, 0). Another row
+ * can borrow that rectangle even on a later frame. Only main writes
+ * the texture. framebuffer_music() makes room for the entire line first.
+ *
+ * @param code Unicode number fitting the two-byte key.
+ * @param rows Permanent dot pattern returned by music_bitmap().
+ * @return Rectangle to use until the graphics list finishes.
+ */
+static TextureRegion music_region(unsigned int code, const unsigned short *rows) {
+	int slot = 0;
+	/* A short linear search visits only characters that are already visible
+	 * or were used earlier. Reaching occupied gives the next free slot. */
+	while (slot < occupied && letters[slot] != code) ++slot;
+	int quadrant = 1 + slot / 81; /* Skip the SDK letters in quadrant zero. */
+	int x = (quadrant % 2) * 128 + (slot % 9) * MUSIC_SIDE;
+	int y = (quadrant / 2) * 128 + (slot % 81 / 9) * MUSIC_SIDE;
+	/* A hit already has white dots in RAM and needs no new writes. */
+	if (slot == occupied) {
+		letters[occupied++] = code;
+		/* Step down one atlas row per source word. The first row starts
+		 * at y and the fourteenth ends just before y + MUSIC_SIDE. */
+		for (int row = 0; row < MUSIC_SIDE; ++row) {
+			unsigned short *pixels = font + (y + row) * FONT_SIDE + x;
+			/* The leftmost pixel is bit 15. Clear absent dots too because
+			 * this slot may still contain an earlier character's strokes. */
+			for (int column = 0; column < MUSIC_SIDE; ++column)
+				pixels[column] = rows[row] & (0x8000 >> column) ? 0xffff : 0;
+		}
+		/* Each row begins one page stride later. Publish the touched
+		 * span before asking the graphics chip to sample the new dots. */
+		sceKernelDcacheWritebackRange(font + y * FONT_SIDE + x,
+		                             ((MUSIC_SIDE - 1) * FONT_SIDE + MUSIC_SIDE) * sizeof(*font));
+	}
+	/* The rectangle borrows the same texture as the Latin letters. */
+	return (TextureRegion){&font_page, x, y, MUSIC_SIDE, MUSIC_SIDE};
+}
+
+/**
+ * @brief Draw a music label without splitting a wide letter at a badge.
+ *
+ * In "01 勇者", the first three characters advance 21 pixels. Each
+ * Japanese letter advances fourteen more. They share the same vertical
+ * center and one GPU command. Plain ASCII keeps the original fast path
+ * and the title's second pass. Doubling a dense kanji would close its gaps.
+ *
+ * @param x Left edge of this line, in screen pixels.
+ * @param y Top of the usual eight-pixel letters. Leave three pixels above and below.
+ * @param text Borrowed UTF-8 label. Single-byte dictionary accents remain usable.
+ * @param cells Maximum number of seven-pixel steps before the next element.
+ * @param color Text color from the current theme.
+ * @param bold Request the extra title stroke for an ordinary ASCII line.
+ */
+void framebuffer_music(int x, int y, const char *text, int cells, unsigned int color, int bold) {
+	int available = (PSP_SCREEN_WIDTH - x - 1 - bold) / GLYPH_STEP;
+	/* The last small letter is one pixel wider than its advance. */
+	if (cells > available) cells = available;
+	size_t length = music_prefix(text, cells);
+	/* Empty labels need no space in the GPU command list. */
+	if (!length) return;
+	size_t latin = 0;
+	/* Stop as soon as this line needs the multi-byte reader. */
+	while (latin < length && (unsigned char)text[latin] < 128) ++latin;
+	/* Keep the existing look and batching for English song titles. */
+	if (latin == length) {
+		char line[PSP_SCREEN_WIDTH / GLYPH_STEP + 1];
+		memcpy(line, text, length);
+		line[length] = 0;
+		framebuffer_text(x, y, line, color);
+		/* Only the main song title requests a heavier stroke. */
+		if (bold) framebuffer_text(x + 1, y, line, color);
+		return; /* No Japanese slots were needed. */
+	}
+	/* In the worst case each pair of steps adds a new character. Finish
+	 * earlier GPU reads before recycling any rectangle, without swapping. */
+	if (occupied + cells / 2 > MUSIC_SLOTS) {
+		finish_list();
+		framebuffer_begin_frame();
+		occupied = 0;
+	}
+	reserve_draw();
+	bind_page(&font_page);
+	/* Even all narrow characters need at most two corners per step. */
+	SpriteVertex *vertices = sceGuGetMemory(2 * cells * sizeof(SpriteVertex));
+	int count = 0, before = occupied;
+	size_t pos = 0;
+	/* Consume one complete character per sprite, stopping at the measured end. */
+	while (pos < length) {
+		size_t start = pos;
+		int code = music_next(text, length, &pos);
+		const unsigned short *rows = code >= 128 ? music_bitmap(code) : NULL;
+		TextureRegion glyph;
+		/* A fourteen-pixel character extends three pixels above and below
+		 * the eight-pixel letters on the same line. */
+		if (rows) {
+			glyph = music_region(code, rows);
+			write_sprite(vertices + count, x, y - 3, &glyph);
+			x += MUSIC_SIDE;
+		} else {
+			/* A lone byte can be an SDK accent from a translated footer.
+			 * A valid but unavailable Unicode character gets one question mark. */
+			int cell = code < 0 ? (unsigned char)text[start] : code < 128 ? code : '?';
+			glyph = (TextureRegion){&font_page, cell % 16 * 8, cell / 16 * 8, 8, 8};
+			write_sprite(vertices + count, x, y, &glyph);
+			x += GLYPH_STEP;
+		}
+		count += 2;
+	}
+	/* Forget old samples only when we published new dots to this page. */
+	if (occupied != before) sceGuTexFlush();
+	sceGuColor(color);
+	sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, count, NULL, vertices);
+}
+
 
 /**
  * @brief Move the underline by choosing smaller rectangles from the same PNG.

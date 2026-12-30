@@ -6,6 +6,9 @@ WMA := $(BUILD_DIR)/wma
 wma-test: runtime_theme_assets $(BUILD_DIR)/volume-reader.prx $(WMA)/helper.prx $(WMA)/probe.prx
 	mkdir -p $(WMA)/themes/classic
 	cp $(BUILD_DIR)/themes/classic/* $(WMA)/themes/classic/
-$(WMA)/probe.elf: $(WMA)/wma_probe.o $(BUILD_DIR)/lib/graphics/framebuffer.o $(BUILD_DIR)/audio/audio_output.o $(WMA)/wma_asf.o $(WMA)/import.o $(VOLUME_DIR)/import.o $(EXPORT_OBJ)
+# The shared renderer reads the player's button assignments and labels.
+# Link their storage too, even though the probe only draws one screen.
+WMA_SCREEN := $(addprefix $(BUILD_DIR)/,lib/graphics/framebuffer.o input/controls.o state/app_state.o state/language.o lib/store.o)
+$(WMA)/probe.elf: $(WMA)/wma_probe.o $(WMA_SCREEN) $(BUILD_DIR)/audio/audio_output.o $(WMA)/wma_asf.o $(WMA)/import.o $(VOLUME_DIR)/import.o $(EXPORT_OBJ)
 	$(LINK.c) $^ -lpspaudiocodec -lpspaudio -lpspdebug -lpspgu -lpspge -lpspdisplay -lpspctrl -lpsputility -o $@
 	$(FIXUP) $@

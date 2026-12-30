@@ -6,13 +6,16 @@
  *
  * Think of the screen as three sources of information. The file reader
  * supplies a title, artist, album and picture. The audio thread reports
- * progress. The PSP itself tells us about HOLD, headphones and, in the build
- * with a volume reader, the system volume.
+ * progress. The PSP itself tells us about HOLD, headphones and volume.
+ * The renderer centers Japanese characters on the same line as small
+ * Latin letters. Each Japanese drawing uses two steps of the title column.
  *
  * Main checks hardware changes through now_playing_poll() and sends new
  * actions to now_playing_update(). When something visible changes,
  * now_playing_render() draws a complete picture from the answers already
  * received. The song can keep playing while this screen is hidden.
+ * Left and Right in Ready or Pause select quietly. Main keeps that
+ * choice in memory until normal exit, even if Play is never pressed.
  * The Classic icons are already in video memory. Each physical key
  * identifies a control, while the blue symbols show playback actions.
  * All tabs start with the same navigation bar. Before a song is chosen,
@@ -32,6 +35,7 @@
 #include "lib/psp_status.h"
 #include "screens/file_browser_screen.h"
 #include "state/app_state.h"
+#include "state/session.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -96,7 +100,8 @@ int now_playing_poll(int hold) {
  * Cross means Pause while playing, Resume while paused and Play or Replay
  * when stopped or finished. A second Cross while the file is still opening
  * should not start the whole job again. Square stops. Left and Right choose
- * neighbors. Circle jumps to Browse. Main handles L and R before this call.
+ * neighbors. From Pause, Right closes the previous song and leaves
+ * the new one Ready. Circle jumps to Browse. Main handles L and R.
  *
  * controls_read() resolves simultaneous presses before this call. For
  * example, Square and Cross together give us just the Stop action.
@@ -132,15 +137,16 @@ int now_playing_update(InputAction action) {
         /* Loading already has a pending request. Ignore Cross until it
          * completes. All remaining states can replay the saved selection. */
         else if (state != PLAYBACK_LOADING) folder_queue_play();
-    } else if (action == ACTION_PREVIOUS) {
-        /* Left asks for the preceding track. The queue returns zero at the
-         * beginning so the screen stays put.
-         * A signed step of -1 or +1 lets the queue enforce both boundaries. */
-        return folder_queue_skip(-1);
-    } else if (action == ACTION_NEXT) {
-        /* Right uses the same boundary rule at the far end of the folder.
-         * A rejected skip at the end leaves the display unchanged. */
-        return folder_queue_skip(1);
+    } else if (action == ACTION_PREVIOUS || action == ACTION_NEXT) {
+        /* At song 7, Left subtracts one and Right adds one. */
+        int step = action == ACTION_PREVIOUS ? -1 : 1;
+        /* A blocked tap at either end keeps the old pause and bookmark. */
+        if (!folder_queue_skip(step)) return 0;
+        /* A silent choice has no audio start to confirm it. Remember
+         * the selected path in RAM now so exit saves the same song
+         * number and filename in a mix. A playing skip waits for audio. */
+        if (mp3_state() == PLAYBACK_IDLE) session_remember();
+        return 1; /* Redraw the song number while the tags arrive. */
     }
     /* A command like Pause does not need to repaint here. Main compares
      * the old and new playback states after handling input, so the same
@@ -223,24 +229,27 @@ static void draw_progress(unsigned int duration, unsigned int elapsed) {
      * the bar at 348 if the song outlasts its tag. Multiply before
      * dividing so integer division does not turn 47/94 into zero. */
     int width = duration ? (elapsed >= duration ? 348 : (int)(348 * elapsed / duration)) : 0;
-    /* Inside the border we paint the entire track gray, then cover
-     * the played part with blue. The last fill lightens its top 3 rows.
+    /* At 00:47 of 01:34, reveal the leftmost 174 columns of the
+     * 348 × 8 progress PNG. Its colors and highlights belong to the
+     * designer. The original track remains visible to its right.
      *
-     *    00:47    66                240                414    01:34
-     *             ┌──────────────────┬──────────────────┐
-     *             │ 174 blue pixels  │ 174 gray pixels  │
-     *             └──────────────────┴──────────────────┘
+     *     LCD x     65 66             240             414 415
+     *                | | played image  | empty track   | |
+     *                 border                            border
      *
-     * For an unknown duration, both blue fills have zero width.
-     * The renderer skips them and leaves the whole bar gray. */
+     * Zero seconds or unknown duration reveals no fill. */
     /* Restore the gray track and its one-pixel border if the PNG
      * is absent. The moving fill has the same origin in either case. */
     if (!framebuffer_background(BACKGROUND_PROGRESS_TRACK, 65, 230)) {
         framebuffer_fill_rect(65, 230, 350, 10, 0xffb9aea6);
         framebuffer_fill_rect(66, 231, 348, 8, 0xffe7e4e1);
     }
-    framebuffer_fill_rect(66, 231, width, 8, ACCENT);
-    framebuffer_fill_rect(66, 231, width, 3, theme_colors[COLOR_PROGRESS_LIGHT]);
+    /* Only a failed sheet needs the plain recovery bar. It still shows
+     * how much of the current song has played without any background PNG. */
+    if (!framebuffer_strip(BACKGROUND_PROGRESS_FILL, 66, 231, 0, width)) {
+        framebuffer_fill_rect(66, 231, width, 8, ACCENT);
+        framebuffer_fill_rect(66, 231, width, 3, theme_colors[COLOR_PROGRESS_LIGHT]);
+    }
 }
 
 /**
@@ -257,10 +266,10 @@ static void draw_device_status(void) {
      *
      *   216  230          312  323   364  390           450  456
      *    |    |            |    |     |    [60 pixels    )    |
-     *   jack Headphones   lock HOLD  Vol   [blue  | gray )   15
+     *   jack Headphones   lock HOLD  Vol   [fill  | rest )   15
      *                                    or mute + Muted
      *
-     * At step 15, blue stops just before x = 420. At step zero
+     * At step 15, the fill stops just before x = 420. At step zero
      * the empty meter is still meaningful. Unknown volume hides it. */
     /* A disconnected wired jack normally means the built-in speakers.
      * Leave unknown readings blank. HOLD is visible only while engaged. */
@@ -295,7 +304,7 @@ static void draw_device_status(void) {
     if (device.volume < 0 || device.volume > PSP_VOLUME_STEPS) return;
 
     /* Use two pixels per volume step so the lock and output name fit
-     * together. At 15, half the 60-pixel bar is blue. %2d reserves
+     * together. At 15, half the 60-pixel fill is visible. %2d reserves
      * two digits and the final zero needs one more byte. */
     char level[3];
     snprintf(level, sizeof(level), "%2d", device.volume);
@@ -305,7 +314,12 @@ static void draw_device_status(void) {
     if (!framebuffer_background(BACKGROUND_VOLUME_TRACK, 390, 206)) {
         framebuffer_fill_rect(390, 206, PSP_VOLUME_STEPS * 2, 5, 0xffe7e4e1);
     }
-    framebuffer_fill_rect(390, 206, device.volume * 2, 5, ACCENT);
+    /* Each hardware step exposes two columns. At volume 15 the first
+     * 30 columns appear, leaving the right half of the track exposed. */
+    int filled = device.volume * 2;
+    /* Without a usable sheet, a solid meter still reports the true level. */
+    if (!framebuffer_strip(BACKGROUND_VOLUME_FILL, 390, 206, 0, filled))
+        framebuffer_fill_rect(390, 206, filled, 5, ACCENT);
     framebuffer_text(456, 205, level, INK);
 }
 
@@ -334,7 +348,10 @@ void now_playing_render(void) {
         /* The player header ends before y = 31. Fill all 241 remaining
          * rows to hide old list entries. In English, sixteen letters at a seven-pixel
          * advance span 112 pixels, leaving (480 - 112) / 2 = 184 at left. */
-        framebuffer_fill_rect(0, 31, 480, 241, theme_colors[COLOR_PLAYER_EMPTY]);
+        /* Repeat the tile across the whole width. Even without the sheet
+         * a solid fallback must cover the old album before drawing the text. */
+        if (!framebuffer_strip(BACKGROUND_EMPTY_TILE, 0, 31, 0, 480))
+            framebuffer_fill_rect(0, 31, 480, 241, theme_colors[COLOR_PLAYER_EMPTY]);
         framebuffer_text((480 - 7 * (int)strlen(ui.empty_player)) / 2, 147, ui.empty_player, INK);
         return;
     }
@@ -354,7 +371,7 @@ void now_playing_render(void) {
      *   215 │  └──────────────────┘                             │
      *   230 │  00:47   [==============              ]    01:34  │
      *   250 ├───────────────────────────────────────────────────┤
-     *   261 │  Browse               Stop                   Exit │
+     *   261 │  Browse               Stop                   Menu │
      *   271 └───────────────────────────────────────────────────┘
      *
      * Paint the three opaque bands first. Later draws overlap them. The
@@ -412,17 +429,12 @@ void now_playing_render(void) {
     }
 
     draw_cover(track, themed);
-    snprintf(text, sizeof(text), "%.35s", track->title);
-    /* The PSP font advances seven pixels per byte. Limit each
-     * line to 35 bytes and offset a second title pass by one pixel for weight. */
-    framebuffer_text(208, 72, text, INK);
-    framebuffer_text(209, 72, text, INK);
-    /* A zero in the first byte means an empty artist. Use a display-only fallback
-     * without changing the stored tag. */
-    snprintf(text, sizeof(text), "%.35s", track->artist[0] ? track->artist : ui.unknown_artist);
-    framebuffer_text(208, 95, text, ACCENT);
-    snprintf(text, sizeof(text), "%.35s", track->album);
-    framebuffer_text(208, 114, text, GRAY);
+    /* The 245-pixel column fits 35 small letters or 17 Japanese
+     * characters and a space. Give only a plain title the double stroke.
+     * A missing artist still uses the selected language's fallback. */
+    framebuffer_music(208, 72, track->title, 35, INK, 1);
+    framebuffer_music(208, 95, track->artist[0] ? track->artist : ui.unknown_artist, 35, ACCENT, 0);
+    framebuffer_music(208, 114, track->album, 35, GRAY, 0);
     /* A 10-pixel strip occupies [127,137) above the rule on line 142.
      * Start at 208 with the CPU alert for Opus, Vorbis, FLAC or ATRAC1. For WAV and
      * native codecs move the two labels left by the unused chip and its gap. */
@@ -486,8 +498,8 @@ void now_playing_render(void) {
     /* A 20-pixel cell centered at 261 stays inside the 22-pixel footer. */
     framebuffer_button(PLAYER_BACK, 23, 261);
     framebuffer_button(PLAYER_STOP, 218, 261);
-    framebuffer_button(PLAYER_EXIT, 417, 261);
+    framebuffer_binding(PLAYER_CONTEXT, 417, 261, GRAY);
     framebuffer_text(38, 257, ui.browse, GRAY);
     framebuffer_text(233, 257, ui.stop, GRAY);
-    framebuffer_text(439, 257, ui.exit, GRAY);
+    framebuffer_text(439, 257, ui.menu, GRAY);
 }

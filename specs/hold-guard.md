@@ -15,7 +15,9 @@ The [PSP SDK power lock](https://pspdev.github.io/pspsdk/psppower_8h.html)
 can defer a request until unlock, which would put the console to sleep
 a second later. Thanks to [crozone's PSP KillSwitch](https://github.com/crozone/PSP-KillSwitch)
 for explaining how to answer the firmware's sleep query. YAPMP answers
-busy once for a qualifying flick. It leaves forced shutdown to the PSP.
+busy once for a qualifying flick. During an ordinary sleep the guard
+also handles [repeated POWER reports](003-device-status.md#wake-6--ignore-repeated-power-reports)
+separately from this HOLD diagram. It leaves forced shutdown to the PSP.
 
 ```mermaid
 sequenceDiagram
@@ -30,7 +32,7 @@ sequenceDiagram
     PSP->>Guard: May I suspend?
     alt Pending press and less than three seconds since first push
         Guard-->>PSP: Busy once
-    else Ordinary press, low battery or expired
+    else Low battery or expired flick
         Guard-->>PSP: Proceed
     end
 ```
@@ -52,8 +54,8 @@ at a time. On exit main withdraws the address before releasing the pair.
 
 The [player callback](playback-review.md#power_callback) forwards the
 power service flags, independently of display refresh or dimming.
-Only an observed HOLD release followed by a POWER press can arm the
-guard. A timestamp in RAM gives one sleep query permission to answer busy.
+Only an observed HOLD release followed by a POWER press can protect a
+flick. An ordinary press can separately [defer one query for audio cleanup](003-device-status.md#wake-5--application-managed-sleep). A timestamp in RAM gives one sleep query permission to answer busy.
 A second POWER report within the selected interval can restore this permission
 after a refusal. It cannot extend the three-second deadline. A low
 battery flag or failed battery check cancels it. A query
@@ -217,7 +219,7 @@ contains the original release delay and has no kernel guard.
 
 ## Function review
 
-### [`module_start`](../src/codecs/power_guard.c#L134)
+### [`module_start`](../src/modules/system/power_guard.c#L213)
 
 Loading the module registers a function that answers the firmware’s sleep question. With no ticket, a normal press of POWER still puts the device to sleep. A failed registration is reported to PSPLink.
 
@@ -235,15 +237,106 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`psplayer_guard_switch`](../src/codecs/power_guard.c#L177)
+### [`psplayer_guard_switch`](../src/modules/system/power_guard.c#L268)
 
-If HOLD ends at 12.0 seconds, a POWER notice at 12.3 qualifies. A low battery cancels the request. No previous HOLD means there is no reason to ignore POWER.
+Press Play and then POWER at 20 ms. Protection starts before the worker
+runs. Suppose output starts at 40 ms. A flick at 539 ms is still covered.
+At 540 ms, check whether any of the [other three clocks](003-device-status.md#wake-8--half-a-second-after-each-initialization)
+still protect the player. A cover load can overlap an audio start.
+Giving them separate clocks keeps one from ending the other early.
+
+If HOLD ends at 12.0 seconds, a POWER notice at 12.3 normally
+qualifies for protection. A later ordinary press can instead ask
+for time to close audio. ARM remembers when that preparation began.
+FINISH returns one only if a query really was deferred within the
+deadline. CANCEL forgets the press, for example after a file timeout.
+A repeated push while closing audio can set one more bit in that
+same word. After the PSP announces suspend or wake, use a separate
+timestamp that main clears when controls return. No extra press can
+authorize another request to sleep.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-int psplayer_guard_switch(unsigned int flags, unsigned int grace_ms) {
+int psplayer_guard_switch(unsigned int flags, unsigned int option) {
+    /* Only the player sends these commands. No system notification may
+     * stand in for a successful cleanup or request a second sleep. */
+    if (!flags && option >= GUARD_ARM) {
+        unsigned int now = sceKernelGetSystemTimeLow();
+        /* A PSPLink guard may outlive the app. Clear all four clocks
+         * when the player exits, even if a dialog was still starting. */
+        if (option == GUARD_CLEAR) {
+            /* Visit every owner once, leaving each slot idle. */
+            for (unsigned int i = 0; i < INIT_COUNT; ++i) atomic_store(&opening[i], 0);
+            /* Exit must never trigger a replacement suspend. */
+            return 0;
+        }
+        /* For example, LAUNCH and INTERACTIVE are offsets 2 and 3.
+         * Integer division gives slot 1 for both. A start is even and
+         * a finish odd. Only the owner of that slot can finish it. */
+        if (option >= GUARD_OPEN && option < GUARD_CLEAR) {
+            unsigned int step = option - GUARD_OPEN;
+            atomic_uint *slot = &opening[step / 2];
+            /* Shifting by five divides by 32 without a 64-bit division
+             * routine in the kernel. Add one to reserve zero for idle. */
+            unsigned int ticks = ((sceKernelGetSystemTimeWide() >> 5) + 1u) & INIT_TIME;
+            /* Start before calling the PSP, which may switch threads. */
+            if (!(step & 1u)) atomic_store(slot, ticks | INIT_BUSY);
+            /* A cleanup after the first block must never restart grace.
+             * A real suspend may also have cleared this slot already. */
+            else if (atomic_load(slot) & INIT_BUSY) atomic_store(slot, ticks ? ticks : 1u);
+            /* A clock update never asks firmware to suspend. */
+            return 0;
+        }
+        /* Only a second physical press can earn an extra refusal.
+         * Before the first query there is nothing to replace yet.
+         * If main just finished, never intercept its new request. */
+        if (option == GUARD_REPEATED) {
+            unsigned int pending_sleep = atomic_load(&handoff);
+            /* FINISH takes the entire word, including this temporary bit. */
+            if (pending_sleep & DEFERRED)
+                atomic_compare_exchange_strong(&handoff, &pending_sleep, pending_sleep | EXTRA);
+            /* A repeat never authorizes another manual sleep. */
+            return 0;
+        }
+        /* Firmware already began suspend or wake. Protect a new flick
+         * only until main returns to normal input or one second passes. */
+        if (option == GUARD_RECOVERING || option == GUARD_END) {
+            atomic_store(&recovery_press, option == GUARD_RECOVERING ? now : 0);
+            /* Neither command can authorize a replacement request. */
+            return 0;
+        }
+        /* A new press needs an unused slot. At clock wrap an even time
+         * of zero is reserved for idle, so prefer normal firmware sleep. */
+        if (option == GUARD_ARM) {
+            unsigned int empty = 0;
+            unsigned int start = now & TIME_MASK;
+            /* Never replace an outstanding HOLD decision. */
+            return start && !atomic_load(&ticket) &&
+                   atomic_compare_exchange_strong(&handoff, &empty, start);
+        }
+        /* Disarm before main can ask for sleep. A failed cleanup, a
+         * late finish or a query that never arrived grants no replay. */
+        unsigned int saved = atomic_exchange(&handoff, 0);
+        return option == GUARD_FINISH && (saved & DEFERRED) &&
+               now - (saved & TIME_MASK) < HANDOFF_US;
+    }
+    unsigned int grace_ms = option; /* Ordinary reports carry the HOLD delay. */
+    /* Never hide a real transition behind the startup window. A fresh
+     * worker after wake will establish its own opening time. */
+    if (flags & (PSP_POWER_CB_BATTERY_LOW | PSP_POWER_CB_SUSPENDING |
+                 PSP_POWER_CB_STANDBY | PSP_POWER_CB_RESUMING | PSP_POWER_CB_RESUME_COMPLETE)) {
+        /* Give firmware priority even if several loads overlap. */
+        for (unsigned int i = 0; i < INIT_COUNT; ++i) atomic_store(&opening[i], 0);
+        atomic_store(&recovery_press, 0);
+    }
+    /* A real transition or battery warning overrides any pending press.
+     * Never put the PSP back to sleep just after it has woken up. */
+    if (flags & (PSP_POWER_CB_BATTERY_LOW | PSP_POWER_CB_SUSPENDING |
+                 PSP_POWER_CB_STANDBY | PSP_POWER_CB_RESUMING |
+                 PSP_POWER_CB_RESUME_COMPLETE | PSP_POWER_CB_HOLD_SWITCH))
+        atomic_store(&handoff, 0);
     /* Only this callback uses these values. Zero means there is no
      * lock, release or qualifying first press to remember at startup. */
     static int held;
@@ -254,6 +347,27 @@ int psplayer_guard_switch(unsigned int flags, unsigned int grace_ms) {
     if (flags & PSP_POWER_CB_POWER_SWITCH) {
         observed.press = (unsigned int)now;
         observed.flags = flags;
+    }
+    /* Examine clocks only on a physical press. A completed keyboard
+     * at 1000 ms protects 1499 ms, but 1500 ms allows normal sleep.
+     * The age mask handles rollover of our 31-bit time field. */
+    if (flags & PSP_POWER_CB_POWER_SWITCH) {
+        unsigned int ticks = ((now >> 5) + 1u) & INIT_TIME;
+        /* Any one active clock is enough. Expired slots can be cleared
+         * only if another thread has not started a new operation there. */
+        for (unsigned int i = 0; i < INIT_COUNT; ++i) {
+            unsigned int stamp = atomic_load(&opening[i]);
+            /* Unused clocks make no claim on this press. */
+            if (!stamp) continue;
+            unsigned int limit = stamp & INIT_BUSY ? INIT_LIMIT_TICKS : INIT_GRACE_TICKS;
+            /* Leave the player running and remember one refusal for
+             * when the switch springs back, even after this clock ends. */
+            if (((ticks - stamp) & INIT_TIME) < limit) {
+                atomic_store(&recovery_press, (unsigned int)now);
+                return 1;
+            }
+            atomic_compare_exchange_strong(&opening[i], &stamp, 0);
+        }
     }
     /* Low battery and real sleep or wake always take priority over a
      * flick. Cancel any earlier release and let the player handle them. */
@@ -311,9 +425,15 @@ int psplayer_guard_switch(unsigned int flags, unsigned int grace_ms) {
 
 </details>
 
-### [`guard_query`](../src/codecs/power_guard.c#L93)
+### [`guard_query`](../src/modules/system/power_guard.c#L144)
 
-After a push at 12.3 seconds the query can arrive at 13.4 and still receive busy. At exactly 15.3 seconds the permission has expired. A second query without a new press always receives zero, so the firmware can proceed.
+Try an ordinary press at 8,000 microseconds. A query at 10,000
+changes the stored 8,000 to 8,001. That last bit tells main it owes the
+PSP a replacement request. If another query arrives without
+a second push, let it through and erase that promise. With a second
+push, the value becomes 8,003. We can decline that extra query and
+return to 8,001 without losing the original request. A protected HOLD flick uses a separate
+timestamp. Declining that query must never cause a later sleep.
 
 <details>
 <summary>Read the full function</summary>
@@ -328,10 +448,38 @@ static int guard_query(int id, char *name, void *data, int *result) {
     /* A query can arrive before the user callback. Keep its time even
      * when we have no permission to prevent sleep. */
     observed.query = sceKernelGetSystemTimeLow();
+    /* A push during wake or any startup must not put the PSP to sleep.
+     * Taking the timestamp spends this permission even if it expired. */
+    unsigned int repeat = atomic_exchange(&recovery_press, 0);
+    /* An old report can never guard the listener's next ordinary sleep. */
+    if (repeat && observed.query - repeat < HANDOFF_US) return (int)0x80000021u;
     /* Only one caller can receive the old time, even across a thread switch. */
     unsigned int pressed = atomic_exchange(&ticket, 0);
-    /* An unrelated request or a second query alone must go through. */
-    if (!pressed) return 0;
+    /* A HOLD flick must never be replayed as a deliberate sleep. */
+    if (!pressed) {
+        unsigned int start = atomic_load(&handoff);
+        /* When a second push follows a refused query, drop just that
+         * extra push. Keep the original request for main. If main already
+         * finished, its own suspend query must pass without interference. */
+        if ((start & EXTRA) && observed.query - (start & TIME_MASK) < HANDOFF_US) {
+            /* One atomic comparison makes a concurrent finish win safely. */
+            if (atomic_compare_exchange_strong(&handoff, &start, start & ~EXTRA))
+                return (int)0x80000021u;
+            /* A change of owner means we no longer have a refusal to spend. */
+            return 0;
+        }
+        /* No pending switch, an expired deadline or a repeated query
+         * means let the PSP proceed. A second query cancels any replay. */
+        if (!start || (start & DEFERRED) || observed.query - start >= HANDOFF_US) {
+            atomic_compare_exchange_strong(&handoff, &start, 0);
+            return 0;
+        }
+        /* If main finished between the read and this claim, the original
+         * query must pass. Otherwise decline exactly this one query. */
+        if (!atomic_compare_exchange_strong(&handoff, &start, start | DEFERRED))
+            return 0;
+        return (int)0x80000021u; /* Firmware busy, same answer as a HOLD flick. */
+    }
     /* The PSP may ask only when the switch springs back. Count from
      * the first push, even if the low clock rolled over in between.
      * A prolonged push still belongs to the firmware. */
@@ -344,7 +492,7 @@ static int guard_query(int id, char *name, void *data, int *result) {
 
 </details>
 
-### [`module_stop`](../src/codecs/power_guard.c#L151)
+### [`module_stop`](../src/modules/system/power_guard.c#L230)
 
 The system keeps a pointer to the handler. Unregister it while the module is still present. Even if that fails, cancel any permission to block sleep.
 
@@ -356,6 +504,10 @@ int module_stop(SceSize args, void *argp) {
     (void)args;
     (void)argp;
     /* Allow sleep even if the PSP cannot remove the handler immediately. */
+    atomic_store(&handoff, 0);
+    atomic_store(&recovery_press, 0);
+    /* Each slot belongs to a different startup, so clear all on unload. */
+    for (unsigned int i = 0; i < INIT_COUNT; ++i) atomic_store(&opening[i], 0);
     atomic_store(&ticket, 0);
     /* A busy packet still belongs to the hardware. Refuse to unload
      * its storage rather than freeing memory under a pending write. */
@@ -367,28 +519,35 @@ int module_stop(SceSize args, void *argp) {
 
 </details>
 
-### [`psp_status_guard`](../src/lib/psp_status.c#L60)
+### [`psp_status_guard`](../src/lib/psp_status.c#L67)
 
-Suppose SELECT starts cleanup while the callback has taken the user address. Main sees a borrower and keeps its code alive through exit. In the opposite order the callback gets a null address and permits sleep. No thread waits for a lock.
+A notification carries the HOLD delay in milliseconds. A command
+such as FINISH carries a separate number above every possible delay.
+A zero result when the guard is absent tells main to leave sleep to
+the PSP. Counting callers before borrowing the address lets the player
+shut down without unloading code another thread is still executing.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
-int psp_status_guard(unsigned int flags) {
+int psp_status_guard(unsigned int flags, GuardOperation operation) {
     /* Reserve the code until its answer has been copied into a local. */
     atomic_fetch_add(&borrowers, 1);
     GuardCall report = atomic_load(&guard_call);
-    int ignored = report ? report(flags, atomic_load(&app_state.power_ms)) : 0;
+    /* A report needs the HOLD setting even on a system with no sound
+     * support. Commands pass their own number so Off still allows sleep. */
+    unsigned int option = operation == GUARD_REPORT ? atomic_load(&app_state.power_ms) : operation;
+    int accepted = report ? report(flags, option) : 0;
     atomic_fetch_sub(&borrowers, 1);
     /* No borrowed address is used after giving up the reservation. */
-    return ignored;
+    return accepted;
 }
 ```
 
 </details>
 
-### [`psplayer_guard_sound`](../src/codecs/power_guard.c#L252)
+### [`psplayer_guard_sound`](../src/modules/system/power_guard.c#L441)
 
 Try a minus tap at 15. The first locked reading with all sound keys up arms a gesture. Minus asks for 14, then a held button cannot register again until released. A short packet or a chord also forces a release before another attempt.
 
@@ -487,7 +646,7 @@ void psplayer_guard_sound(int reset) {
 
 </details>
 
-### [`psp_status_hold_sound`](../src/lib/psp_status.c#L212)
+### [`psp_status_hold_sound`](../src/lib/psp_status.c#L233)
 
 Main uses the existing screen timer. At lock it discards any old press. Another check 16 ms later is too early. At 33 ms it asks for a reading, even when the picture is black. Ignore skips the service entirely.
 

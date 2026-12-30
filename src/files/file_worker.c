@@ -1,5 +1,9 @@
 /**
  * @file file_worker.c
+ *
+ * A theme change is one job. Audio keeps its channel while this reader
+ * prepares eight pages in RAM. Main replaces them together or keeps the
+ * whole previous design. The worker never draws into either framebuffer.
  * @brief Read files in the background so the buttons still work on a slow
  *        Memory Stick.
  *
@@ -19,8 +23,17 @@
  * spends no time repeatedly opening files. During startup, idle turns
  * load cached names, walk the library and finally check album pictures.
  * The menu can browse the prior list while we collect the next one.
- * A folder or song
- * request interrupts that work. Low RAM postpones only the picture.
+ * Settings requests a new walk through the same scheduler. Main waits
+ * for the current reply, then tells the worker to close the previous
+ * walk. Even unchanged names and covers get a fresh copy on that pass.
+ * Before packing the first PNG, check the dictionaries, button map,
+ * preferences, font, theme definition and fixed package files. A new
+ * song can interrupt the checksum of a large decoder between reads.
+ * Main owns the warning text. A damaged decoder blocks its own load
+ * while other formats stay available.
+ * Japanese album names, song rows and tags can also bring back a
+ * checked font. Only main publishes it, between completed jobs.
+ * A folder or song request interrupts that work. Low RAM postpones only the picture.
  *
  * The Playlist menu also hands over a playlist path and sometimes a song. Once
  * scheduled, the worker reports that edit even if a new track arrives.
@@ -32,7 +45,13 @@
  * waiting path separate from the path in use. Each song path travels
  * with the length of its folder name, checked before the job can start.
  */
+#include "lib/package.h"
 #include "file_worker.h"
+#include "input/controls.h"
+#include "state/language.h"
+#include "state/settings.h"
+#include "lib/psp_status.h"
+#include "lib/music_text.h"
 #include "collections.h"
 #include "audio/mp3_player.h"
 #include "audio/cover.h"
@@ -71,13 +90,34 @@ static char active_path[MP3_PATH_SIZE];
  * must never give the old song the new song's folder length. */
 static size_t active_folder_bytes;
 static FileResult result;
-static enum file_job { FILE_IDLE, FILE_SCAN, FILE_TRACK, FILE_BADGES, FILE_ART, FILE_TILE, FILE_EDIT, FILE_INFO, FILE_LIBRARY } active;
+static enum file_job { FILE_IDLE, FILE_SCAN, FILE_TRACK, FILE_BADGES, FILE_ART, FILE_TILE, FILE_EDIT, FILE_INFO, FILE_LIBRARY, FILE_REBUILD, FILE_VERIFY, FILE_THEME, FILE_DESIGN } active;
+/* Main reserves a row when Confirm is pressed. Do not change it until
+ * DONE. The worker can safely borrow the corresponding permanent name. */
+static int requested_design = -1;
 /* One thread owns the next step at a time.
  * Main -> WORK -> load or scan 64 names -> DONE -> main swaps lists.
  * During a menu the worker can service other requests without moving
  * any names. Only main reads and writes the footer flag. */
 static LibraryStep library = LIBRARY_SCAN;
 static int indexing;
+/* Main alone updates these two. The worker never inspects a request
+ * until main has handed it the special FILE_REBUILD job. */
+static CacheStatus cache_status;
+static int rebuild_pending;
+/* The worker owns these between WORK and DONE. Keep a failure across
+ * all the small directory, save and cover turns of one manual pass. */
+static int force_cache, cache_failed;
+/* The worker advances once per completed sheet. Main sees the next
+ * number only after DONE. A cancelled page keeps its place. */
+static ThemeSheet next_sheet;
+/* One background job at a time. The file thread fills problem. After
+ * DONE, main copies only the first bad name to the stable footer buffer.
+ *    WORK -> problem[96] -> DONE -> warning[96] -> Settings
+ * Both fit a compiled theme path including the terminating zero. */
+static char problem[96], warning[96];
+static enum { CHECK_EN, CHECK_ES, CHECK_CONTROLS, CHECK_SETTINGS,
+              CHECK_FONT, CHECK_THEME, CHECK_PACKAGE, CHECK_DONE } checking;
+static unsigned package_row; /* Next installed file, owned by the file worker. */
 static int edited_names; /* A creation during discovery still needs to reach disk. */
 /* Main owns the pending name. The worker writes only the separate reply.
  * main: details_path -> active_path | WORK -> read -> DONE | main: details
@@ -472,20 +512,91 @@ static int file_thread(SceSize args, void *argp) {
                     edited_names = 1;
                 }
             }
+        } else if (active == FILE_REBUILD) {
+            /* A previous scan can still own directory handles. Close
+             * them here so Settings never waits on the Memory Stick. */
+            collections_discard();
+            cover_scan_close();
+            checking = CHECK_EN; /* Recheck even resources already in memory. */
+            next_sheet = THEME_BUTTONS;
+            force_cache = 1;
+            cache_failed = 0;
+            library = LIBRARY_SCAN;
+            progress = COVER_MORE;
         } else if (active == FILE_LIBRARY) {
             /* A save is a separate idle job. Playback can start between
              * accepting a new list and writing its cache. */
             if (library == LIBRARY_SAVE) {
-                collections_save();
+                /* A full card leaves the RAM library available. Keep going
+                 * so one failure cannot prevent other repairs. */
+                if (!collections_save()) cache_failed = 1;
                 library = LIBRARY_DONE;
                 edited_names = 0;
             } else {
                 /* A matching scan can finish without a swap. If an earlier
                  * edit changed RAM, the old disk copy still needs updating. */
-                library = collections_scan(&cancelled);
+                library = collections_scan(&cancelled, force_cache);
+                /* A complete forced walk always requests a save. A missing
+                 * root or truncated walk must keep the old index intact. */
+                if (force_cache && library == LIBRARY_DONE) cache_failed = 1;
                 /* An edit still needs saving after the restarted walk. */
-                if (library == LIBRARY_DONE && edited_names) library = LIBRARY_SAVE;
+                if (library == LIBRARY_DONE && edited_names && !force_cache) library = LIBRARY_SAVE;
             }
+        } else if (active == FILE_VERIFY) {
+            /* Keep going after each error. Only an invalid theme definition
+             * prevents packing, since those conversion rules are ambiguous. */
+            const char *bad = NULL;
+            /* Each case reads one resource or the small settings group.
+             * Break hands its result back to the common copy below. */
+            switch (checking) {
+            case CHECK_EN:
+            case CHECK_ES:
+                /* Both must fit, even when the listener uses only English. */
+                if (!language_check(checking == CHECK_ES))
+                    bad = checking == CHECK_ES ? "language/dictionary/es.ini" : "language/dictionary/en.ini";
+                break;
+            case CHECK_CONTROLS:
+                /* An invalid group still has working default buttons. */
+                if (!controls_check()) bad = "store/controls.ini";
+                break;
+            case CHECK_SETTINGS:
+                bad = settings_check(NULL); /* Inspect disk without applying it. */
+                break;
+            case CHECK_FONT:
+                /* Keep Japanese tables off the heap for Latin-only titles. */
+                if (!music_font_check(force_cache)) bad = "language/fonts/shinonome14.bin";
+                break;
+            case CHECK_THEME:
+                bad = settings_check(settings_themes[settings_theme]);
+                /* Preserve the last good sheets if the INI cannot be trusted. */
+                if (bad) next_sheet = THEME_COUNT;
+                package_row = 0; /* Begin a new installation pass, including on rebuild. */
+                break;
+            case CHECK_PACKAGE:
+                /* Another turn is needed after a large read or cancellation.
+                 * Keep the current stage until the last row has finished. */
+                if (package_step(&package_row, force_cache, &cancelled, &bad)) checking = CHECK_DONE;
+                break;
+            case CHECK_DONE:
+                break; /* No resource beyond the last check. */
+            }
+            strcpy(problem, bad ? bad : "");
+            /* The package can take many turns. Earlier checks take one each. */
+            if (checking < CHECK_PACKAGE) ++checking;
+        } else if (active == FILE_DESIGN) {
+            /* No other image initialization runs on this worker at the
+             * same time. Keep its guard through main's final upload. */
+            psp_status_guard(0, GUARD_ART);
+            result.design = theme_cache_stage(settings_themes[requested_design], result.pages) ? 1 : -1;
+        } else if (active == FILE_THEME) {
+            /* A whole sheet is the unit stored in the cache. A cancelled
+             * conversion has no valid pixels and gets another turn later. */
+            result.sheet = next_sheet;
+            int saved = theme_cache_step(next_sheet, force_cache, &cancelled, &result.theme_data, problem);
+            /* Skip failures as well as successes to avoid a retry loop. */
+            if (saved >= 0) ++next_sheet;
+            /* Keep going after an invalid PNG but warn at the end. */
+            if (!saved) cache_failed = 1;
         } else if (active == FILE_TILE) {
             /* Copy only a requested miniature into private reply storage. */
             cover_read_tile();
@@ -498,6 +609,13 @@ static int file_thread(SceSize args, void *argp) {
         } else if (result.folder) {
             /* Only a fresh directory request owns a writable list. */
             scan_folder(result.folder, active_path);
+            /* THE BOOK 3 uses Latin letters but some of its tracks use
+             * kana. Check the rows we actually kept, including mix entries.
+             * A cancelled job need not inspect any further names. */
+            for (int i = 0; i < result.folder->count && !atomic_load(&cancelled); ++i) {
+                /* One attempt serves all remaining rows for this run. */
+                if (music_font_prepare(result.folder->entries[i].name)) break;
+            }
         } else {
             /* For demo/track.mp3, main already checked that the slash
              * is at byte 4. Copy "demo" and add a zero for the cover
@@ -546,8 +664,8 @@ int file_worker_edit(PlaylistRequest request) {
     /* The last song could have ended while the keyboard was open. */
     if ((kind == PLAYLIST_COPY || kind == PLAYLIST_REPLACE) && !request.queue) return 0;
     edit = request;
-    /* Let an expensive JPEG yield to the requested file change. */
-    if (active == FILE_ART || active == FILE_LIBRARY) atomic_store(&cancelled, 1);
+    /* A long checksum or image read can resume after the playlist edit. */
+    if (active == FILE_ART || active == FILE_THEME || active == FILE_LIBRARY || active == FILE_VERIFY) atomic_store(&cancelled, 1);
     return 1;
 }
 
@@ -646,8 +764,8 @@ int file_worker_scan(MusicFolder *target, const char *path, FolderKind kind) {
     if (!target || thread < 0 || strlen(path) >= sizeof(scan_path)) return 0;
     /* On rapid Back presses the next destination may equal the current
      * one. Only the main thread's waiting path is safe to change at this point. */
-    /* Let a slow image yield at the next row. Its folder stays pending. */
-    if (active == FILE_ART || active == FILE_LIBRARY) atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
+    /* Let a checksum yield after a block or a slow image after a row. */
+    if (active == FILE_ART || active == FILE_THEME || active == FILE_LIBRARY || active == FILE_VERIFY) atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
     pending_folder = target;
     pending_kind = kind;
     strcpy(scan_path, path);
@@ -669,8 +787,8 @@ int file_worker_scan(MusicFolder *target, const char *path, FolderKind kind) {
  */
 int file_worker_track(const char *path) {
     /* Replace stale tags and let the new title go ahead of optional
-     * header reads. The interrupted group can restart at next_badge. */
-    if (active == FILE_TRACK || active == FILE_BADGES || active == FILE_ART || active == FILE_LIBRARY)
+     * header reads. A checksum restarts at the interrupted file. */
+    if (active == FILE_TRACK || active == FILE_BADGES || active == FILE_ART || active == FILE_THEME || active == FILE_LIBRARY || active == FILE_VERIFY)
         atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
     track_path[0] = 0;
     const char *slash = strrchr(path, '/');
@@ -758,6 +876,62 @@ int file_worker_indexing(void) {
 }
 
 /**
+ * @brief Reserve a single switch without waiting for an ongoing read.
+ *
+ * The theme names stay alive across the entire run. Keep just the row
+ * while waiting for more urgent song work. Avoid changing designs in
+ * the middle of a manual rebuild of the previous one.
+ * @param row Index from the installed theme picker.
+ * @return One when queued or zero if busy or unavailable.
+ */
+int file_worker_theme(int row) {
+    /* Refuse a missing worker, duplicate or out-of-range request before
+     * the input can claim a row that will never receive a reply. */
+    if (thread < 0 || requested_design >= 0 || cache_status == CACHE_BUSY ||
+        row < 0 || row >= settings_theme_count) return 0;
+    requested_design = row;
+    return 1; /* The next idle poll can dispatch this request. */
+}
+
+/**
+ * @brief Record a request now and leave the current reader alone.
+ *
+ * The listener can confirm during a write. Setting a pending flag
+ * lets that write close normally. A second request adds no work and
+ * a missing thread reports failure without leaving a permanent spinner.
+ */
+void file_worker_rebuild(void) {
+    /* One pending or active pass already covers every album. */
+    if (cache_status == CACHE_BUSY) return;
+    rebuild_pending = thread >= 0;
+    cache_status = rebuild_pending ? CACHE_BUSY : CACHE_INCOMPLETE;
+}
+
+/**
+ * @brief Tell Settings which message belongs beside the highlighted action.
+ *
+ * The file worker can be halfway through a JPEG when the listener
+ * opens Settings. Reading only main's copy avoids looking into that job.
+ * @return Last status accepted by the main loop, including a queued run.
+ */
+CacheStatus file_worker_cache_status(void) {
+    /* Only main reads or changes this value, even during playback. */
+    return cache_status;
+}
+
+/**
+ * @brief Give Settings a stable path for the first broken installed file.
+ *
+ * Main keeps this short name after the worker reuses its own buffer.
+ * For example, a broken Spanish translation remains visible even after
+ * a successful English check and a whole pass over the covers.
+ * @return Main-owned text until the next rebuild, or NULL for no warning.
+ */
+const char *file_worker_problem(void) {
+    return warning[0] ? warning : NULL; /* A zero first byte means no issue. */
+}
+
+/**
  * @brief Check for an answer and start the next job when the reader is free.
  *
  * This function serves both sides of a request. On the first call it hands
@@ -803,9 +977,53 @@ const FileResult *file_worker_poll(void) {
          * and schedule the newer request below in that case. */
         enum file_job finished = active;
         active = FILE_IDLE;
-        /* Only now is it safe to sample the library state. Leave one
-         * idle turn for main to install a finished list before more work.
-         * A library reply must never be mistaken for a song or picture. */
+        /* Let a finished font accompany the first matching row. Even
+         * a cancelled selection may have prepared useful shared letters. */
+        music_font_publish();
+        /* A second MP3 in the same folder can have a different picture.
+         * Accept its colors only after the GPU has finished the prior frame. */
+        if (finished == FILE_TRACK) cover_publish(!atomic_load_explicit(&cancelled, memory_order_relaxed));
+        /* The worker has released its temporary name. Report only the
+         * first file to fix. A cancelled page will get another turn. */
+        if (finished == FILE_VERIFY || finished == FILE_THEME) {
+            /* An urgent song can interrupt the PNG reader. It does not
+             * establish that the image is bad. A check always finishes. */
+            if (!warning[0] && problem[0] && (finished == FILE_VERIFY || !atomic_load(&cancelled)))
+                strcpy(warning, problem);
+            /* The verification reply carries no track or image data. */
+            if (finished == FILE_VERIFY) return NULL;
+        }
+        /* The switch is one indivisible reply. Main uploads it before
+         * another poll can start converting the new folder's PNGs. */
+        if (finished == FILE_DESIGN) {
+            /* Only a complete set changes the visible and saved row. */
+            if (result.design > 0) {
+                settings_theme = requested_design;
+                next_sheet = THEME_BUTTONS;
+                /* Retire only a previous theme warning. Other installation
+                 * issues still need their own repair or full recheck. */
+                if (!strncmp(warning, "themes/", 7)) warning[0] = 0;
+            }
+            requested_design = -1;
+            return &result; /* Main ends the guard on both paths. */
+        }
+        /* A theme reply owns one whole sheet. Give main a turn to
+         * install it between frames before another job can reuse result. */
+        if (finished == FILE_THEME) {
+            /* A hit gives main no new pixels. Never treat this result as
+             * track metadata or let a subsequent request reuse its pointer. */
+            return result.theme_data ? &result : NULL;
+        }
+        /* A rebuild starts with a private reset, before the first new walk. */
+        if (finished == FILE_REBUILD) {
+            /* The old walk has closed. No job owns album numbers now.
+             * Reset the eight visible tile assignments before scanning. */
+            warning[0] = 0; /* A repaired file deserves a fresh check. */
+            cover_rebuild();
+            indexing = 1;
+            return NULL;
+        }
+        /* A library handoff must wait for any menu borrowing its names. */
         if (finished == FILE_LIBRARY) {
             indexing = library == LIBRARY_SCAN || library == LIBRARY_CACHED;
             return NULL;
@@ -831,11 +1049,23 @@ const FileResult *file_worker_poll(void) {
         } else if (finished == FILE_ART) {
             /* Time only a memory shortage. Ordinary steps can continue now. */
             if (progress == COVER_WAIT) waited_at = sceKernelGetSystemTimeLow();
-            /* Browsing elsewhere keeps the playing song. A queued track,
-             * however, needs its own picture, so discard this late reply. */
-            /* An unreadable song skipped its cache lookup. In that case
-             * the worker may still remember the last readable album. */
-            if (result.track.cover && result.opened && !track_path[0]) return &result;
+            /* A failed save ends the walk too. Never retry the entire
+             * library on every frame or carry the override into startup. */
+            if (progress == COVER_DONE || progress == COVER_PARTIAL) {
+                /* Only a manual pass changes the Settings message. */
+                if (force_cache) {
+                    cache_status = warning[0] || cache_failed || progress == COVER_PARTIAL ?
+                                   CACHE_INCOMPLETE : CACHE_COMPLETE;
+                    force_cache = 0;
+                }
+                progress = COVER_DONE;
+            }
+            /* An unreadable song or a pending selection cannot inherit
+             * an earlier song's image. Free rejected colors here too. */
+            int accept = result.opened && !track_path[0];
+            cover_publish(accept);
+            /* Only a complete, current picture changes Now Playing. */
+            if (result.track.cover && accept) return &result;
         } else if (!atomic_load_explicit(&cancelled, memory_order_relaxed)) {
             /* Main owns all visible rows again. Copy the small answers
              * only now so a frame cannot see half a label. */
@@ -905,6 +1135,17 @@ const FileResult *file_worker_poll(void) {
         strcpy(active_path, details_path);
         active_folder_bytes = strrchr(active_path, '/') - active_path;
         details_path[0] = 0;
+    } else if (requested_design >= 0 && mp3_state() != PLAYBACK_LOADING) {
+        /* Let a song open first. Once it has its decoder the file
+         * worker can borrow enough memory for the replacement set. */
+        active = FILE_DESIGN;
+        result.folder = NULL;
+    } else if (rebuild_pending && mp3_state() != PLAYBACK_LOADING) {
+        /* Song requests, playlist edits and inspection all go first.
+         * Hand off just once, after receiving the previous job's DONE. */
+        rebuild_pending = 0;
+        active = FILE_REBUILD;
+        result.folder = NULL;
     /* Wait during decoder startup. Once names are visible, let the
      * current folder finish its badges before another library step. */
     } else if ((library == LIBRARY_SCAN || library == LIBRARY_SAVE) &&
@@ -923,6 +1164,15 @@ const FileResult *file_worker_poll(void) {
         /* Give visible art priority over converting the next album. */
         active = FILE_TILE;
         result.folder = NULL;
+    } else if (library == LIBRARY_DONE && checking < CHECK_DONE && mp3_state() != PLAYBACK_LOADING) {
+        /* A folder, track or visible tile always gets its turn first. */
+        active = FILE_VERIFY;
+        result.folder = NULL;
+    } else if (library == LIBRARY_DONE && next_sheet < THEME_COUNT && mp3_state() != PLAYBACK_LOADING) {
+        /* Check one sheet between other jobs. Finish the small PNG
+         * converter before considering the album reader's larger heap. */
+        active = FILE_THEME;
+        result.folder = NULL;
     } else if (library == LIBRARY_DONE && progress != COVER_DONE && mp3_state() != PLAYBACK_LOADING) {
         /* Give sound first use of memory. A shortage costs one check per
          * second. Unsigned subtraction works across a clock wrap too. */
@@ -935,6 +1185,8 @@ const FileResult *file_worker_poll(void) {
         return NULL;
     }
     /* A picture arriving later must never replace the playing title. */
+    result.design = 0; /* Old page pointers no longer belong to this job. */
+    result.theme_data = NULL; /* Main consumed any previous page before polling again. */
     result.edit = 0; /* Never repeat the previous write on a song reply. */
     result.tile_only = active == FILE_TILE;
     result.art_only = active == FILE_ART;
@@ -946,6 +1198,39 @@ const FileResult *file_worker_poll(void) {
     /* The worker may be writing its answer right now. Wait for DONE
      * before reading it. */
     return NULL;
+}
+
+/**
+ * @brief Let the current file operation finish before requesting sleep.
+ *
+ * A playlist save may already be halfway through a line. Main stops
+ * submitting jobs while it handles POWER. Leave DONE set so the next
+ * normal poll can still deliver that save's result. An unfinished walk
+ * can own directory handles between jobs. Drop only its unpublished
+ * rows and start again from the root after wake.
+ *
+ * @return One when the worker is quiet, zero if it still owns the result.
+ */
+int file_worker_prepare_sleep(void) {
+    /* A failed startup has no files or worker signals to wait for. */
+    if (thread < 0) return 1;
+    SceUInt timeout = 250000; /* A quarter second after the audio wait. */
+    /* Only a submitted job owes DONE. Never take its reply on timeout
+     * or clear the bit that file_worker_poll() needs after wake. */
+    if (active != FILE_IDLE &&
+        sceKernelWaitEventFlag(events, FILE_DONE, PSP_EVENT_WAITOR, NULL, &timeout) < 0)
+        return 0;
+    /* A cached list awaiting publication also has a root directory open.
+     * The visible list and any queued edits remain owned by main. */
+    if (library == LIBRARY_SCAN || library == LIBRARY_CACHED) {
+        collections_discard();
+        library = LIBRARY_SCAN;
+    }
+    /* The MP3 fallback can have a directory open between songs. Release
+     * it now. A remaining artwork job starts a fresh walk after wake. */
+    cover_scan_close();
+    /* No more reads start until main resumes calling file_worker_poll(). */
+    return 1;
 }
 
 /**
@@ -971,6 +1256,18 @@ void file_worker_shutdown(void) {
     /* A timeout means the worker may still touch its event. Return without
      * deleting resources out from under it. */
     if (sceKernelWaitThreadEnd(thread, &timeout) < 0) return;
+    /* A track could have finished just before QUIT with nobody left
+     * to display it. The stopped worker cannot touch those rows now. */
+    cover_publish(0);
+    /* A finished but unclaimed theme reply still belongs to the worker.
+     * Once main accepts a page, active no longer names FILE_THEME. */
+    if (active == FILE_THEME) free(result.theme_data);
+    /* A switch can finish just as Exit closes the player. Only
+     * complete, unclaimed sets still own all eight allocations. */
+    if (active == FILE_DESIGN && result.design > 0) {
+        /* Free each page once after the worker has stopped writing. */
+        for (int i = 0; i < THEME_COUNT; ++i) free(result.pages[i]);
+    }
     sceKernelDeleteThread(thread);
     sceKernelDeleteEventFlag(events);
     thread = -1;

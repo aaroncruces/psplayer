@@ -24,9 +24,8 @@
  *
  * There is one set of work areas for the player. The audio thread must
  * finish sending the last samples and call decoder_close() before another
- * song can use them. For a sleep during MP3 playback the audio worker
- * closes the file first. The thread holds the decoder until main wakes
- * it for final cleanup. Playback then gets a fresh file at the start.
+ * song can use them. A power request takes this same path even during
+ * Pause. The next Play opens a fresh stream from the beginning.
  */
 #include "decoder.h"
 #include "pcm_reader.h"
@@ -318,7 +317,7 @@ static void prime_history(unsigned char *data, int count) {
  * @param end Byte immediately after the file.
  * @param seconds Requested whole seconds, from 1 to 86,399.
  * @param running Audio thread check that allows Stop during a long scan.
- * @return Byte offset, start to replay an unsupported or changed file,
+ * @return Byte offset, start to retry by counting decoded samples,
  *         or -1 when the listener cancelled.
  */
 static int resume_start(int start, int end, unsigned int seconds, DecoderRunning running) {
@@ -330,7 +329,7 @@ static int resume_start(int start, int end, unsigned int seconds, DecoderRunning
     int lead_in = start;
     unsigned int packets = 0;
     /* Advance one complete packet each turn. A bad header or a file
-     * ending before the saved time falls back to ordinary playback. */
+     * ending before the saved time leaves recovery to the worker. */
     while (end - offset >= 4) {
         /* A header can cross a batch boundary. Read again starting at
          * that exact header so all four bytes are together in memory. */
@@ -349,7 +348,7 @@ static int resume_start(int start, int end, unsigned int seconds, DecoderRunning
         int hz, bitrate;
         int bytes = packet_size(input + (offset - base), &hz, &bitrate);
         /* A bad header, truncated packet or changed clock invalidates
-         * the saved time. Let the worker play normally from zero. */
+         * the byte offset. The worker can try counting from zero instead. */
         if (!bytes || bytes > end - offset || (rate && rate != hz)) return start;
         rate = hz;
         unsigned int target = seconds * rate / 1152;
@@ -426,55 +425,38 @@ static int refill(int fd, int handle, int resume) {
 }
 
 /**
- * @brief Put down the Memory Stick file before the PSP sleeps.
- *
- * A hardware MP3 has two independent numbers. Close the file number
- * now and keep the decoder number for cleanup after wake. This avoids
- * unloading both firmware modules while the PSP is entering sleep.
- * The old stream will never be read again, even if wake fails.
- *
- * @return One to wait with the decoder, zero to close normally now.
- */
-int decoder_prepare_sleep(void) {
-    /* Only a fully opened native MP3 owns this exact pair of resources.
-     * Other readers manage their own files through pcm_close(). */
-    if (stage != HANDLE_RESERVED) return 0;
-    /* Consume the descriptor once. Even if close reports an error, a
-     * second close could hit a reused file number. Skip waiting on error. */
-    int result = sceIoClose(stream_fd);
-    stream_fd = -1;
-    /* A successful close leaves only firmware cleanup for after wake. */
-    return result >= 0;
-}
-
-/**
  * @brief Release the parts of the decoder that we managed to set up.
  *
  * For example, we might open a file and discover it contains only a title
  * and no sound. Then the file is the only thing to close. A fully playing
  * song also has decoder memory and PSP services to release. The stage
- * variable tells us how far we got in both cases.
+ * variable tells us how far we got in both cases. One failed call
+ * prevents a deliberate suspend. Still try the remaining releases
+ * so a file cannot be forgotten just because a module refused to stop.
+ *
+ * @return One if all native MP3 releases succeeded or none were needed.
  */
-void decoder_close(void) {
+int decoder_close(void) {
+    int clean = 1; /* Keep the first failure through later successes. */
     /* All formats except MP3 use the PCM reader. Its negative stage skips all
      * MP3 tests below and reaches the shared reset to CLOSED. */
     if (stage == PCM_OPEN) pcm_close();
     /* These are separate if statements. A song that reached
      * HANDLE_RESERVED needs all the cleanup steps below. An else-if chain
      * would run just the first one and leave the rest in use. */
-    if (stage >= HANDLE_RESERVED) sceMp3ReleaseMp3Handle(stream_handle);
+    if (stage >= HANDLE_RESERVED && sceMp3ReleaseMp3Handle(stream_handle) < 0) clean = 0;
     /* Free the shared pool after releasing its last handle. */
-    if (stage >= POOL_READY) sceMp3TermResource();
+    if (stage >= POOL_READY && sceMp3TermResource() < 0) clean = 0;
     /* MP3 must stay loaded until the pool's cleanup code has run. */
-    if (stage >= MP3_LOADED) sceUtilityUnloadModule(PSP_MODULE_AV_MP3);
+    if (stage >= MP3_LOADED && sceUtilityUnloadModule(PSP_MODULE_AV_MP3) < 0) clean = 0;
     /* Release the lower-level codec only after its MP3 user is gone. */
-    if (stage >= CODEC_LOADED) sceUtilityUnloadModule(PSP_MODULE_AV_AVCODEC);
-    /* An invalid header can leave just the file open. Close it even
-     * when none of the firmware setup steps succeeded. A negative number
-     * means the worker already gave the file back before sleep. */
-    if (stage >= FILE_OPEN && stream_fd >= 0) sceIoClose(stream_fd);
+    if (stage >= CODEC_LOADED && sceUtilityUnloadModule(PSP_MODULE_AV_AVCODEC) < 0) clean = 0;
+    /* Even an invalid header may have reached FILE_OPEN. The thread
+     * owns this file until all the firmware calls above have finished. */
+    if (stage >= FILE_OPEN && sceIoClose(stream_fd) < 0) clean = 0;
     /* A second close must never act on a stale file or codec handle. */
     stage = CLOSED;
+    return clean;
 }
 
 /**
@@ -493,13 +475,13 @@ void decoder_close(void) {
  * Opus, Vorbis, WAV and FLAC seek to a sample pair. WMA seeks in milliseconds.
  * AAC and ATRAC resume at the packet containing the saved second.
  *
- * @param[in,out] second Whole seconds below 86,400, reset to zero on fallback.
+ * @param second Whole seconds below 86,400. A failed seek leaves this target intact.
  * @param running Audio worker permission check, false when stopped.
  * @param path Full path to the song. Needed only until this call returns.
  * @return Stereo pairs per second, DECODER_RETRY for a native startup error,
- *         or -1 on other failures. Both errors leave the failed open closed.
+ *         DECODER_RELEASE_ERROR if cleanup failed, or -1 on other failures.
  */
-int decoder_open(const char *path, unsigned int *second, DecoderRunning running) {
+int decoder_open(const char *path, unsigned int second, DecoderRunning running) {
     /* Protect a live stream from replacement. A failed file open owns
      * nothing, so neither early return should invoke cleanup. */
     if (!path || stage != CLOSED) return -1;
@@ -533,7 +515,7 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
      * WMA, ATRAC3, ATRAC3plus and AAC use native modules. All bypass MP3 setup. */
     if (format == AUDIO_WAV || software || format == AUDIO_WMA ||
         format == AUDIO_AAC || format == AUDIO_ADTS || format == AUDIO_AT3 || format == AUDIO_AT1) {
-        int speed = pcm_open(path, format, *second);
+        int speed = pcm_open(path, format, second);
         /* A failed reader has already cleaned up. Keep CLOSED for retry. */
         if (speed > 0) stage = PCM_OPEN;
         return speed;
@@ -563,12 +545,14 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
 
     /* The input buffer is still ours until we reserve the PSP handle.
      * A normal Play skips all extra reads. Stop goes through cleanup. */
-    if (*second) {
-        int offset = resume_start(start, end, *second, running);
+    if (second) {
+        int offset = resume_start(start, end, second, running);
         /* A cancelled request should never open the decoder. */
         if (offset < 0) goto failed;
-        /* An unfamiliar header means ordinary playback from zero. */
-        if (offset == start) *second = 0;
+        /* If the packet scan could not find 00:42, preserve 42 for
+         * recover_position(). It can decode the earlier audio silently
+         * and send only the requested part to the speakers. */
+        if (offset == start) goto failed;
         start = offset;
     }
 
@@ -618,7 +602,7 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
     /* The PSP reads the first part of the MP3 to learn how it was
      * recorded. If we could not supply even one byte, close immediately
      * without handing empty memory to sceMp3Init(). */
-    if (refill(stream_fd, stream_handle, *second != 0) <= 0) goto failed;
+    if (refill(stream_fd, stream_handle, second != 0) <= 0) goto failed;
     /* Here the PSP had real input but could not start. Discard this
      * handle and its pool before the worker considers reopening. */
     if (sceMp3Init(stream_handle) < 0) {
@@ -634,7 +618,7 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
     /* On resume, let the decoder see the preceding packets without
      * delivering them to the speakers. Each successful read consumes
      * one packet. Stop or a broken stream releases all resources. */
-    if (*second) {
+    if (second) {
         /* Ten packets match the lead-in chosen by resume_start(). */
         for (int packet = 0; packet < WARMUP_PACKETS; ++packet) {
             int16_t *discard;
@@ -649,7 +633,9 @@ int decoder_open(const char *path, unsigned int *second, DecoderRunning running)
 failed:
     /* Every goto failed above lands here. Even a partly opened song has
      * to release what it has already acquired. */
-    decoder_close();
+    /* A failed release is more serious than a bad header. The worker
+     * must prevent both a retry and an explicit request to suspend. */
+    if (!decoder_close()) return DECODER_RELEASE_ERROR;
     /* Preserve the reason for closing so the worker can distinguish
      * a native startup error from a missing file or cancellation. */
     return failure;

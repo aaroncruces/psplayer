@@ -3,7 +3,17 @@
  * @brief Decide what the player should do next and what the listener should
  *        see.
  *
+ * Check Classic before applying an optional theme preference. When
+ * Settings requests another folder, keep drawing this one until the file
+ * thread hands back eight complete pages. Change all of them before the
+ * next draw so the list and its text always come from the same folder.
+ * A missing English dictionary, Classic theme or required module
+ * opens an exit-only repair screen. An incomplete installation never
+ * restores or saves a queue, so copying the missing file back is enough
+ * to try the same bookmark again.
+ *
  * At launch controls_load() reads the editable button file once.
+ * Settings swaps bindings in RAM. Exit saves only a changed map.
  * The examples below follow the defaults.
  * Start at main() near the bottom of this file. Imagine pressing Cross on a
  * song. The main loop reads that press, asks the audio code to start the
@@ -30,12 +40,17 @@
  * switch guard for volume and mute taps while the screen is dark. Only
  * drawing goes quiet after the last black frame. Unlock draws the
  * current title and clock even if several songs passed in the dark.
+ * During startup the switch guard covers setup through the first
+ * usable frame and for half a second afterward. Controls need no wait.
  * Actual PSP sleep is a different event. Before handling buttons or
  * decoder replies, service_sleep() keeps the selected row in RAM.
- * The MP3 worker closes its file and waits with the decoder intact.
- * After wake, it releases that decoder before a fresh start at zero.
+ * The power callback has already asked audio to close. Main waits for
+ * that work and any current file job before requesting deferred sleep. Only a song that was playing
+ * or loading reopens at its saved second. Pause keeps that time silently.
  */
 #include "state/language.h"
+#include "lib/package.h"
+#include "lib/graphics/theme_cache.h"
 #include <pspkernel.h>
 #include <string.h>
 #include <pspctrl.h>
@@ -63,8 +78,8 @@
 
 /* The PSP development kit turns this line into a label inside the
  * executable. PSPLink uses "psplayer" to find our running program. The
- * final two numbers are the major and minor parts of version 0.2. */
-PSP_MODULE_INFO("psplayer", 0, 0, 2);
+ * final two numbers are the major and minor parts of version 0.3. */
+PSP_MODULE_INFO("psplayer", 0, 0, 3);
 
 /* Reserve at most 4 MiB for the player's own malloc calls, including
  * the 469 KiB of backgrounds that must survive between frames. Leaving
@@ -76,8 +91,8 @@ PSP_HEAP_SIZE_KB(4096);
  * @brief Close the current song for system sleep and reopen it once on wake.
  *
  * If Kaizin was playing at 00:25, keep its selected row and cover.
- * Release its file before sleep. On wake finish closing the old worker
- * before playing Kaizin from 00:00. A paused track stays silent at zero
+ * Close the file and decoder before sleep. If the worker took too long,
+ * try collecting it again after wake. A paused track stays silent at 00:25
  * until Play. An idle player or a failed open never starts by itself.
  *
  * @param[out] redraw Set main's pending frame request after waking.
@@ -87,7 +102,8 @@ static int service_sleep(int *redraw) {
 	/* Only the main thread uses these values. Zero means there is no
 	 * interrupted session. A duplicate notice must preserve the original intent. */
 	static int waiting;
-	static int play_again;
+	static PlaybackState before; /* Playing resumes, Paused waits for Play. */
+	static unsigned int second; /* A RAM bookmark for this sleep cycle only. */
 	static unsigned int began; /* Start of the current wait, in microseconds. */
 	static unsigned int wake; /* Wake stages seen since the last sleep notice. */
 	unsigned int events = psp_take_power_events();
@@ -97,13 +113,12 @@ static int service_sleep(int *redraw) {
 	/* Remember whether sound should return before asking the worker
 	 * to stop. A second notice must leave this decision alone. */
 	if (!waiting) {
-		PlaybackState state = mp3_state();
-		play_again = state == PLAYBACK_PLAYING || state == PLAYBACK_LOADING;
-		/* Paused also has an open file. Close it too, but leave the
-		 * queue ready for Play after wake without making sound. */
-		if (play_again || state == PLAYBACK_PAUSED) {
-			mp3_prepare_sleep();
-		}
+		/* Shutdown will change the status and hide the clock. Copy both
+		 * first so a pause at 00:25 survives without writing to the card. */
+		before = mp3_state();
+		second = mp3_seconds();
+		/* Remember this choice just once. A second notification after
+		 * stopping audio would otherwise replace Playing with Idle. */
 		waiting = 1;
 	}
 	/* A switch press and the actual suspend can arrive separately.
@@ -111,8 +126,18 @@ static int service_sleep(int *redraw) {
 	 * storage is settling cancels any earlier permission to restart. */
 	if (events & PLAYER_SLEEP) {
 		wake = 0;
+		/* The previous frame already finished its GPU commands at swap.
+		 * Main now submits no new drawing or file jobs. Join even when
+		 * Ready is visible because Stop can still be closing the file.
+		 * Wait for file work even if audio is slow. A combined wake
+		 * cancels the explicit request. */
+		int audio_ready = mp3_shutdown();
+		int files_ready = file_worker_prepare_sleep();
+		psp_sleep_prepared(audio_ready && files_ready && events == PLAYER_SLEEP);
+		/* If no wake notice arrives, give storage the full recovery
+		 * interval. Time spent closing audio or inside the suspend
+		 * request cannot count as time waiting for the card to return. */
 		began = sceKernelGetSystemTimeLow();
-		psp_sleep_prepared();
 	}
 	/* Start the storage wait on the first wake signal. If completion
 	 * comes 700 ms later, storage has already had the initial 500 ms.
@@ -141,12 +166,12 @@ static int service_sleep(int *redraw) {
 	/* Even if firmware skipped the wake notices, the next POWER press
 	 * now belongs to a new song shutdown and may need its own lock. */
 	psp_sleep_finished();
-	/* Release any waiting MP3 worker, including one paused before sleep.
+	/* Retry cleanup if the pre-sleep wait expired during a driver call.
 	 * A slow close retains ownership until mp3_update can collect it. */
 	mp3_shutdown();
 	/* A failed open leaves the selection available for a manual retry.
 	 * Keep a paused song silent and never start audio on the way out. */
-	if (play_again && !psp_exit_requested()) folder_queue_play();
+	if (!psp_exit_requested()) mp3_wake(before, second);
 	/* Time spent asleep does not count as reading a folder. Restart
 	 * the selected delay and remove any shade left from before sleep. */
 	app_state_idle(1, sceKernelGetSystemTimeLow());
@@ -209,10 +234,10 @@ static int update_current_screen(int *redraw, int preparing) {
 		/* The menu captured its row at START. A quiet turn may now
 		 * release the opening key or deliver the finished text. */
 		if (playlist_menu_update(actions, 0, input.active)) *redraw = 1;
-		return 1;
+		/* A confirmed Exit and the PSP HOME callback share the same
+		 * flag. Leave before drawing another frame in either case. */
+		return !psp_exit_requested();
 	}
-	/* Allow exit even before the first screen is ready. */
-	if (actions & ACTION_EXIT) return 0;
 	/* We still read the controller above so holding Cross through startup
 	 * cannot accidentally start the demo when it appears. */
 	if (preparing) return 1;
@@ -236,6 +261,9 @@ static int update_current_screen(int *redraw, int preparing) {
 	 * positions on a four-tab bar is the same as going left once.
 	 * Taking the remainder wraps Settings + R back to Now Playing. */
 	if (actions & (ACTION_TAB_LEFT | ACTION_TAB_RIGHT)) {
+		/* A return visit should show the live controls without the bold
+		 * edits or confirmation from the previous visit. */
+		if (app_state.active_screen == SETTINGS) settings_screen_reset_feedback();
 		unsigned int step = actions == ACTION_TAB_LEFT ? SCREEN_COUNT - 1 : 1;
 		app_state.active_screen = (app_state.active_screen + step) % SCREEN_COUNT;
 		/* Keep an existing cursor. A demo can reach Browse without
@@ -257,7 +285,7 @@ static int update_current_screen(int *redraw, int preparing) {
 		 * queue. Pass -1 so START never targets a saved file by accident. */
 		if (actions & ACTION_CONTEXT) {
 			/* An empty player has no order to shuffle or repeat. */
-			if (folder_queue_current() && playlist_menu_update(actions, -1, 1)) *redraw = 1;
+			if (playlist_menu_update(actions, -1, 1)) *redraw = 1;
 		} else if (actions && now_playing_update(actions)) {
 			/* Transport commands reach the player only outside a menu. */
 			*redraw = 1;
@@ -270,7 +298,13 @@ static int update_current_screen(int *redraw, int preparing) {
 	 * its own menu. Confirm here must never start a song underneath. */
 	if (app_state.active_screen == SETTINGS) {
 		/* A boundary or disabled category needs no new frame. */
-		if (actions && settings_screen_update(actions)) *redraw = 1;
+		if (actions & ACTION_CONTEXT) {
+			/* Settings has no song under its cursor. Offer Exit alone. */
+			*redraw = playlist_menu_update(actions, MENU_NO_ITEM, 1);
+		} else if (actions && settings_screen_update(actions)) {
+			/* A category change or an Exit confirmation needs a frame. */
+			*redraw = 1;
+		}
 		/* Keep playing while the listener considers a different delay. */
 		return 1;
 	}
@@ -290,6 +324,10 @@ static int update_current_screen(int *redraw, int preparing) {
 	/* Now Playing returned above. Only a visible change in Browse, such
 	 * as moving to another row, needs a frame here. */
 	if (file_browser_screen_update(actions)) *redraw = 1;
+	/* An empty directory has no song actions. START still lets the
+	 * listener leave, even on a missing or unreadable Memory Stick. */
+	if ((actions & ACTION_CONTEXT) && !playlist_menu_active())
+		*redraw = playlist_menu_update(actions, MENU_NO_ITEM, 1);
 	/* Navigation and playback both leave the app running. */
 	return 1;
 }
@@ -300,7 +338,8 @@ static int update_current_screen(int *redraw, int preparing) {
  * Main calls this after drawing the whole screen. Otherwise a row or
  * background could paint over the dots. The next ordinary frame erases
  * the previous phase, including the last dots when conversion ends.
- * No image, timer or separate notification buffer is needed.
+ * The menu sheet also holds the two spinner strips, so switching tabs
+ * never starts a file read. A missing sheet leaves the label visible.
  */
 static void render_art_status(void) {
 	/* Main sampled the worker once for this entire frame. */
@@ -310,30 +349,22 @@ static void render_art_status(void) {
 
 	/* Browse, Playlist and Settings have a row of keys. Scan or Art shares the line above
 	 * them with the clock. On the other screens the gap before
-	 * SELECT leaves room in the bottom row itself.
+	 * START leaves room in the bottom row itself.
 	 *
 	 *             352       365 370     398       x (end excluded)
 	 * Lists  224   [ dots   )    [ Scan )    clock at x = 416
-	 * Others 255   [ dots   )    [ Scan )    SELECT centered at 417
+	 * Others 255   [ dots   )    [ Scan )    START centered at 417
 	 *
-	 * Each dot starts at an offset inside a 13 by 13 pixel square.
-	 * Starting at its top, follow the rim clockwise in eight steps. */
+	 * Each footer has eight 13 × 13 frames in a single horizontal PNG.
+	 * Phase 1 starts at column 0, phase 8 starts at 91 and phase 9
+	 * wraps to zero. Subtract one only after ruling out idle above. */
 	int list = app_state.active_screen != AUDIO_PLAYER;
 	int top = list ? 224 : 255;
-	static const unsigned char dots[8][2] = {
-		{5,0}, {9,1}, {10,5}, {9,9}, {5,10}, {1,9}, {0,5}, {1,1}
-	};
-	unsigned int accent = theme_colors[COLOR_BROWSE_ACCENT];
-	/* Draw a three-pixel square followed by two smaller ones. For
-	 * phase 1 the remainder after dividing by 8 gives 0, 7 and 6.
-	 * Adding 7 keeps the unsigned index positive before division. */
-	for (unsigned int i = 0; i < 3; ++i) {
-		unsigned int index = (phase + 7 - i) % 8;
-		framebuffer_fill_rect(352 + dots[index][0], top + dots[index][1],
-		                      3 - i, 3 - i, accent);
-	}
+	ThemeBackground image = list ? BACKGROUND_LIST_SPINNER : BACKGROUND_PLAYER_SPINNER;
+	int offset = ((phase - 1) % 8) * 13;
+	framebuffer_strip(image, 352, top, offset, 13);
 	/* The library and artwork jobs run in order. Both use the same
-	 * four-cell slot [370,398) before SELECT. No second texture is needed. */
+	 * four-cell slot [370,398) before START. No second texture is needed. */
 	const char *label = file_worker_indexing() ? ui.scan : ui.art;
 	framebuffer_text(370, top + 2, label, theme_colors[COLOR_BROWSE_INK]);
 }
@@ -377,6 +408,98 @@ static void render_current_screen(void) {
 }
 
 /**
+ * @brief Find the first essential file that prevents an ordinary launch.
+ *
+ * A Spanish listener still needs a complete default English dictionary.
+ * Check it and Classic before the worker can use a cached library or
+ * artwork. A PRX for a format the current album never uses is required
+ * too. Leave the slower content checks to the loader and file worker.
+ *
+ * @param picture Main's 96-byte path buffer for a missing PNG.
+ * @return A permanent path, the borrowed picture buffer, or NULL if ready.
+ */
+static const char *installation_problem(char picture[96]) {
+	/* Built-in text can explain a missing external dictionary. */
+	if (!language_check(0)) return "language/dictionary/en.ini";
+	const char *definition = settings_check(DEFAULT_ACTIVE_THEME);
+	/* With the whole theme absent, name its definition first. */
+	if (definition) return definition;
+	const char *missing = package_required();
+	/* A cached sheet must never hide a missing shipped copy or PRX. */
+	if (missing) return missing;
+	/* The original PNGs let the listener rebuild this theme later. */
+	return theme_sources_present(picture) ? NULL : picture;
+}
+
+/**
+ * @brief Show the file to repair and accept only Exit.
+ *
+ * The listener might have lost the entire theme folder. Reuse the
+ * ordinary menu strips when available. Built-in colors and letters
+ * still work when even the exit icon is missing. Keep the same frame
+ * on the LCD until exit or a wake notification calls for a fresh draw.
+ *
+ * @param path Borrowed installation name kept alive by main until exit.
+ */
+static void require_repair(const char *path) {
+	int redraw = 1; /* The first frame must appear before any input. */
+	/* Ignore tabs, Play and START. Only Confirm or Sony's
+	 * system exit ends this loop. No music worker exists yet. */
+	while (!psp_exit_requested()) {
+		/* Sleep may interrupt even this screen. Wait for storage to return. */
+		if (service_sleep(&redraw)) continue;
+		/* One GPU submission is enough while the message stays still. */
+		if (redraw) {
+			/* Classic's menu is 328 pixels across, centered on the LCD.
+			 * x [76,404)  y [60,88)   heading
+			 *               [88,184)  two filename rows and two instructions
+			 *               [184,212) Exit only */
+			framebuffer_begin_frame();
+			const unsigned ink = theme_colors[COLOR_BROWSE_INK];
+			framebuffer_clear(ink);
+			/* Reuse the context menu page when it is available. */
+			if (framebuffer_background(BACKGROUND_MENU_HEADER, 76, 60)) {
+				/* Each strip adds 24 rows. Stop at the top of the footer. */
+				for (int y = 88; y < 184; y += 24)
+					framebuffer_background(BACKGROUND_MENU_DETAIL, 76, y);
+				framebuffer_background(BACKGROUND_MENU_FOOTER, 76, 184);
+			} else {
+				/* Without Classic, draw the panel and rule from built-in colors. */
+				framebuffer_fill_rect(76, 60, 328, 152, theme_colors[COLOR_PLAYER_EMPTY]);
+				framebuffer_fill_rect(76, 60, 328, 2, theme_colors[COLOR_BROWSE_ACCENT]);
+			}
+			framebuffer_text(86, 70, ui.install_title, ink);
+			/* 44 letters x 7 pixels fit between the ten-pixel margins.
+			 * A long PNG path continues on the second line in full. */
+			char line[45];
+			size_t split = strlen(path);
+			/* Keep now_playing_header.png together below its folder.
+			 * Future paths without a suitable slash split at column 44. */
+			if (split > 44) {
+				const char *slash = strrchr(path, '/');
+				split = slash && slash - path < 44 ? (size_t)(slash - path) + 1 : 44;
+			}
+			memcpy(line, path, split);
+			line[split] = 0;
+			framebuffer_text(86, 96, line, theme_colors[COLOR_BROWSE_ACCENT]);
+			/* Short paths leave the second row clear. */
+			if (path[split]) framebuffer_text(86, 120, path + split, theme_colors[COLOR_BROWSE_ACCENT]);
+			framebuffer_text(86, 144, ui.install_copy, ink);
+			framebuffer_text(86, 168, ui.install_restart, ink);
+			framebuffer_button(NAV_CONFIRM, 103, 198);
+			framebuffer_text(127, 194, ui.exit, ink);
+			framebuffer_swap_buffers(NULL);
+			psp_status_guard(0, GUARD_INTERACTIVE);
+			redraw = 0;
+		}
+		InputSample input; /* Navigation bindings match the visible prompt. */
+		/* An unavailable sample grants no permission to exit. */
+		if (controls_read(&input, 1) && (input.actions & ACTION_CONFIRM)) break;
+		sceDisplayWaitVblankStart(); /* Yield instead of polling continuously. */
+	}
+}
+
+/**
  * @brief Start the player, respond to the listener and close everything on
  *        exit.
  *
@@ -396,14 +519,24 @@ int main(void) {
 	 * to quit through a separate function, called a callback. */
 	int is_running = 1;
 
-	/* Listen for system exit requests even while startup is in progress. */
-	psp_setup_callbacks();
-	/* Remember where the game lives before passing work to threads
-	 * without a starting directory. FLAC code stays on disk for now. */
-	pcm_init();
-	/* Resolve the real volume reader once while main still knows the
-	 * application directory. No album or decoder needs to be open. */
+	/* The PSP can deliver a locked press at unlock. Keep the lock
+	 * only while connecting the callback and the guard that can ignore
+	 * that press. A low or unknown battery must stay free to sleep. */
+	int launch_lock = scePowerIsLowBattery() == 0 && scePowerLock(0) == 0;
+	/* Read the small verification table before the first service asks
+	 * for a PRX. Only the worker will write it after the startup scan. */
+	package_begin();
+	/* Connect the guard before starting the thread that reports POWER.
+	 * An early switch message must never reach a half-loaded adapter. */
 	psp_status_init();
+	psp_setup_callbacks();
+	/* Release our own lock even if the module was missing. Never ask
+	 * the PSP to release another service's lock after a failed call. */
+	if (launch_lock) scePowerUnlock(0);
+	/* Remember the app folder before starting the workers. The startup
+	 * guard now covers this, the display, settings and session restore. */
+	pcm_init();
+	int launching = 1; /* Clear once after the first usable frame. */
 	/* Zero uses the PSP's usual controller timing. Screens receive
 	 * actions derived from buttons and the D-pad. Digital mode leaves out
 	 * the stick coordinates that no control uses. */
@@ -413,11 +546,22 @@ int main(void) {
 	 * Only new presses use them. The HOLD latch remains a system bit. */
 	controls_load();
 
+	/* Check mandatory Classic before reading any theme preference.
+	 * The repair screen can therefore never depend on Dark Mode. */
+	char picture[96]; /* Kept alive while the repair screen borrows a name. */
+	const char *problem = installation_problem(picture);
+	/* A broken installation must not create settings or change the bookmark.
+	 * Choose one complete design before uploading the first pixel. */
+	if (!problem) {
+		initSettingsState();
+		theme_cache_select();
+	}
+
 	/* All screens share the same resources. Initialization prepares
-	 * the font and loads Classic once before any screen draws.
+	 * the font and loads one theme before any screen draws.
 	 *
 	 *    Main RAM                         VRAM
-	 *    32 KiB font                      A and B, 272 KiB each
+	 *    128 KiB shared font atlas        A and B, 272 KiB each
 	 *    32 KiB command list              including two margin sheets
 	 *    16 KiB buttons ──── upload ────→ margin A, then free RAM copy
 	 *    16 KiB symbols ──── upload ────→ margin B, then free RAM copy
@@ -425,14 +569,22 @@ int main(void) {
 	 *    Menu 128 KiB ────── upload ────→ after badges, then free RAM copy
 	 *    Browse 152 KiB ──── when shown → shared page A, 256 KiB
 	 *    Player 317 KiB ──── when shown → same A and page B, 64 KiB
-	 *    Keep both sources and 40 bytes of colors until shutdown.
+	 *    Keep both sources and 56 bytes of colors until shutdown.
 	 *
-	 * Missing icons leave short key labels. The player still opens. */
+	 * Short key labels keep Exit readable even without Classic. */
 	framebuffer_init();
-	initSettingsState();
 	/* System follows the PSP unless a previous exit saved an override.
 	 * Load all labels before the first frame, including missing icons. */
 	language_init();
+	/* A partial install must not start the worker or save an empty queue
+	 * over a real bookmark. Only graphics and system services need cleanup. */
+	if (problem) {
+		require_repair(problem);
+		psp_status_shutdown();
+		framebuffer_shutdown();
+		sceKernelExitGame();
+		return 0; /* A test wrapper may return instead of leaving the process. */
+	}
 
 	/* If the background file thread starts, give it one job before choosing
 	 * a screen. Look for the optional demo. Keep preparing at 1 until that
@@ -465,7 +617,7 @@ int main(void) {
 		 *         ↓ missing or stale
 		 *    empty Now Playing, music root prepared for Browse
 		 *
-		 * Keep polling once per turn so SELECT works during a slow scan. */
+		 * Keep polling once per turn so HOME works during a slow scan. */
 		if (preparing) {
 			const FileResult *reply = file_worker_poll();
 			/* No answer yet. Keep waiting without submitting the same work twice. */
@@ -493,15 +645,15 @@ int main(void) {
 			}
 		}
 		/* The & here means "address of". The button handler can set our redraw
-		 * variable directly. Its separate return value tells us whether SELECT
-		 * was pressed. */
+		 * variable directly. Its separate return value tells us whether the listener
+		 * confirmed Exit. */
 		/* Keep the old phase for this turn so the screen goes black once,
 		 * even if the next hour of music changes the clock 3,600 times. */
 		HoldPhase previous = app_state.hold;
 		is_running = update_current_screen(&redraw, preparing);
-		/* SELECT also works while we check for the demo. Break goes to
+		/* HOME also works while we check for the demo. Break goes to
 		 * the cleanup calls after the loop, skipping the rest of this turn. */
-		if (!is_running) break;
+		if (!is_running || psp_exit_requested()) break;
 		/* Send one black picture, then leave the panel under system control.
 		 * The visible clear covers [0,480) × [0,272), leaving both
 		 * hidden icon sheets untouched for the first frame on unlock. */
@@ -512,7 +664,7 @@ int main(void) {
 		}
 		/* While the first file is still being checked, wait for the next
 		 * display refresh. continue goes straight back to the while condition.
-		 * We can check SELECT again without trying to draw a screen too early. */
+		 * We can check HOME again without trying to draw a screen too early. */
 		if (preparing) {
 			/* While dark we need only a short sleep between input reads.
 			 * A pending library scan must not depend on an active LCD. */
@@ -557,9 +709,33 @@ int main(void) {
 		/* Accept a cached list or its replacement before handing the
 		 * worker another job. A hidden tab will draw it on the next visit. */
 		if (file_browser_refresh() && app_state.active_screen == PLAYLIST) redraw = 1;
+		/* No file reply is needed to report a missing dictionary. If the
+		 * warning just appeared or cleared, refresh even a paused menu. */
+		int had_warning = file_worker_problem() != NULL;
 		const FileResult *files = file_worker_poll();
-		/* Only a finished edit can add or release a playlist name. */
-		if (files && files->edit) {
+		/* A hidden Settings tab will already draw on the next visit. */
+		if (app_state.active_screen == SETTINGS && had_warning != (file_worker_problem() != NULL))
+			redraw = 1;
+		/* The last swap finished before this poll. Main can now replace
+		 * a theme page without racing the GPU or changing the song. */
+		if (files && files->design) {
+			/* Nothing draws between these uploads. On failure the worker
+			 * already freed its copies and the old display remains intact. */
+			if (files->design > 0) {
+				/* Visit each sheet once. The installer keeps tab images in
+				 * RAM and frees the icon buffers after copying into VRAM. */
+				for (int i = 0; i < THEME_COUNT; ++i)
+					framebuffer_install_theme(i, files->pages[i]);
+			}
+			psp_status_guard(0, GUARD_ART_READY); /* Include the last upload in the guard. */
+			settings_screen_theme_done(files->design > 0);
+			redraw = 1;
+		} else if (files && files->theme_data) {
+			/* Ordinary cache work can still replace just one edited sheet. */
+			framebuffer_install_theme(files->sheet, files->theme_data);
+			redraw = 1;
+		} else if (files && files->edit) {
+			/* Only a finished edit can add or release a playlist name. */
 			file_browser_edit_done(files->edit);
 			redraw = 1;
 		} else if (files && files->tile_only) {
@@ -606,7 +782,10 @@ int main(void) {
 		/* A directory has no known total until it closes. Move one dot
 		 * every eighth of a second, just as during artwork conversion.
 		 * The remainder gives 0..7. Adding one leaves zero for idle. */
-		unsigned int phase = file_worker_indexing() ?
+		/* A confirmed rebuild includes short gaps between pictures.
+		 * Keep the dots moving across them. The final transition to
+		 * zero redraws the result even on a paused Settings screen. */
+		unsigned int phase = file_worker_indexing() || file_worker_cache_status() == CACHE_BUSY ?
 		    1 + (sceKernelGetSystemTimeLow() / 125000u) % 8 : cover_spinner();
 		/* Skip duplicate samples of the same dot to save a full frame. */
 		if (phase != app_state.art_phase) {
@@ -657,16 +836,25 @@ int main(void) {
 			 * there directly. Clear redraw so a quiet turn can sleep. */
 			framebuffer_begin_frame();
 			render_current_screen();
-			/* Both effects use one GPU rectangle over the 480 × 272
-			 * visible pixels. HOLD takes priority. Moving 112 left by
-			 * 24 bits gives 0x70000000, black at 112/255 opacity.
-			 * The firmware retains control of the physical backlight. */
-			unsigned int alpha = app_state.hold == HOLD_DIM ? 112u : app_state.fade_alpha;
-			/* At full brightness skip the extra drawing operation. */
-			if (alpha) {
-				framebuffer_fill_rect(0, 0, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT, alpha << 24);
+			/* HOLD takes priority and uses the designer's fixed opacity.
+			 * For a tab transition keep only the low 24 color bits. The
+			 * timer supplies the high byte so a fade can reach full cover
+			 * regardless of its color. Neither effect changes the backlight. */
+			unsigned int overlay = app_state.hold == HOLD_DIM ? theme_colors[COLOR_HOLD_DIM] :
+			                       (theme_colors[COLOR_FADE] & 0x00ffffffu) |
+			                       ((unsigned int)app_state.fade_alpha << 24);
+			/* An opacity of zero would leave every pixel untouched. */
+			if (overlay >> 24) {
+				framebuffer_fill_rect(0, 0, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT, overlay);
 			}
 			framebuffer_swap_buffers(playlist_menu_overlay);
+			/* We reached this swap only after the session reply. The
+			 * first usable picture starts 500 ms of extra protection.
+			 * Later frames must never keep extending that interval. */
+			if (launching) {
+				psp_status_guard(0, GUARD_INTERACTIVE);
+				launching = 0;
+			}
 			redraw = 0;
 		} else {
 			/* Let the PSP sleep until the LCD starts its next refresh. Otherwise
@@ -690,6 +878,8 @@ int main(void) {
 	/* The timer file is independent of the song. A write failure
 	 * cannot keep the user from closing the player. */
 	settings_save_display();
+	/* A preview, failed load or switch back to the original writes nothing. */
+	settings_save_theme();
 	/* Opening Playback never writes to the card. Commit its choice
 	 * even if the listener left Now Playing empty for this session. */
 	settings_save_playback();
@@ -697,6 +887,8 @@ int main(void) {
 	settings_save_hold();
 	/* Even without a selected song, keep an explicit language change. */
 	language_save();
+	/* No worker is editing files now. Save all button exchanges together. */
+	controls_save();
 	/* Finish the last drawing commands before returning to the system. */
 	framebuffer_shutdown();
 	sceKernelExitGame();

@@ -1,5 +1,9 @@
 /**
  * @file file_worker.h
+ *
+ * After Confirm in Theme, queue the row and keep drawing the current
+ * interface. A design reply gives main all eight pages or none. Handle
+ * it before considering the single-sheet cache updates described below.
  * @brief Ask for a folder list or song details without stopping the main
  *        loop.
  *
@@ -13,12 +17,19 @@
  * file_worker_publish() when no menu borrows a filename. The worker
  * prepares covers only after the final album numbers are known.
  *
+ * To rebuild from Settings, call file_worker_rebuild() once. Keep polling
+ * as usual. The current song and visible list survive while the worker
+ * checks the card. The request lives in RAM and ends with this pass.
+ * Ask file_worker_problem() for the first bad resource. For example,
+ * a broken font can be reported even if no Japanese title has appeared.
+ *
  * To inspect a highlighted song, call file_worker_inspect() instead.
  * Keep polling as usual, then check file_worker_information() in the
  * menu. Only that menu receives this answer. The player keeps its song.
  *
  * A NULL answer means there is nothing to read yet. When you get a
- * FileResult, handle a nonzero edit first. It answers file_worker_edit()
+ * FileResult with theme_data, transfer those bytes to the renderer
+ * before the next poll. Otherwise handle a nonzero edit first. It answers file_worker_edit()
  * and has no track information. For other replies, redraw Playlist for tile_only. Otherwise look at its folder field. A folder address means a list of
  * rows. When badges_only is set the same rows have new labels. Leave
  * the cursor alone. A NULL folder means song details unless art_only is
@@ -28,10 +39,15 @@
 #pragma once
 
 #include "collections.h"
+#include "lib/graphics/theme_cache.h"
 #include "audio/track_info.h"
 
 /** One completed job. A non-NULL folder identifies a directory result. */
 typedef struct file_result {
+    int design; /**< 1 transfers the full set, -1 keeps the old theme, 0 is another job. */
+    unsigned char *pages[THEME_COUNT]; /**< Owned by main only for a successful switch. */
+    unsigned char *theme_data; /**< Main takes ownership of a complete replacement, if present. */
+    ThemeSheet sheet; /**< Meaningful only with theme_data. */
     int edit;            /**< Zero for other jobs, 1 saved, -1 failed, -2 name taken, -3 full, -4 empty. */
     MusicFolder *folder; /**< Caller-owned scan destination, NULL for a track. */
     int tile_only;       /**< Playlist gained a picture. Ignore the other fields. */
@@ -40,6 +56,16 @@ typedef struct file_result {
     TrackInfo track;     /**< Full labels for a track or just the cover for art_only. */
     int opened;          /**< Whether the selected song opened successfully. */
 } FileResult;
+
+/**
+ * @brief Queue a theme change from Settings without interrupting music.
+ *
+ * Call on main after confirmation. Wait for a nonzero design reply
+ * before accepting another theme. Main owns all pages on success.
+ * @param row Installed theme index, with Classic at zero.
+ * @return One if queued, zero if the reader is unavailable or busy.
+ */
+int file_worker_theme(int row);
 
 /**
  * @brief Queue one confirmed playlist edit without blocking playback.
@@ -151,6 +177,16 @@ const SongDetails *file_worker_information(void);
 const FileResult *file_worker_poll(void);
 
 /**
+ * @brief Pause file work while main prepares a manual sleep request.
+ *
+ * Stop polling before calling this on main. A pending playlist write
+ * gets up to 250 ms to finish. Its answer stays available on wake.
+ * An unfinished library walk restarts without replacing visible rows.
+ * @return One when quiet, zero to skip an explicit suspend request.
+ */
+int file_worker_prepare_sleep(void);
+
+/**
  * @brief Give the reader a chance to finish and leave its loop before the
  *        player exits.
  *
@@ -179,3 +215,39 @@ int file_worker_publish(int *row);
  * @return One during discovery, zero when the library is idle.
  */
 int file_worker_indexing(void);
+
+/** Settings reads this on main. Startup is quiet. Once a manual pass
+ * finishes, its result stays available until the next request. */
+typedef enum cache_status {
+    CACHE_IDLE,       /**< No explicit refresh this session. */
+    CACHE_BUSY,       /**< Waiting for the current job or rebuilding. */
+    CACHE_COMPLETE,   /**< The walk reached the last picture. */
+    CACHE_INCOMPLETE  /**< Some files could not be prepared or saved. */
+} CacheStatus;
+
+/**
+ * @brief Schedule one full cache rebuild without blocking the controls.
+ *
+ * Call on main only after confirming the action in Settings. A second
+ * press while busy shares the same pass. If the file thread never
+ * started, file_worker_cache_status() reports an incomplete rebuild.
+ */
+void file_worker_rebuild(void);
+
+/**
+ * @brief Read the result of the last manual cache request.
+ *
+ * Use on main to choose the Settings footer. For instance, an album
+ * waiting for RAM keeps BUSY even between two artwork conversions.
+ * @return Current status. An ordinary startup scan leaves this IDLE.
+ */
+CacheStatus file_worker_cache_status(void);
+
+/**
+ * @brief Read the first installation problem found in the current pass.
+ *
+ * On main, show the filename when the listener highlights Force rebuild
+ * cache. If the file was repaired, confirming the action checks it again.
+ * @return Borrowed path until the next pass, or NULL if no issue is known.
+ */
+const char *file_worker_problem(void);

@@ -36,11 +36,11 @@ shows what a listener sees before touching any button. See the
 Run `bash scripts/ppsspp-test.sh --settings`. The [menu check](#checksettings)
 uses the first three launches of the same isolated application. It compares the default
 row, a cancelled preview, the four playback options, Off and 15 seconds with
-the Classic screenshots. Only SELECT may change the saved delay.
+the Classic screenshots. Only a confirmed exit may change the saved delay.
 
 The next two launches [check the language picker](#checklanguage).
 First preview Español and cancel, then apply it. Check that no file
-appears before SELECT. On the next launch, compare the four Spanish
+appears before exit. On the next launch, compare the four Spanish
 tabs, the playing and paused controls, and the applied timer. Choose
 English, then System. Confirm the saved code and unchanged display file.
 
@@ -315,7 +315,7 @@ Browse row, verifies the Resume hint and checks that submissions stop.
 One more press restarts output without releasing the channel. It also compares the empty
 screen, ignores transport keys there and verifies that a stopped song
 survives moving the Browse cursor. On a first run no bookmark exists
-until SELECT. The file then names the stopped song at zero.
+until normal exit. The file then names the stopped song at zero.
 
 Run `bash scripts/ppsspp-test.sh --resume`. The [resume test](#checkresume)
 starts five times in the same folder. First it opens a `PS1B` bookmark
@@ -446,7 +446,7 @@ stages the [piano recording and cover](../tests/fixtures/README.md).
 | Visual check | The saved frames showed the cover and title, playback in progress and completion at 01:34. The demo captures do not enforce reference hashes. |
 | Still open | The test prints the peak, channel differences and block count without asserting their values. See the [hardware listening check](#psp-3000-listening-check) for the separate audio result. |
 
-### [`checkDecoder`](../tests/ppsspp-navigation.mjs#L737)
+### [`checkDecoder`](../tests/ppsspp-navigation.mjs#L769)
 
 The launcher retains decoder, output and worker events. Each playable
 track initializes the MP3 pool, reserves one output channel and releases
@@ -488,13 +488,15 @@ function checkDecoder(tracks) {
 
 </details>
 
-### [`checkFileWorker`](../tests/ppsspp-navigation.mjs#L768)
+### [`checkFileWorker`](../tests/ppsspp-navigation.mjs#L800)
 
 The file event and thread IDs differ from the audio worker IDs. One
-startup probe, one discovery pass, the cover check and cleanup make four
-jobs in the demo. The folder scenario uses the same probe, discovery
-and cleanup, two cover checks, ten scans, ten badge groups and nine
-track requests. Circle at the music root keeps the
+startup probe, a library scan, saving the new index, the cover check and
+cleanup make five jobs in the demo. For five jobs the trace must contain
+exactly five pairs of 1 (request) and 2 (result). The folder scenario uses the same probe, discovery
+and cleanup, two cover checks, ten scans, ten badge groups and eleven
+track requests including the two extra silent moves. Cache checks add
+more work in small pieces. Check every pair and require at least 36 jobs. Circle at the music root keeps the
 existing list. Each WORK must alternate with DONE.
 The exit scenario checks that QUIT wakes the thread and its event is
 deleted only after the thread.
@@ -521,18 +523,20 @@ function checkFileWorker(text) {
         const freed = text.indexOf('00000000=sceKernelDeleteEventFlag(' + flag + ')');
         assert.ok(deleted >= 0 && freed > deleted && freed < text.indexOf('sceKernelExitGame('));
     }
-    // Both runs probe the demo, discover the catalog and close the walk.
-    // The demo adds one cover. The folder run checks two covers and
-    // ten listings with badges, including reentering the finished album.
-    // Nine track requests include the two bad tags and one short file.
-    const jobs = 3 + (process.argv[3] === 'folders' ? 2 + 10 * 2 + 9 : 1);
+    // Folder visits include badges, covers and track details. Two extra
+    // silent selections add two reads. The same worker also checks the
+    // cache in pieces, so verify every pair including those extra jobs.
+    const folders = process.argv[3] === 'folders';
+    const jobs = Math.floor(signals.length / 2);
+    if (!folders) assert.ok(jobs >= 5, 'Missing startup work');
+    if (folders) assert.ok(jobs >= 3 + 2 + 10 * 2 + 9 + 2, 'Missing folder work');
     assert.deepEqual(signals, Array(jobs).fill([1, 2]).flat(), 'File handoff out of order');
 }
 ```
 
 </details>
 
-### [`checkWorker`](../tests/ppsspp-navigation.mjs#L799)
+### [`checkWorker`](../tests/ppsspp-navigation.mjs#L833)
 
 The launcher retains kernel transitions. Each audio event flag identifies
 one worker lifetime. Only an explicit cancellation may leave the final
@@ -576,10 +580,9 @@ function checkWorker(job) {
 
 </details>
 
-### [`checkExit`](../tests/ppsspp-navigation.mjs#L833)
+### [`checkExit`](../tests/ppsspp-navigation.mjs#L881)
 
-Run `bash scripts/ppsspp-test.sh --exit` to press START during active
-output. Check that audio continues, then press SELECT. The test follows
+Run `bash scripts/ppsspp-test.sh --exit` to hold Cross at Exit, back out twice and then quit while audio is playing. The test compares the returned menu to its earlier pixels and checks that SELECT leaves playback running. The test follows
 the log through teardown because process exit
 closes the debugger connection. It checks the channel, worker and flag
 before the final return to the system.
@@ -589,18 +592,32 @@ before the final return to the system.
 
 ```js
 async function checkExit() {
-    await capture('ready');
+    // Give the background cover a chance to replace the placeholder before comparing.
+    await delay(950);
+    const ready = await capture('ready', 'f19f72a55e40280860edcfc5f53ee3768d73b1e695db0962cfa2665ac24deb4b');
+    await press('select');
+    await capture('stillReady', ready);
+    for (const key of ['start', 'down', 'down']) await press(key);
+    const menu = await capture('lastCommand', '5c6b3836618a3f3ed3541fe0be4cdaeb6a59a84835abe444aa8d3715952e2510');
+    await request('input.buttons.send', {buttons: {cross: true}});
+    await delay(450);
+    const confirm = await capture('confirmExit', '6d7db189e43a3d3f495a26c22fa9987da8c039916ffacb79fb34875636e1787b');
+    assert.notEqual(confirm, menu);
+    await request('input.buttons.send', {buttons: {cross: false}});
+    await delay(150);
+    await press('circle');
+    await capture('backToExit', menu);
+    await press('cross');
+    await press('left');
+    await capture('leftToExit', menu);
+    await press('start');
+    await capture('dismissed', ready);
     await press('cross');
     assert.ok(outputs().length > 10 && !releases(), 'Expected active playback');
-    // START is reserved for the menu. Playback must survive that press.
-    const beforeStart = outputs().length;
-    await press('start');
-    assert.ok(outputs().length > beforeStart && !releases(), 'START interrupted playback');
-    // Close the queue menu before SELECT can exit.
-    await press('circle');
-    // SELECT ends the process. A button-up request would target a closed
-    // debugger. Follow the local log instead of reading another screen.
-    await request('input.buttons.send', { buttons: { select: true } });
+    const before = outputs().length;
+    await press('select', true);
+    assert.ok(outputs().length > before && !releases(), 'SELECT interrupted playback');
+    await exitFromMenu();
     for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
     const text = log();
     assert.match(text, /sceKernelExitGame\(/);
@@ -609,13 +626,13 @@ async function checkExit() {
     const cleanup = text.indexOf('=sceKernelDeleteEventFlag(');
     assert.ok(cleanup >= 0 && cleanup < text.indexOf('sceKernelExitGame('));
     checkDecoder(1);
-    console.log('PASS: SELECT during playback released audio and exited');
+    console.log('PASS SELECT idle, separate Exit presses, both Back keys and audio cleanup');
 }
 ```
 
 </details>
 
-### [`checkAlbum`](../tests/ppsspp-navigation.mjs#L863)
+### [`checkAlbum`](../tests/ppsspp-navigation.mjs#L925)
 
 Ready may appear before the cover. Wait for the reader to unload, then
 check that the idle display settles. Count clock updates from that point.
@@ -623,7 +640,10 @@ The client verifies silence at startup by counting logged calls, presses Cross a
 The clock test counts full 1,152-frame stereo blocks at 44.1 kHz. The
 presentation count must cover the whole seconds and the initial and final
 screens. The upper bound also allows Loading, Playing and the two extra
-device changes in the indicator preview. List and presentation counts
+device changes in the indicator preview. The meter test pauses to show
+HOLD and full volume, then resumes. Each press can redraw the controls once and the next
+device reading can redraw the bar once. This allows up to four extra
+frames for the two presses in the meter test. List and presentation counts
 after Ready must advance together for this scene. The final frame must match the empty player.
 
 <details>
@@ -659,16 +679,24 @@ async function checkAlbum() {
         if (left !== right) differences++;
     }
     console.log('PCM peak', peak, 'different stereo frames', differences);
+    // Once the queue ends, even a full volume bar disappears. Pause
+    // while the title is visible to check the third simulated reading.
+    const meter = process.env.YAPMP_TEST_METER === '1';
+    if (meter) {
+        await press('cross');
+        await capture('paused');
+        await press('cross');
+    }
     for (let i = 0; i < 150 && !releases(); ++i) await delay(100);
     await capture('finished', emptyPlayer);
     // Each full 1,152-frame block advances the clock at 44.1 kHz. Allow
-    // Ready, Loading, Playing, empty and two preview device changes.
+    // one frame per pause/resume press and one per simulated meter change.
     const blocks = outputs().length;
     const seconds = Math.floor(blocks * 1152 / 44100);
     const end = displayStats();
     // A frozen timer would pass an upper bound alone. Require the clock
     // updates plus at least the initial and final screens.
-    assert.ok(end.frames - ready.frames >= seconds + 1 && end.frames - ready.frames <= seconds + 5,
+    assert.ok(end.frames - ready.frames >= seconds + 1 && end.frames - ready.frames <= seconds + 5 + (meter ? 4 : 0),
               'Expected one presentation per visible playback update');
     assert.equal(end.lists - ready.lists, end.frames - ready.frames,
                  'Expected one GE list per playback presentation');
@@ -1169,10 +1197,15 @@ Both layouts passed the direct launch and playback checks. PPSSPP's
 debugger timed out reading a frame on the first PSP/MUSIC run. A repeat
 with unchanged checks passed.
 
-### [`checkTabs`](../tests/ppsspp-navigation.mjs#L918)
+### [`checkTabs`](../tests/ppsspp-navigation.mjs#L988)
 
-Run `bash scripts/ppsspp-test.sh --tabs`. In the emulator the first
-row has 64 unused bytes. Mark four of them just after column 479.
+Run `bash scripts/ppsspp-test.sh --tabs`. Wait for the last theme cache
+key and the redraw that follows it. Otherwise a perfectly idle button
+press can appear to cause a redraw while the worker finishes conversion.
+On the Browse sheet, the first row has 64 unused bytes. Mark four of
+them just after column 479. The empty player tile occupies those same
+columns on player sheet A. Only mark that sheet with a song selected,
+when the renderer leaves the empty tile hidden.
 The mark survives opening a folder. The first R moves to Settings,
 which reuses the Browse page. The second R reaches Now Playing. Check
 that the old mark is gone. Mark both player pages, then pause. Both
@@ -1191,10 +1224,16 @@ the centered YAPMP label. The empty tab must still show “No song selected”.
 
 ```js
 async function checkTabs() {
-    const playerView = '4c6c55269ca03cc6d444f4bf7a7c1924f8718a2195b0321de49ede43dd533b9d';
-    const playingList = 'aefe49be9800927434b997a2472a7c85f73af901c1a5c96eb6a79c5f43da5b01';
+    const playerView = 'b53f05869370caa389b1c02a7a07d190498060bf74e603ce5fdca2904805de52';
+    const playingList = 'aa73e90bc07cbcc51edf8cf7131cbccb537733a041b0d379d4f5d88c5f59018d';
     // Before any input the first screen must be the empty player.
     // No playback action can invent a song or start an audio worker.
+    // The initial scan publishes one replacement per sheet. Wait for
+    // the final palette and its redraw before measuring idle button presses.
+    const paletteKey = process.argv[2] + '/cache/themes/classic/colors.rgba8888.key';
+    for (let i = 0; i < 250 && !existsSync(paletteKey); ++i) await delay(50);
+    assert.ok(existsSync(paletteKey), 'Startup theme conversion did not finish');
+    await delay(350);
     const emptyScreen = await capture('empty', emptyPlayer);
     const empty = displayStats();
     for (const button of ['cross', 'right', 'left', 'square']) await press(button);
@@ -1203,14 +1242,14 @@ async function checkTabs() {
     // Both directions wrap. Face buttons and arrows on Playlist
     // must leave the hidden Browse cursor and playback alone.
     await press('ltrigger');
-    const settings = await capture('settings', '6635f79a9d88253f9e66479d3f34912ab2922fb95d605b8bccbd32fae17267df');
+    const settings = await capture('settings', '2033de246967d86579dd328e5630b5be1290e1e2a477d3b00142c800767f96c3');
     await press('rtrigger');
     await capture('wrapToPlayer', emptyScreen);
     await press('rtrigger');
-    const playlist = await capture('playlist', '1d4e132d5087d5c4014cd5861807256d419cde1dcaf3a7c1ca23ce80fd8b51a7');
+    const playlist = await capture('playlist', '52bda6d8ff77069f5337cc5f7390b22416acf126af7a678500d97054e1911ca5');
     await press('cross');
     await press('right');
-    const songList = await capture('albumSongs', '1ebbec9d17f1ab33d7a595edcc2fea7d3984ea660fe72086f939c5cbc0998410');
+    const songList = await capture('albumSongs', '95d32a02e1cc75c1bb2a2055b90be03cb9a0d9a0414dd87bf9aaa134e9a39563');
     await press('rtrigger');
     await capture('files', files);
     await press('rtrigger');
@@ -1225,8 +1264,8 @@ async function checkTabs() {
     assert.equal(outputs().length, 0);
     await press('circle');
     await capture('listAgain', files);
-    // The first row has 480 visible pixels. The next four bytes are
-    // padding inside the emulator's texture, clear in every packed file.
+    // Browse leaves columns 480 and 481 free on row zero. Player A
+    // uses them for its empty tile, so switching tabs must replace the mark.
     const marker = 0x12345678;
     const padding = pageA + 480 * 2;
     await request('memory.write_u32', {address: padding, value: marker});
@@ -1262,17 +1301,17 @@ async function checkTabs() {
     // Count output calls across a pause and check they resume in place.
     await press('cross');
     const browsePaused = outputs().length;
-    await capture('browsePaused', '275b5ac7b35503b7bea45caf8dcd58a6b6dbd353112a9bc9f2cb7b2c4c979d34', true);
+    await capture('browsePaused', 'bd16f26b51ae7536fa3e60ae060fbf0ee119a0c06aaab79040bd88823bcd56d7', true);
     assert.equal(outputs().length, browsePaused);
     await press('cross');
     assert.ok(outputs().length > browsePaused && !releases(), 'Browse restarted the song');
     // Playlist and Settings navigation must leave the current song alone.
     await press('ltrigger');
     // The first item opens the playing song, even with a different Browse cursor.
-    const pinned = await capture('pinnedAlbum', 'f0f5686357e69902245027b7ff45f29bc0e54717227dea91a482f5a8dc1a1fda', true);
+    const pinned = await capture('pinnedAlbum', 'd87d0b9d89cb5ec37430bfe0caeba82ae541e42d8954b45e0be93c7119b62789', true);
     // Neither root may time out during playback. At 44.1 kHz, 230
     // blocks of 1152 samples span six seconds, past the five-second delay.
-    await request('input.buttons.send', {buttons: {start: false}});
+    await request('input.buttons.send', {buttons: {select: false}});
     for (const tab of ['playlistRoot', 'browseRoot']) {
         if (tab === 'browseRoot') {
             // Keep R held while leaving the nested folder. Turbo can
@@ -1295,7 +1334,7 @@ async function checkTabs() {
     await delay(120);
     await press('ltrigger');
     await press('cross');
-    await capture('playlistDuringPlayback', 'afa95972877530f857dcfeffbd5bbd8d0336d2d73d8a13180216833469b8e476', true);
+    await capture('playlistDuringPlayback', '859eae520736f308177ed9d6837b714dd53d3da8a3d6a138b81256aee1c3523f', true);
     // Release the last key while the song is still playing. A second
     // of music, a new badge or a spinner update must not reset idle.
     await waitForIdleReturn();
@@ -1310,7 +1349,7 @@ async function checkTabs() {
     // Stop keeps the last song. Move the Browse cursor to another
     // song without playing it and check that the player stays identical.
     await press('square');
-    const stopped = await capture('stoppedTab', 'b291febb485b2566d6795b9936e8d5e0898cd7ec65cdcae55dd27c58ae6516a2');
+    const stopped = await capture('stoppedTab', '1be6c3dfade9fb9dadf8d2cc9d08ba0d7e6c7f17d8e03c9825bf3a5e62d3ee52');
     await press('circle');
     await press('down');
     const cursor = await capture('beforeIdle');
@@ -1323,11 +1362,11 @@ async function checkTabs() {
     // The idle decoder has released its output but the order is still there.
     await press('rtrigger');
     await press('circle');
-    await capture('stoppedQueue', '9eebb1d400e148dcf9513067f933283de09d033847387bddf42e1869258a4f77', true);
+    await capture('stoppedQueue', '279e4c711515150b89ca501c256db9ce5efc1ba596e0a8850b6d00a58269e2d1', true);
     // No first-run bookmark exists during playback, navigation or Stop.
     const save = process.argv[2] + '/store/session.ini';
     assert.ok(!existsSync(save));
-    await request('input.buttons.send', {buttons: {select: true}});
+    await exitFromMenu();
     for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
     assert.match(log(), /sceKernelExitGame\(/);
     assert.equal(releases(), 1);
@@ -1338,7 +1377,7 @@ async function checkTabs() {
 
 </details>
 
-### [`checkResume`](../tests/ppsspp-navigation.mjs#L1069)
+### [`checkResume`](../tests/ppsspp-navigation.mjs#L1145)
 
 Import an old five-minute bookmark. The first part of the recording plays at 440 Hz and the part after 04:50 plays at 220 Hz. Checking the actual samples catches a stale seek even if the clock shows zero. Also check that a silent visit preserves the INI and that finishing the queue clears the shortcut.
 
@@ -1350,7 +1389,7 @@ async function checkResume() {
     const save = process.argv[2] + '/store/session.ini';
     const old = process.argv[2] + '/store/session.bin';
     // The previous run paused in the middle of a real album. Let its
-    // last song end with the shortcut open. Only SELECT may change disk.
+    // last song end with the shortcut open. Only normal exit may change disk.
     if (process.argv[3] === 'resume-end') {
         const saved = readFileSync(save);
         await press('rtrigger');
@@ -1359,11 +1398,11 @@ async function checkResume() {
         await press('cross');
         for (let i = 0; i < 80 && !releases(); ++i) await delay(50);
         assert.equal(releases(), 1);
-        await capture('queueEnded', '1d4e132d5087d5c4014cd5861807256d419cde1dcaf3a7c1ca23ce80fd8b51a7');
+        await capture('queueEnded', '52bda6d8ff77069f5337cc5f7390b22416acf126af7a678500d97054e1911ca5');
         await press('ltrigger');
         await capture('cleared', emptyPlayer);
         assert.deepEqual(readFileSync(save), saved);
-        await request('input.buttons.send', {buttons: {select: true}});
+        await exitFromMenu();
         for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
         assert.match(log(), /sceKernelExitGame\(/);
         assert.equal(readFileSync(save, 'utf8'), '[session]\n');
@@ -1374,7 +1413,7 @@ async function checkResume() {
     if (process.argv[3] === 'resume-empty') {
         await capture('stillEmpty', emptyPlayer);
         await press('rtrigger');
-        await capture('stillNoShortcut', '1d4e132d5087d5c4014cd5861807256d419cde1dcaf3a7c1ca23ce80fd8b51a7');
+        await capture('stillNoShortcut', '52bda6d8ff77069f5337cc5f7390b22416acf126af7a678500d97054e1911ca5');
         assert.equal(outputs().length, 0);
         console.log('PASS completed queue stayed empty on relaunch');
         return;
@@ -1391,16 +1430,16 @@ async function checkResume() {
         assert.equal(before.toString(), prefix + '0\n');
         assert.ok(!existsSync(old));
     }
-    await capture('restored', '3556f0427c0551c35d308b644a461875edd12cbc4689f1452f9c85f95656ccba');
+    await capture('restored', 'd934052fa35d43262fa303baac3ea5bcea2d46e43cb75886d2874343df14367f');
     // A restored bookmark already has an order before the first press of Play.
     await press('rtrigger');
-    await capture('restoredQueue', 'b56d0b0799ec661214c55ed2f2480cfed3c4fe347d65f8e000aabea9e0e560fc');
+    await capture('restoredQueue', 'b4fec1e7932768edde3c16d20d23ea13535d73a47d89adf2668859b9e3c2c059');
     await press('right');
-    await capture('restoredQueueSong', 'cb31d97716d6035e8ddb75b78f6bf243690ada674fefe7e335fe3d4a1c83bfda');
+    await capture('restoredQueueSong', '7be7316abe77cda30d90684d6458d75bd95cfc8c51d367936967ba0192b606cb');
     assert.equal(outputs().length, 0);
     await press('ltrigger');
     await press('circle');
-    await capture('restoredRows', 'ef42645a3bc75647546637744a19879d064e43e757d04e57fff8645bfa9c0acb');
+    await capture('restoredRows', '0d7a970c499decf844f51424536476b9af8ec08c1fb829aeaca4fd379c09e423');
     assert.doesNotMatch(log(), /=sceMp3InitResource\(/);
     assert.equal(outputs().length, 0);
     // The first exit discards 05:00. The second leaves the file untouched.
@@ -1410,11 +1449,11 @@ async function checkResume() {
         for (let i = 0; i < 80 && outputs().length < 20; ++i) await delay(50);
         await checkTone();
         await press('square');
-        await capture('pausedRows', 'e5c6711a478e293b398ca022570296272352558a216f8758392c88781086f247', true);
+        await capture('pausedRows', '9e2ebef1bfa66acae2c6bb73c36e5547d21faf70d85eefb55c5f05b4127ed5e9', true);
     }
     assert.deepEqual(readFileSync(importing ? old : save), before);
     if (importing) assert.ok(!existsSync(save));
-    await request('input.buttons.send', {buttons: {select: true}});
+    await exitFromMenu();
     for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
     assert.match(log(), /sceKernelExitGame\(/);
     const after = readFileSync(save, 'utf8');
@@ -1428,7 +1467,7 @@ async function checkResume() {
 
 </details>
 
-### [`checkFormats`](../tests/ppsspp-navigation.mjs#L1155)
+### [`checkFormats`](../tests/ppsspp-navigation.mjs#L1231)
 
 Run `bash scripts/ppsspp-test.sh --formats` for one FLAC module start
 across both sample rates and an unload before WAV. Repeat with
@@ -1442,9 +1481,12 @@ A firmware rejection in the emulator is reported separately from sound.
 
 ```js
 async function checkFormats() {
-    await capture('formatRows', '31256776c937197630f76d8190e1cd876bdab2457166206896b8357195a802de');
+    await capture('formatRows', '8865502c6af7f01e928e2e92e9e9237e01cc822aafbdb3de05e1667810fb6ded');
     // Merely reading both FLAC headers must leave the decoder on disk.
     const missing = process.argv[3] === 'missing-flac';
+    // Startup requires the complete package. Loss after launch still
+    // needs to fail gracefully when the selected decoder is requested.
+    if (missing) unlinkSync(process.argv[2] + '/codecs/flac.prx');
     assert.doesNotMatch(log(), /sceKernelLoadModule\(.*codecs\/flac\.prx/);
     let played = 0;
     for (const codec of ['flac', 'wav', 'mp3']) {
@@ -1459,7 +1501,7 @@ async function checkFormats() {
             // Missing code must fail just this row. A silent automatic
             // skip would accidentally play the WAV further down the list.
             if (missing && codec === 'flac') {
-                assert.match(part, /sceKernelLoadModule\(.*codecs\/flac\.prx/);
+                assert.doesNotMatch(part, /sceKernelLoadModule\(.*codecs\/flac\.prx/);
                 assert.equal(calls.length, 0);
                 await capture('missingFlac' + hz);
                 await press('down');
@@ -1515,7 +1557,13 @@ async function checkFormats() {
 
 </details>
 
-### [`checkFolders`](../tests/ppsspp-navigation.mjs#L1232)
+### [`checkFolders`](../tests/ppsspp-navigation.mjs#L1311)
+
+Pause the tone, then press Right, Left and Right. Compare the Ready
+screens for songs three and two and count the samples sent to the PSP.
+The old channel must close and the output count must stay fixed until
+Cross. The test disables the idle fade on its private card so the emulator
+cannot switch tabs while it captures the Browse pause.
 
 Each test folder fits one group of badges. Expect two frames per folder,
 first the names and then the rates. Circle and Left at the root, Up at
@@ -1525,6 +1573,8 @@ insert an empty folder named AAA before Album and verify the selection
 follows Album to its new row. Leave song two stopped and highlight
 song three. Reopening the album must show the exact earlier picture,
 including the highlight on song three. No decoder should start.
+Now open Now Playing, move left from song two and exit. Read the INI
+to verify it saved song one, even though the browser still showed three.
 
 Follow the cursor as Left leaves the original album. Next still uses the playing order. The last song ends on the empty player. Reopening the album finds the first highlighted song again. Down now selects song two.
 
@@ -1538,11 +1588,13 @@ async function checkFolders() {
     // By the first frame, it should have written exactly two lines and
     // left the C string's terminating zero out of the editable file.
     assert.equal(readFileSync(process.argv[2] + '/store/settings.ini', 'utf8'),
-                 '[theme]\nactive=default\n');
+                 '[theme]\nactive=classic\n');
     // Names arrive first, followed by one batch of rates. Circle at the music
     // root and Up on its first row must both leave the list untouched.
     const root = displayStats();
-    assert.equal(root.frames, 2);
+    // The initial cache scan can repaint the footer. Count changes
+    // from the settled root instead of assuming a fixed boot length.
+    assert.ok(root.frames >= 2);
     // START has stayed down since launch. It must leave Browse untouched.
     await press('circle');
     await press('left');
@@ -1585,10 +1637,22 @@ async function checkFolders() {
     await press('left');
     await capture('browsing', browsing, true);
     assert.equal(releases(), 1, 'Browse navigation interrupted the tone');
-    // Only Now Playing may skip. A paused worker must wake for Next.
+    // Paused on the tone, Right should release its channel and select
+    // Very short silently. The next two taps start from Ready.
     await press('square');
     await openPlayerFromBrowse();
+    const quiet = outputs().length;
     await press('right');
+    const third = await capture('quietThird', '69b945c0cea1e64ada88085c021087143a36578b1637b4009487004347a42b19');
+    assert.equal(releases(), 2, 'Paused track still owns the audio channel');
+    await press('left');
+    await capture('quietSecond', '1be6c3dfade9fb9dadf8d2cc9d08ba0d7e6c7f17d8e03c9825bf3a5e62d3ee52');
+    await press('right');
+    await capture('quietReturn', third);
+    assert.equal(outputs().length, quiet, 'A silent skip submitted audio');
+    // Only Cross starts the last row. An accidental resume of the
+    // previous tone would still be playing at the next capture.
+    await press('cross');
     // Very short ends before the next tap. Now Playing must already
     // match a fresh launch and both skip directions must be harmless.
     const finalSong = await capture('lastTrack', emptyPlayer);
@@ -1641,7 +1705,7 @@ async function checkFolders() {
     const stoppedAlbum = await capture('highlightedThird');
     await press('circle');
     // Stop keeps the queue for replay. The root now shows the L/R shortcut.
-    await capture('parent', 'f43fcecaaf7df59f23fbf672f3ab39ec2933c939a7ae30ad702582452dfc342c');
+    await capture('parent', '1e635f170bb0a6d4f5a9686662ceb028733700b9c8409c92d346b3ce44be67e4');
     // No parent exists here. Keep the selection available for replay.
     const stoppedRoot = displayStats();
     await press('circle');
@@ -1653,21 +1717,33 @@ async function checkFolders() {
     const card = process.argv[2] + '/.ppsspp/';
     mkdirSync(card + (existsSync(card + 'MUSIC/Album') ? 'MUSIC' : 'PSP/MUSIC') + '/AAA');
     await press('left');
-    await capture('afterReorder', 'c0212b467a1a45007a69a9494d0a3b0667caa6df52bbd04716c2b15e62c12c34');
+    await capture('afterReorder', 'd45bf74b453ade83401671e17c499512589d1a8e42fad0a807cd21be74786b53');
     await press('right');
     await capture('sameAlbum', stoppedAlbum);
     assert.equal(releases(), 6, 'Expected six clean output releases');
     // Resume, Skip and Stop each wake one actual sleeping pause.
-    // Audio waits for RUN or STOP (mask 3). File waits use a separate flag.
-    assert.equal(log().match(/sceKernelWaitEventFlag\(\d+, 00000003, .*: wait/g)?.length, 3);
+    // The audio wait includes RUN (1), STOP (2) and SLEEP (32).
+    // The log prints their sum, 35, in hexadecimal as 00000023.
+    assert.equal(log().match(/sceKernelWaitEventFlag\(\d+, 00000023, .*: wait/g)?.length, 3);
     checkDecoder(6);
+    // Browse still points at song three, but Stop kept song two in the
+    // queue. Left selects song one silently. Normal exit must save it.
+    await openPlayerFromBrowse();
+    const stopped = outputs().length;
+    await press('left');
+    await exitFromMenu();
+    for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
+    assert.match(log(), /sceKernelExitGame\(/);
+    assert.equal(outputs().length, stopped);
+    const saved = readFileSync(process.argv[2] + '/store/session.ini', 'utf8');
+    assert.match(saved, /^path=ms0:\/(?:PSP\/)?MUSIC\/Album\/First song\.mp3$/m);
     console.log('PASS: Folder order, MP3 PCM, pause, resume, browse, skip, stop, finish, invalid file, Circle to Browse');
 }
 ```
 
 </details>
 
-### [`checkTone`](../tests/ppsspp-navigation.mjs#L219)
+### [`checkTone`](../tests/ppsspp-navigation.mjs#L225)
 
 At 44,100 samples per second a 1,152-frame buffer contains about 11.5 cycles of a 440 Hz tone. Counting upward zero crossings checks the left channel for that known signal.
 
@@ -1704,9 +1780,9 @@ Install the listener before sending the request. Ignore unrelated notifications 
 async function request(event, fields = {}) {
     // In turbo mode a large screenshot can wait behind many idle
     // controller turns. Menu and restore checks capture several quiet screens.
-    const longRead = ['tabs', 'playlists'].includes(process.argv[3]) || process.argv[3].startsWith('controls')
+    const longRead = ['tabs', 'playlists'].includes(process.argv[3]) || process.argv[3].startsWith('library') || process.argv[3].startsWith('controls')
         || process.argv[3].startsWith('settings') || process.argv[3].startsWith('resume');
-    const timeout = longRead && event === 'memory.read' ? 30000 : 6500;
+    const timeout = longRead && event === 'memory.read' ? 45000 : 6500;
     const messages = on(socket, 'message', { signal: AbortSignal.timeout(timeout) });
     socket.send(JSON.stringify({ event, ...fields }));
     try {
@@ -1723,7 +1799,7 @@ async function request(event, fields = {}) {
 
 </details>
 
-### [`displayStats`](../tests/ppsspp-navigation.mjs#L63)
+### [`displayStats`](../tests/ppsspp-navigation.mjs#L69)
 
 Read one log snapshot to keep the address and counts together. Skip a
 partial last line. The first latched address is the black buffer chosen
@@ -1748,7 +1824,7 @@ function displayStats() {
 
 </details>
 
-### [`capture`](../tests/ppsspp-navigation.mjs#L83)
+### [`capture`](../tests/ppsspp-navigation.mjs#L89)
 
 Use the most recent display selection to read a single VRAM buffer. The
 other can legitimately contain a different screen. Compare each hidden row
@@ -1871,7 +1947,7 @@ async function capture(name, expected, dynamic = false) {
 
 </details>
 
-### [`press`](../tests/ppsspp-navigation.mjs#L187)
+### [`press`](../tests/ppsspp-navigation.mjs#L193)
 
 A tap includes both the press and the release. The `finally` block
 releases the button even when the wait is interrupted. Two quick R taps
@@ -1895,7 +1971,7 @@ async function press(button, quick = false) {
 
 </details>
 
-### [`log`](../tests/ppsspp-navigation.mjs#L190)
+### [`log`](../tests/ppsspp-navigation.mjs#L198)
 
 Read the current filtered log from the test directory passed on the command line.
 
@@ -1908,7 +1984,7 @@ const log = () => readFileSync(process.argv[2] + '/ppsspp.log', 'utf8');
 
 </details>
 
-### [`outputs`](../tests/ppsspp-navigation.mjs#L204)
+### [`outputs`](../tests/ppsspp-navigation.mjs#L210)
 
 The first pass checks the gain argument of every logged submission in the
 snapshot. A quieter block would otherwise disappear from the second pass,
@@ -1933,7 +2009,7 @@ function outputs() {
 
 </details>
 
-### [`releases`](../tests/ppsspp-navigation.mjs#L235)
+### [`releases`](../tests/ppsspp-navigation.mjs#L243)
 
 Count successful channel releases. A failed call or SDK import line must not count as a completed release.
 
@@ -1946,7 +2022,7 @@ const releases = () => log().match(/00000000=sceAudioSRCChRelease/g)?.length ?? 
 
 </details>
 
-### [`openPlayerFromBrowse`](../tests/ppsspp-navigation.mjs#L1428)
+### [`openPlayerFromBrowse`](../tests/ppsspp-navigation.mjs#L1533)
 
 Press R while a song is playing in Browse. The first tap opens Settings.
 The controller must see a release before the second tap can wrap around
@@ -1965,7 +2041,7 @@ async function openPlayerFromBrowse() {
 
 </details>
 
-### [`waitForIdleReturn`](../tests/ppsspp-navigation.mjs#L1441)
+### [`waitForIdleReturn`](../tests/ppsspp-navigation.mjs#L1546)
 
 While checking a row, the debugger holds Right to keep the view still.
 Releasing it makes the simulated PSP idle. An instant switch would only
@@ -1994,11 +2070,11 @@ async function waitForIdleReturn() {
 
 </details>
 
-### [`checkSettings`](../tests/ppsspp-navigation.mjs#L1462)
+### [`checkSettings`](../tests/ppsspp-navigation.mjs#L1567)
 
 Three launches share the same private application folder. Choose Off
 on the first, 15 on the second and cancel a preview on the third. The
-reader sees the previous value until SELECT. Comparing the actual
+reader sees the previous value until normal exit. Comparing the actual
 screens checks the cursor and Current label in addition to the file.
 
 <details>
@@ -2012,14 +2088,14 @@ async function checkSettings() {
     await press('ltrigger');
     // Check both the category summary and the Current mark at startup.
     const categories = {
-        0: 'd869d3ddebcdfebeec2209ebd9a15a987bc7d94652a0b9d9b7ae4fd5245e15a7',
-        5: '6635f79a9d88253f9e66479d3f34912ab2922fb95d605b8bccbd32fae17267df',
-        15: '4e63021473b0cc40c42774b1ae0fd6d2dea74128a722aeabab570fe428dd7576',
+        0: 'a9db3291a4a663c8175c718945668c53545901bfcd13136619a4ee7bd001ac1d',
+        5: '2033de246967d86579dd328e5630b5be1290e1e2a477d3b00142c800767f96c3',
+        15: 'b389de439156455b5955177f42c02370fb7edbfe9b9632799b652acca01a137d',
     };
     const choices = {
-        0: '38892e1f7754dee0806933aa4a78f06d37ad732e6778720c22819ee93bcb83de',
-        5: '23d5defdb7982b1b3b017de3b7d6cf38e69955ce2a61283f79063a300392bcef',
-        15: '5f60a5875de80853ecd253047899ba118879f29df2c7273c1fafd8daf8b3c595',
+        0: '74c3aafd14c0452971a5bc41cf503d95ecf648b8630566f73f4e5e7fccfff2ef',
+        5: '6c0600cc45d760d08f1bb7de89c2b19dc441719ab4650e768330bbf2ecc39e7f',
+        15: '9a8233ec0d0dc48bbde2e3707dd02c34669b1bbb418115ca2bcc50dcff70994e',
     };
     const category = await capture('categories' + initial, categories[initial]);
     await press('right');
@@ -2028,14 +2104,14 @@ async function checkSettings() {
     if (initial === 5) {
         assert.equal(before, null);
         await press('down');
-        await capture('preview10', '194cf1f6075cc4dc0016f928ac02080825001eaf318220f233fb347ab8411a96');
+        await capture('preview10', '2e439d9eeb4c71c7e38a4270c2f15fb9aa5aaeabe36b904a77ea9c2f63033a6e');
         await press('circle');
         await capture('cancelled', category);
         await press('down');
-        const playback = await capture('playbackCategory', 'ae249d19f6ca72ec65a21c08ae8b68444c053b7bdea50cddf1ab61de1d5684cf');
+        const playback = await capture('playbackCategory', 'bbd45c8a3d07453ac6f125f774eda33165570a38defcd20027f722aef01167d2');
         assert.notEqual(playback, category);
         await press('cross');
-        const playbackMenu = await capture('playbackModes', 'dc8d76e54432b36114b10cf6f103f176d4e8c9c9b8f21ad53ce2a29647f09093');
+        const playbackMenu = await capture('playbackModes', '77d62f9731013f69c43bed651dfdbf75db552ac68c33d59fbda18a9cf80ae8c0');
         assert.notEqual(playbackMenu, playback);
         await press('down');
         await press('circle');
@@ -2057,11 +2133,28 @@ async function checkSettings() {
         await press('left');
         await capture('kept15', category);
     }
-    await capture('applied' + chosen, categories[chosen]);
+    // With a real change the footer confirms it. Cancelling keeps the old hint.
+    const applied = {
+        0: '8dbd6109bf1e18fd05c217266792e441f2bbe74a3a3b396a2bd15976b6f6b08a',
+        15: '98755b587f551c45e0c797ef5d0044e9b4d3b6c39b3c1ae2c98efa78a50cf225',
+    };
+    await capture('applied' + chosen, initial === chosen ? categories[chosen] : applied[chosen]);
     assert.equal(existsSync(path) ? readFileSync(path, 'utf8') : null, before);
     assert.equal(outputs().length, 0);
-    await request('input.buttons.send', {buttons: {select: true}});
-    // Wait for the actual exit. The file may still be buffered just after SELECT.
+    // Settings has its own last row. Right opens it, but another
+    // Right cannot approve the confirmation. Left returns to Exit.
+    for (let i = 0; i < 7; ++i) await press('down', true);
+    const last = await capture('settingsExit');
+    await press('right');
+    const dialog = await capture('settingsConfirm');
+    assert.notEqual(dialog, last);
+    await press('right');
+    await capture('rightIgnored', dialog);
+    await press('left');
+    await capture('backToSettings', last);
+    await press('cross');
+    await request('input.buttons.send', {buttons: {cross: true}});
+    // Wait for the actual exit. The file may still be buffered just after confirmation.
     for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
     assert.match(log(), /sceKernelExitGame\(/);
     assert.equal(readFileSync(path, 'utf8'), '[display]\nreturn_seconds=' + chosen + '\n');
@@ -2071,7 +2164,7 @@ async function checkSettings() {
 
 </details>
 
-### [`checkLanguage`](../tests/ppsspp-navigation.mjs#L1534)
+### [`checkLanguage`](../tests/ppsspp-navigation.mjs#L1656)
 
 Press Down twice from Display. The third row is Language in either
 dictionary. One more Down must leave the same pixels on screen.
@@ -2094,9 +2187,9 @@ async function checkLanguage() {
     if (restored) {
         await capture('spanishStart', 'd126a697142d33a4fc651fe0b71c25cb5df28bb51c177b01471612ae65ad9a8e');
         await press('rtrigger');
-        await capture('spanishPlaylist', '71993be5c162f16e53a597f92ea5f9a52d23a8944231cb6778303dea38363ac9');
+        await capture('spanishPlaylist', '69c51aa9dec11e356bf47a53fce139c7da013fd34394468aa292c656a796d04a');
         await press('rtrigger');
-        await capture('spanishBrowse', '9ac8ca6c740ed3fbc6e12c0f4ada3eeba1bae20bbd6660f62db7a2d51538fff1');
+        await capture('spanishBrowse', 'b3abc27bdb74c1becda39a2b1c7af0f8ab557e10d78dfbc790bd3a80f7270d72');
         // The second track is a ten-minute tone. Confirm both the
         // translated controls and the unchanged ASCII song name.
         await press('right');
@@ -2104,53 +2197,87 @@ async function checkLanguage() {
         await press('cross');
         await checkTone();
         await openPlayerFromBrowse();
-        await capture('spanishPlaying', 'a2aed51c81e171bf7ece019bf80bc3ed08e28a71fc062e48e3931af9c0134b06', 'progress');
+        await capture('spanishPlaying', 'f3d2c61a5bfa66b2b8066181958aaaee7f5fc46dac3cc6666284db4abd82e5a9', 'progress');
         await press('cross');
-        await capture('spanishPaused', 'f43750a3927dc885f3273f514ca71b57364d3dccedf07ccf26e079d5c92be471', 'progress');
+        await capture('spanishPaused', '7b60683d95e2ffd6aad6e591ebe0d94fe0efb7d0ea8d10c2d9fb3de425cbe749', 'progress');
         await press('ltrigger');
-        await capture('spanishRoot', '7db9d104894cd3f915ce28b4c9b2d62b8587a8670eb76d4b05226e11efaec256');
+        await capture('spanishRoot', 'e7b66097abb83be8d645c8da0cd7e6ea4562dc31fa059bcd56f5b0969777beb6');
         await press('right');
-        await capture('spanishDelay', 'a28f6b5fbeb2157f346c7878fec5bf840d0261572927463dc5d0f9980b1e83b6');
+        await capture('spanishDelay', '2da2168d1b0859d6b7fa83cf61454d54d4ae2a3f44144a8a8c077eb9b8707726');
         await press('circle');
         // Verify that the longer Spanish descriptions fit beside Actual.
         for (const key of ['down', 'right']) await press(key);
-        await capture('spanishPlayback', '53edb83e51e2d0599e9fdc5646143c6936837ea72c4c40dd555a28552cc7b08f');
+        await capture('spanishPlayback', '35cd9051ec102f42a006ab2b43ae0a804195fd38f79fd57919085e1c802a93fe');
         for (const key of ['circle', 'up']) await press(key);
     } else {
         await press('ltrigger');
     }
-    // Two steps from Display reach Language. The last row now opens HOLD.
+    // Two steps from Display reach Language. HOLD and Controls follow.
     // Confirm a change in English and check that Spanish restores it.
     for (let i = 0; i < 2; ++i) await press('down');
     const row = await capture(restored ? 'idioma' : 'language', restored
-        ? '203c0db6fc9f8d68a967d5f47167070449fb3108d110f64a95e31e095226da0e'
-        : '2edd455461dc40aa09c99aa1452dee8b74a490ad0d93b105533a5edfa70951bf');
+        ? '37e30ce93cb95aa555dee39f965844f70bccf327244ad4d0c36d219f2330f4a1'
+        : 'c6c61e9a09094f434112f2a92a27b91ca145dd55288774f37228855ff156aabb');
     await press('down');
     const last = await capture('holdCategory', restored
-        ? 'ce1ea409b8988f6eaaff343eb38bb8f07a1dd777fa74e6387283b2211aa40d43'
-        : 'b13eea9d867bc84020d93d036fb07a7813dbf6e879b0e96721f69a2578ab5ea1');
+        ? 'd579d9349bdb2292ff2713de9ed9db3fc471f851142c886644b1407b8eb58669'
+        : 'f78a2836dac3b66368b47b5f83f4a1eb021c5e7a14fda58e5357008802d05543');
     await press('down');
-    await capture('lastCategory', last);
+    const controls = await capture('controlsCategory', restored
+        ? 'e0184e36266554b44ec79656983c8d0b9b1816d27a5ea548150e3dd84b85ea41'
+        : 'bbcfb4224e631467027256d4ad54b21bfff0d2a1af1b23e4e9cdde2afc27c462');
+    assert.notEqual(controls, last);
+    await press('down');
+    // Classic alone leaves Exit directly below Rebuild. Cancel the
+    // exit in each language before checking the cache confirmation.
+    const cache = await capture(restored ? 'cacheES' : 'cacheEN', restored
+        ? '2c8571f548c3d8b1a27b15821906b5eb66184b80fc98abcbc269bdfb61fd96dd'
+        : 'f850b2ff1121e224390966272067bde79590a99a1ea7c3c729702331c632102f');
+    assert.notEqual(controls, cache);
+    await press('down');
+    const exit = await capture(restored ? 'salir' : 'englishExit', restored
+        ? '41c207b0c43dddef72c7b0b004a5acc44b355b9a69844b3757685f3b04ecf5fc'
+        : '61ed331e066b0a8e47aec79fc122a532b68e0b879faac69a04158795d44b45e9');
+    assert.notEqual(exit, cache);
+    await press('down');
+    await capture('lastCategory', exit);
+    await press('cross');
+    const question = await capture(restored ? 'confirmarSalida' : 'englishConfirm', restored
+        ? '7a97052a9c3c43d22db4718ff24e7085f3f96a88070da0a499f6d855840008bf'
+        : 'bbada9aeff979fe2aa5e2dfc53f42397a944e90532437954c16a5c748542dc28');
+    assert.notEqual(question, exit);
+    await press('circle');
+    await capture('cancelExit', exit);
+    await press('up');
+    await press('right');
+    await capture(restored ? 'confirmES' : 'confirmEN', restored
+        ? '5adc47db7cd15e470731ba55681f864b59dd49f475e9ce6457ef33ff23028edc'
+        : 'bac77037e6d5b52189a1b74fa4310f39f2d7620792ddf4aeb1e132c70d9fd092');
+    await press('cross');
+    await capture('cancelRebuild', cache);
+    await press('up');
+    await press('up');
+    await capture('holdAgain', last);
     await press('right');
     const hold = await capture('holdChoices', restored
-        ? 'c4255e316bc5b805d505ae048804b311ed1b8f3ee9c724810159b7d8912c859c'
-        : '37524588c95e1b1dd63516033ca42bd177cf5960196181c09b9a2b64ab71f4d7');
+        ? '4039517ff7edbc74e0ec70922b918cc738c56aeeebfc7118e1c0a572a09dc8b9'
+        : '0d8c8c44e7b98ccd8e1cd95d739936b1de32c4cb3fbd0ff57ced0d4663cc2823');
     await press('right');
     await capture('powerChoices', restored
-        ? 'c76d41ab387e7b82aafe17be015bd822d851694cf913f5b4d150c9e54db95667'
-        : '90d264519c33aa9696ea90c69b88e0a710c92730f3cd6fba54ca99cff8b91fc4');
+        ? 'db61f29daf60349f4ee9319ffe1b6ed629feb53a18290152f6933def2f6784f5'
+        : '67a15740a3cb52cac436f0f34cf98d50e7e825baaaa6b0d01bdc67d967c9eceb');
     await press('up');
     await press('left');
     await capture('powerCancelled', hold);
     for (const key of ['right', restored ? 'up' : 'down', 'cross', 'down', 'right']) await press(key);
     await capture('soundChoices', restored
-        ? '3dd0562e87aa994c8222baddf6a857a7864da7924f44cb0fdf3ff7ea987a226d'
-        : '7dfadd1565307718a19c26355e981881b69932e2ccf19bb358a711af7e9dbece');
+        ? '56f5982bc53ef14cb5286cbaf5a8347038da2a0707af3b785f6a04304fc935f5'
+        : 'b7bec4eaed3290d48fec31e232b615dfb26d11eee453af743fcfaf65d7b50413');
     await press(restored ? 'up' : 'down');
     await press('right');
     await capture('newHold', restored
-        ? '07b987ffe637ff5c109de894fb068fc1119917b06bf46a841e6437daa5fd996f'
-        : '32923b8422c2cffcc17fddc550e1babf276f1fd33ca5c87514fdb36777808a28');
+        ? '785bbc48e1eff3085eca8f05f03b852c77d8af2e0084111df668fe48e1141d63'
+        : '2111ccb58dae0128aafc8e35470a1177cffddfbefdba6ab342aaf32edcab17a2');
     const holdFile = folder + 'hold.ini';
     assert.equal(existsSync(holdFile) ? readFileSync(holdFile, 'utf8') : null,
         restored ? '[hold]\npower_ms=2000\nvolume_keys=ignore\n' : null);
@@ -2160,29 +2287,29 @@ async function checkLanguage() {
     await capture('backToLanguage', row);
     await press('right');
     if (!restored) {
-        await capture('systemDefault', '4ee54bf440b52b39dc8025cda0a99461de45b5e50b26d804c506f609905836d6');
+        await capture('systemDefault', '4153a52544e7e9de401feaae588d583f37388c277de144a0d472650406a9dd35');
         await press('down');
         await press('down');
-        await capture('previewSpanish', '86141c2208ac9677446ee6c9dc939f107a6c401024992f912919ae3576e7879e');
+        await capture('previewSpanish', '41775d036af858c20a0ca1727e669b8b386cd450d76b22952184bf24089b6ce7');
         await press('left');
         await capture('cancelSpanish', row);
         await press('cross');
         await press('down');
         await press('down');
         await press('cross');
-        await capture('appliedSpanish', '203c0db6fc9f8d68a967d5f47167070449fb3108d110f64a95e31e095226da0e');
+        await capture('appliedSpanish', '403294e5d78cac49da6d41f440e59d6524acc9de17d8419b0dfd446bae163006');
     } else {
-        await capture('currentSpanish', 'a857f748dfbb9140b15c3a74d6d350147760387a0c907f76191d291b8edf4558');
+        await capture('currentSpanish', '1451366653e3b1fe0fba0fc57a8304b3c8faedd00fe6590315caa7c0447f38cb');
         await press('up');
         await press('right');
-        await capture('explicitEnglish', 'eb797e9f595e78ee84f67d1761a181417ed015860f74cbc330cb3bebd2ddaf52');
+        await capture('explicitEnglish', '13735b2dcf0ff31ceb6582d350b4b7d48d8e7ae7e41c9272251a33e964e4200d');
         await press('right');
         await press('up');
         await press('cross');
-        await capture('systemAgain', '2edd455461dc40aa09c99aa1452dee8b74a490ad0d93b105533a5edfa70951bf');
+        await capture('systemAgain', 'f112a80f807a4d5dd8788c80adec4760529dd0bb2e1c24695cad1367698dcdb3');
     }
     assert.equal(existsSync(path) ? readFileSync(path, 'utf8') : null, before);
-    await request('input.buttons.send', {buttons: {select: true}});
+    await exitFromMenu();
     for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
     assert.match(log(), /sceKernelExitGame\(/);
     assert.equal(readFileSync(holdFile, 'utf8'), restored
@@ -2191,6 +2318,24 @@ async function checkLanguage() {
     assert.equal(readFileSync(path, 'utf8'), '[language]\nchoice=' + (restored ? 'system' : 'es') + '\n');
     assert.equal(readFileSync(folder + 'display.ini', 'utf8'), '[display]\nreturn_seconds=15\n');
     console.log('PASS', process.argv[3], 'applied on screen and saved on exit');
+}
+```
+
+</details>
+
+### [`exitFromMenu`](../tests/ppsspp-navigation.mjs#L870)
+
+Down stops at the last command. Five taps reach it even when all six actions are present. Cross on the next panel ends the process, so waiting to release that last button would talk to a closed debugger.
+
+<details>
+<summary>Read the full function</summary>
+
+```js
+async function exitFromMenu(confirm = 'cross') {
+    await press('start', true);
+    for (let i = 0; i < 5; ++i) await press('down', true);
+    await press(confirm, true);
+    await request('input.buttons.send', {buttons: {[confirm]: true}});
 }
 ```
 

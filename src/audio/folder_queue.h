@@ -9,6 +9,8 @@
  * Ask folder_queue_scan_target() where the file thread may put the next
  * list. After it has finished, pass the chosen row to folder_queue_start().
  * You can then browse other folders without changing what comes next.
+ * In Now Playing, Left and Right follow that queue. A silent selection
+ * stays quiet until folder_queue_play() starts the chosen song.
  * An edit to Now Playing copies the original rows into private RAM.
  * Saving a separate playlist never changes the running order.
  */
@@ -55,7 +57,7 @@ void folder_queue_prepare_demo(const TrackInfo *info);
 /**
  * @brief Play the selected song from the beginning.
  *
- * Use this after wake, Stop or a fresh launch. To continue at a live
+ * Use this after Stop or a fresh launch. System wake uses mp3_wake(). To continue at a live
  * paused position use mp3_toggle_pause(). An empty queue ignores this request.
  */
 void folder_queue_play(void);
@@ -114,17 +116,18 @@ int folder_queue_start(const MusicFolder *folder, int selected);
 /**
  * @brief Move to the previous or next song if it exists.
  *
- * Use -1 for Left and 1 for Right or automatic advance. A successful move
- * starts the new song even if the previous song was paused. Going past an
+ * Use -1 for Left and 1 for Right or automatic advance. While playing,
+ * a valid step starts the next song. From Ready or Pause it loads the
+ * new labels and cover, leaving Play to start at 00:00. Going past an
  * end leaves the selection unchanged on a manual press. On a natural end,
  * Repeat song replays the current row at zero without loading tags again.
  * Repeat playlist wraps from the last row to the first. A different song
  * number appears immediately.
- * The displayed title, artist, album and duration change together when
- * the reader answers, so the filename never flashes between tagged songs.
+ * Within one folder, keep the old labels until the reader replies.
+ * Crossing folders releases the picture and shows the new filename.
  *
  * @param direction -1 for previous or 1 for next.
- * @return 1 when a new selection was requested, 0 for idle playback,
+ * @return 1 when a new selection was requested, 0 without a selection,
  *         an invalid direction or a position outside the list.
  */
 int folder_queue_skip(int direction);

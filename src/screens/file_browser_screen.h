@@ -61,7 +61,7 @@ void file_browser_accept(const MusicFolder *result, int row);
  *
  * During a scan Browse keeps the last frame and Playlist shows Loading.
  * In both cases suspend the idle timer and keep accepting Back and
- * SELECT. A true answer can mean a completed empty directory or an error
+ * START. A true answer can mean a completed empty directory or an error
  * message.
  *
  * @return 1 when safe to draw, 0 while waiting for the worker.

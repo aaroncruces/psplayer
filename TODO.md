@@ -23,6 +23,8 @@ and deferred hardware checks.
 - [ ] Verify **Yet Another PSP Media Player** in the PSP menu and [YAPMP on a song without artwork](specs/003-now-playing.md#draw_cover) on the PSP-3000.
 - [ ] Expand [audio format support](specs/007-formats.md) one format at a time. Prefer a native decoder when available. Verify playback, pause, resume, switching formats and end of track on the PSP.
 - [x] Define the [first Classic theme format](specs/theme-design.md#classic-theme-definition) with replaceable colors and artwork.
+- [x] [Group module sources](specs/architecture.md#where-to-find-loadable-modules) under `src/modules/codecs`, `graphics` and `system`. The clean build and [emulator checks](specs/architecture.md#checks-for-the-source-move) passed with unchanged player binaries.
+- [x] Check the reorganized build from the PSP menu. The listener approved [standalone v0.3](specs/functions/settings.md#v03-on-the-psp).
 - [ ] Revisit the broader code review, resource validation and optimization in a later iteration.
 
 ## First release
@@ -47,6 +49,7 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Verify [direct USB button taps](specs/001-development-tools/usb-input-review.md) with matching device receipts and PSP-3000 screenshots.
 - [x] Fix [framebuffer timing](specs/001-development-tools/navigation-review.md#preventing-partial-frames-on-the-psp-3000) and verify the FILE screen on a PSP-3000.
 - [x] Check F5 in VS Code on this Nix machine with PPSSPP.
+- [ ] Fix the VS Code C/C++ IntelliSense diagnostic `identifier "__ATOMIC_SEQ_CST" is undefined C/C++(20)` and check for related errors from `<stdatomic.h>`. Verify that the workspace recognizes the PSP compiler’s built-in macros and still flags genuinely undefined identifiers.
 - [ ] Repeat F5 when syncing the other laptop later.
 - [ ] Diagnose RemoteJoy on the PSP-3000. USB Cross and Circle reached the host bridge without changing screens.
 - [x] Verify [PSPLink reload](specs/001-development-tools/reload-review.md) on the PSP-3000 and test failures with disconnected pipes.
@@ -116,6 +119,8 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 ### MP3 playback
 
+- [ ] Compare the tags and duration in THE BOOK 4 track 3, UNDEAD, with [the v0.3 PSPLink result](specs/functions/settings.md#v03-on-the-psp). Include this case in the audio test collection.
+
 - [x] Verify [single-track playback](specs/playback-review.md), pause, resume, stop, natural completion and invalid input in PPSSPP.
 - [x] Listen on the [PSP-3000](specs/003-playback-tests.md#psp-3000-listening-check) and confirm Cross, natural completion and START shutdown with the USB demo.
 - [x] Guard [early MP3 completion](specs/003-playback-tests.md#early-mp3-ends) and bound startup recovery to one clean retry.
@@ -141,13 +146,22 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 ### Album artwork
 
 - [x] Choose [folder artwork before embedded front covers](specs/first-release.md#album-artwork).
+- [x] Verify [embedded MP3 front covers](specs/006-artwork.md#embedded-mp3-front-covers) with the listener. Only extract a track's cover when no folder cover works. Prepare it in the background, cache it under the application's `cache/artwork/` and use the theme fallback if neither source works.
 - [x] Load `cover.jpg`, `cover.jpeg` then `cover.png` during startup, reuse the folder thumbnail and [check fallback during MP3 playback in PPSSPP](specs/003-playback-tests.md#folder-artwork).
 - [x] [Measure the decoders](specs/004-mvp-alignment.md#step-6-evidence) and sample rows into a reusable texture with cancellation between rows.
 - [x] [Load the picture reader on demand](specs/006-artwork.md), save the finished rows once per album and reuse them after a restart.
 - [x] Confirm the [startup spinner and FLAC playback](specs/003-playback-tests.md#psp-3000-listening-check-with-flac) on PSP-3000. Build the [texture cache](specs/architecture.md#album-artwork-cache) during discovery. Share folder covers across tracks. Keep every generated file inside the application folder and leave source folders untouched.
 - [ ] Test the 64 MiB file budget with a reduced limit and least-recently-used eviction.
-- [ ] Test a folder with different embedded pictures. Confirm one folder texture and zero embedded picture extractions. Remove the folder cover and refresh to verify per-track fallback.
-- [ ] Verify zero source image decodes on an unchanged library refresh with valid cache entries.
+- [x] [Test different embedded pictures](specs/006-artwork.md#verification) with and without a shared folder image. Verify reuse on restart, the Playlist miniature and damaged pictures.
+- [ ] Later, show miniature covers beside individual songs inside a folder in Browse. Reuse the saved 16 × 16 thumbnails. Load visible rows on the file worker, bound RAM independently of folder size and keep the theme’s music icon for misses. Measure scrolling and playback on the PSP before enabling this.
+- [x] Verify [zero source image decodes](specs/cache-rebuild.md#verification) in PPSSPP on an unchanged library refresh with valid cache entries.
+- [x] [Verify fixed package files](specs/integrity.md#fixed-installation-files) on first launch and rebuild. Clean builds, PPSSPP and PSPLink passed. Listener approved on PSP-3000.
+- [x] [Reuse verified PRXs](specs/integrity.md#reusing-a-verified-module) when the size, date and build checksum match. Measure the full and cached checks on the same PSP.
+- [ ] Test [cached PRX checks during playback](specs/integrity.md#results-for-cached-checks) on the PSP-3000 with FLAC → Opus → FLAC. Compare a first load with a return to FLAC. Listen for gaps during Force rebuild cache, check pause and resume, then repeat from the Memory Stick without USB. Include the listener's verdict.
+- [ ] Verify the new checks from the standalone PSP menu, including startup of the meter and guard from the card.
+- [ ] Investigate intermittent MP3 stalls in PSPLink runs with screenshots. Compare a fresh run without captures before attributing a cause. See [the observed cases](specs/integrity.md#fixed-file-verification).
+- [x] Check [themes, dictionaries, fonts and preferences](specs/integrity.md) at startup and on a confirmed rebuild. Show the failing file in Settings. Verified on PSP-3000.
+- [x] The listener confirmed [Force rebuild cache](specs/cache-rebuild.md) on PSP.
 - [ ] Test changed covers, interrupted writes, low storage, cache deletion, and playback before the first scan.
 - [ ] Test oversized, invalid, and valid PNG and JPEG images during playback on the PSP-3000.
 
@@ -164,17 +178,18 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [ ] Show cover art on the left, track details and controls on the right, and progress and times below.
 - [ ] Handle missing artwork, metadata, or a previously played file without blocking playback of other songs.
 - [x] Read UTF-16 ID3v2.3 and v2.4 text, prefer TPE1 over TPE2, and skip embedded pictures to reach later text. The user confirmed metadata on the PSP.
-- [ ] Investigate [Japanese song titles](specs/theme-design.md#japanese-song-titles) in Now Playing and Browse. Check the user's YOASOBI songs on their PSP.
+- [x] Display [Japanese song titles](specs/japanese.md) in Now Playing and Browse. The listener confirmed the characters on their PSP-3000 with YOASOBI. Song information was checked separately via PSPLink.
 - [x] Confirm [large folder JPEGs](specs/006-artwork.md#large-folder-jpegs) and a steady cover between songs on the user's PSP with the Eve collection.
 - [x] Confirm the [steady Pause label](specs/003-playback-tests.md#keeping-the-center-button-still) when skipping tracks on the PSP.
 - [x] Keep labels and artwork together while skipping within an album. The user confirmed the [transition on their PSP](specs/003-playback-tests.md#keeping-a-cover-steady-between-songs).
 
 ### Themes and rendering
 
-- [ ] Move the START menu's remaining dim and shadow colors and opacity into `theme.ini`. Preserve Classic's current appearance. Check both language versions on a dark theme as well.
+- [x] Define START and Settings dim and shadow colors and opacity in `theme.ini`. Classic uses black and Dark Mode uses a navy tint.
+- [x] Supply [editable meter fills, spinner frames, playlist dividers, an empty screen tile and fade color](specs/theme-design.md#editable-details) in [both designs](specs/theme-comparison.html).
 
 - [x] Retire the prototype screenshot and Home theme sources. Verify a clean build and PPSSPP playback with only [Classic](specs/theme-design.md#current-visual-baseline).
-- [ ] When defining theme selection, decide how to handle older `active=default` settings. The [reader](specs/functions/settings.md#initsettingsstate) saves a name that the current [icon loader](specs/functions/framebuffer.md#load_theme) never uses.
+- [x] Treat older `active=default` settings as Classic in memory. [Check English, Classic and every required PRX before restoring music](specs/integrity.md#required-at-launch).
 - [x] Draw the existing UI with libGU and verify [shared regions and coordinates](specs/theme-design.md#texture-pages-and-coordinates) in PPSSPP.
 - [ ] Compare CPU time and memory for the same Browse screen on the same physical PSP.
 - [x] [Present once per visible update](specs/004-mvp-alignment.md#step-2-evidence) and verify idle frame counts.
@@ -190,9 +205,10 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [x] Skip unchanged frames and verify that playback and input remain responsive.
 - [x] Define the [fixed Classic layout](src/themes/classic/README.md) and document image and color replacements.
 - [x] Review [normal and selected notes and MP3 badges](specs/theme-design.md#song-rows-in-browse) on the PSP-3000.
-- [ ] Extend the [Classic icon packer](specs/functions/asset-tools.md#prepare) to additional theme folders and other UI elements.
+- [x] Pack [Dark Mode](specs/theme-design.md#dark-mode) beside Classic with its own buttons, icons, backgrounds, colors and cache. Select it in `store/settings.ini`.
+- [x] Support installing additional theme folders without listing them in the build. See [Schwarzwalder and Schwarzwalder Black](specs/theme-design.md#schwarzwalder).
 - [ ] Support per-element theme overrides and fallback to Classic for invalid or missing custom images.
-- [ ] Save the theme selected in Settings and apply it after restart.
+- [x] [Apply a theme immediately](specs/theme-design.md#change-the-theme-during-playback), save on normal exit and restore on restart.
 - [ ] Verify that drawing and switching tabs require no theme file reads.
 - [x] Prototype [shared background VRAM](specs/theme-design.md#reuse-background-vram-across-tabs). Keep each tab's prepared images in main RAM and upload only when the active tab changes. The listener approved the visuals on PSP. Detailed timing remains unmeasured.
 
@@ -216,21 +232,24 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 - [ ] Verify [adding songs with START](specs/playlist-menu.md#add-a-song) on the PSP, including repeats and creation from a song.
 - [x] Verify [group additions and removal](specs/playlist-menu.md#editing-a-whole-group) on the PSP with the listener.
 - [ ] Define recursive folder additions with subfolder priority, format priority and track ordering. Today only direct songs are included.
-- [ ] Reorder songs in saved playlists. Verify the order after reopening.
+- [ ] Deferred to a later release — manually reorder songs in saved playlists. Verify the order after reopening.
 
 ### International text support
 
 - [x] Add editable [English and Spanish dictionaries](specs/functions/language.md), a PSP language default and a choice in Settings.
 
-- [ ] Extend the [Japanese text proposal](specs/theme-design.md#japanese-song-titles) to other writing systems. Load font sets or glyph tiles on demand in the background and reuse a fixed-size texture atlas. Test mixed-language titles and filenames within the PSP-1000 memory budget, with no font file reads during drawing.
+- [x] Load the [Japanese pack](specs/japanese.md#memory-and-limits) on demand from `language/fonts/` and keep editable menu files under `language/dictionary/`.
+- [ ] Extend the [Japanese music labels](specs/japanese.md) to other writing systems. Load font sets or glyph tiles on demand in the background and reuse a fixed-size texture atlas. Test mixed-language titles and filenames within the PSP-1000 memory budget, with no font file reads during drawing.
 
 ### Hardware
 
+- [ ] Investigate optional adaptive underclocking for longer battery life. Keep system clocks as the default. Use the [PSP power API](https://pspdev.github.io/pspsdk/psppower_8h.html) to record CPU and bus frequencies, request lower clocks during light playback and verify the result. Respect firmware overrides and restore the original clocks on exit. Check HEN, PRO and ARK-4 separately.
+  - [ ] Compare battery drain and playback with the same music, volume and brightness. Check hardware and software decoding, HOLD, browsing, artwork generation, track changes and sleep/wake. Choose frequencies only after measuring audio dropouts and control response on hardware.
 - [ ] Revisit optional enhancements for newer PSP models as features are added.
 
 ### Playback controls and modes
 
-- [ ] Explore analog stick seeking within a song. Preserve immediate Left and Right track changes. Test constant and variable bit rate files.
+- [ ] Deferred to a later release — explore analog stick seeking within a song. Preserve immediate Left and Right track changes. Test constant and variable bit rate files.
 - [x] Extend the [START menu](specs/playlist-menu.md) to Now Playing. Keep the confirmation press from reaching the screen below.
 
 - [ ] Repeat One — replay the current track when it ends.
@@ -239,9 +258,17 @@ Feature 001 has a [specification](specs/001-development-tools/spec.md),
 
 ### Controls and settings
 
-- [ ] Before 1.0, retire the development SELECT exit and its prompts. Verify [PSP/Home exit and cancel](specs/controls.md#first-release-plan), including the bookmark. Choose a new SELECT action later.
+- [x] Put [Exit → Exit](specs/controls.md#leaving-yapmp) last in Settings and START menus. Leave SELECT free by default.
+- [x] Verify Cancel and Quit in the physical PSP HOME prompt and restore the song and theme. Listener approved the standalone v0.3 check on PSP-3000.
 
-- [ ] Add a remapping screen that edits the same `store/controls.ini` file.
+- [x] [Remap buttons in Settings](specs/controls.md#remapping-buttons) with automatic swaps, bold changed actions and a confirmation in the footer. Save to `store/controls.ini` on normal exit.
+
+### Audio test collection and PC tools
+
+- [ ] Extend `tests/fixtures/formats/` into a reproducible song collection. Include different file extensions, containers, codecs, profiles, bitrates, CBR and VBR, sample rates, channel counts and bit depths where applicable. Keep private music out of the repository.
+- [ ] Record each file's expected properties and playback result in a manifest. Compare the badges, playback and track changes in PPSSPP and on the physical PSP using the same files.
+- [ ] Build a PC converter for single songs and folders using the [existing ATRAC3plus encoding recipe](specs/atrac-playback.md#reproduce-the-comparison). Support bitrate selection and `.at3` and `.oma` output. Leave source files untouched.
+- [ ] Expose the same converter through a CLI, desktop GUI and local web UI. Verify converted tracks in the test collection on both platforms.
 
 ### Media formats
 
@@ -432,7 +459,8 @@ without scheduling a round of FFmpeg fixes.
 These ideas need hardware testing before they enter a release.
 
 - [ ] **Power management** — Test turning off the display on HOLD, keeping audio playing, and restoring the display on unlock.
-- [ ] Restore reliable [standalone wake](specs/003-device-status.md#installed-v01-sleep-retest). The earlier standalone test passed once. Installed v0.1 intermittently rebooted during music playback. Timing, power lock and [Wake 3](specs/003-device-status.md#wake-3--restart-from-zero) all failed physical sleep. Isolate automatic playback restart by returning to a silent, visible selection before manual Play.
+- [ ] **Deferred — intermittent crash on early POWER.** Keep [Wake 8](specs/003-device-status.md#wake-8--half-a-second-after-each-initialization) and the 500 ms grace period. A quick flick crashed on the first launch and worked on the second. When revisiting this, determine whether the first press reaches main, the guard and the callback. Separate a first launch after reboot from a relaunch.
+- [ ] **Deferred — standalone resume.** Check quick and delayed wake separately during playback and pause, including formats beyond MP3. Keep the [saved position in RAM](specs/003-device-status.md#wake-7--protect-decoder-startup-and-resume-at-the-saved-time). Track the PSPLink failure independently.
 - [ ] Isolate the [sleep and wake crash](specs/003-device-status.md#sleep-with-the-player-loaded-and-never-started). The inactive PRX lost its code in both 55 MiB and 24 MiB PSPLink sessions, with no player thread running. Check real playback after resolving the debugger issue.
 - [x] Try immediate unlock and a separate [one-second POWER guard](specs/hold-guard.md) in the temporary PSPLink test.
 - [x] Verify the [POWER guard](specs/hold-guard.md#what-happened-with-a-longer-push) on the physical slider. Allow one second to reach POWER and up to three seconds to spring back. Preserve low-battery sleep and prompt navigation. The listener confirmed the longer push.

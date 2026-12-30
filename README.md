@@ -126,21 +126,29 @@ a Spanish PSP and uses English otherwise. Confirm to switch immediately
 or press **○** to cancel. A normal exit saves a changed preference in
 `store/language.ini`. Edit [English](src/languages/en.ini) and
 [Spanish](src/languages/es.ini) wording in the corresponding files under
-`languages/` beside the game.
+`language/dictionary/` beside the game. Keep a complete `en.ini` even
+when you choose Spanish. English is the default dictionary. The player loads the
+[Japanese font and lookup table](specs/japanese.md#memory-and-limits)
+from `language/fonts/shinonome14.bin` when a music label needs them.
 
 In [Settings → Display](specs/functions/settings.md#return-to-now-playing),
 choose **Off**, **5**, **10**, **15**, **30** or **60 seconds**. Navigate
 with Up and Down. **×** or Right opens Display and applies a highlighted
 delay. **○** or Left backs out without applying a preview. The Current
-label identifies the applied choice. The categories in v0.2 are Display, Playback, Language and HOLD behavior.
+label identifies the applied choice. In v0.3, Settings also includes Playback,
+Language, HOLD behavior, Controls, Force rebuild cache, Theme and Exit.
 
 In [Settings → Playback](specs/functions/settings.md#playback-on-startup),
 choose whether to restart the playlist from song 1, restart the last song
 at 00:00 (default), or open without a playlist.
 The choice takes effect on the next launch. Press × to start a selected song.
 
-Press **SELECT** to save the album, selected song and queue
-in [`store/session.ini`](specs/003-now-playing.md#return-to-the-last-song) on exit.
+Press **START**, highlight the final **Exit** item and choose **Exit** again.
+You can also use **Settings → Exit → Exit**. Back (○ or Left) returns to the
+same row. SELECT is unassigned by default. Confirming the PSP’s HOME prompt
+uses the same [shutdown routine](specs/controls.md#leaving-yapmp).
+Normal exit saves the album, selected song and queue
+in [`store/session.ini`](specs/003-now-playing.md#return-to-the-last-song).
 The first run can import an existing `session.bin`. Reopening is silent.
 Just looking around leaves an unchanged INI alone.
 Stop keeps the song and resets its clock. When an album or mix
@@ -199,9 +207,10 @@ emulator, place a copy of `tests/fixtures/demo/` beside the EBOOT as
 `demo/`. Open that EBOOT and press **×** on Now Playing. The demo starts
 silent. Without the demo, Now Playing shows your saved selection or the empty message.
 
-These are the defaults. [Edit `store/controls.ini`](specs/controls.md#japanese-confirm-and-back)
-to change the buttons and their on-screen prompts together. Restart the
-player to apply changes. The [template](src/store/controls.ini) is shared
+Open [Settings → Controls](specs/controls.md#remapping-buttons) to exchange
+two buttons. The prompts change immediately. Normal exit saves the map.
+You can also [edit `store/controls.ini`](specs/controls.md#japanese-confirm-and-back)
+while the player is closed. Restart to read manual edits. The [template](src/store/controls.ini) is shared
 by the installed player and PSPLink.
 
 | Button | Browse | Now Playing |
@@ -213,8 +222,8 @@ by the installed player and PSPLink.
 | △ | Stop | Unused |
 | ○ | Up one folder, stay at the music root | Jump to Browse |
 | L / R | Playlist / Settings | Settings / Playlist |
-| SELECT | Exit this build | Exit this build |
-| START | Add songs or groups and manage playlists | Shuffle or choose a repeat mode |
+| SELECT | Unassigned | Unassigned |
+| START | Add songs or groups and manage playlists, Exit | Shuffle, Repeat, Exit |
 
 The **Browse** tab tries `ms0:/MUSIC/`, then `ms0:/PSP/MUSIC/`, then
 `MUSIC/` beside the program. The first directory that opens wins, even if
@@ -224,39 +233,59 @@ and stops at the end. Browsing leaves that order intact. Selecting another
 file replaces the list. The browser shows the song, position and elapsed
 time. See the [folder playback review](specs/002-folder-playback.md).
 
-### Installing v0.2
+### Installing v0.3
 
-The [v0.2 package](release/YAPMP-v0.2.zip) contains the YAPMP folder.
-For a fresh installation with the Categories plugin, copy it to
-`PSP/GAME/TOOLS/YAPMP/` and open **Game → TOOLS → Yet Another PSP Media Player**.
-The system reads `DISC_VERSION=0.20`. With this package all runtime files
-live on the card. USB can stay disconnected. Press SELECT for a normal exit
-that saves your preferences and queue. Old bookmarks keep their song
-selection and ignore the saved time.
+Extract the [v0.3 package](release/YAPMP-v0.3.zip) into `PSP/GAME/TOOLS/`
+with the Categories plugin, or `PSP/GAME/` without it. Open **Yet Another
+PSP Media Player v0.3** in Game. The PSP reads `DISC_VERSION=0.30`.
+The new `YAPMP03/` folder has its own settings, bookmark and cache.
+Your v0.2 installation in `YAPMP/` can stay in place. Both read the
+same music folders and saved playlists. USB can stay disconnected.
+
+On a fresh install, press **○** to browse, then **×** to choose a folder
+and a song. Classic and English are selected. Try **L → Theme** from
+Now Playing. Use **START → Exit → Exit** to save. The previous
+[v0.2 package](release/YAPMP-v0.2.zip) used SELECT.
 
 **Known issue on PSP-3000.** Putting the console to sleep during playback
-can leave the screen black and force a cold boot. Use SELECT to exit
+can leave the screen black and force a cold boot. Close YAPMP
 before putting the PSP to sleep. HOLD locks the controls and darkens the
 picture while music continues.
 
-On a homebrew-enabled PSP, install the EBOOT, `licenses/`, `codecs/`, `languages/`, `store/` and `themes/`
-together under `PSP/GAME/YAPMP/` for a new installation. When updating,
+Keep EBOOT, `licenses/`, `codecs/`, `language/`, `store/` and `themes/`
+together in `YAPMP03/`. When updating that copy,
 keep your existing install folder and its `store/` directory so your
-bookmark and controls stay in place. Keep the matching build's
-`codecs/flac.prx` there for [on-demand FLAC playback](specs/007-formats.md#what-stays-in-ram-during-an-mp3).
-MP3 and WAV work without it. Include `codecs/artwork.prx` for new JPEG
-and PNG covers. The [thumbnail cache](specs/006-artwork.md) lives under
+bookmark and controls stay in place. Every launch requires English,
+Classic and all 16 modules, including [on-demand decoders](specs/007-formats.md#what-stays-in-ram-during-an-mp3).
+If you see [Incomplete installation](specs/integrity.md#required-at-launch),
+exit, restore the named file from the matching release and reopen YAPMP.
+The [thumbnail cache](specs/006-artwork.md) lives under
 `cache/artwork/` beside EBOOT. It is safe to clear with the player closed.
 Existing albums in `PSP/MUSIC/` work without
 moving any files when there is no `MUSIC/` at the Memory Stick root.
+
+Open [Settings → Theme](specs/theme-design.md#change-the-theme-during-playback).
+Move with Up and Down, then press × or Right to switch while listening.
+Circle or Left returns. Normal exit remembers your last confirmed choice.
+Classic is the only default. Every design takes its name from its folder.
+For example, `schwarzwalder_black` appears as **Schwarzwalder Black**
+in every language.
+
+To choose a [theme](specs/theme-design.md#schwarzwalder) by hand, close YAPMP and edit the existing entry
+under `[theme]` in `store/settings.ini`. Set `active=schwarzwalder` for
+chocolate panels or `active=schwarzwalder_black` for black panels and red
+controls. Use `active=dark_mode` for blue on charcoal or `active=classic`
+for the light default. Restart to apply the choice.
 
 Start with the [fixed Classic layout](src/themes/classic/README.md).
 Edit the [Classic icons](src/themes/classic/icons/) or the [background
 PNGs](src/themes/classic/backgrounds/). Supply [independent folder, song and format drawings](specs/theme-design.md#selectable-icons)
 for normal and selected rows. Choose [edge smoothing](specs/theme-design.md#choose-icon-edges)
 in `src/themes/classic/theme.ini`. Run `./scripts/prepare-theme-assets.sh`
-or build normally. Copy the eight files in `release/themes/classic/` with
-the matching EBOOT. PSPLink gets the same files under `tmp/themes/classic/`.
+or build normally. Copy the complete `release/themes/` directory with
+the matching EBOOT. All designs include editable pictures, a palette
+definition and eight packed files. PSPLink uses the same set under
+`tmp/themes/`. Only one design occupies graphics memory at a time.
 
 | Runtime file | Stored size | Destination |
 | --- | ---: | --- |
@@ -267,7 +296,7 @@ the matching EBOOT. PSPLink gets the same files under `tmp/themes/classic/`.
 | `now_playing_a.rgb565` | 512 × 256 | Main RAM → same page A for Now Playing |
 | `now_playing_b.rgb565` | 512 × 61 | Main RAM → page B for Now Playing |
 | `menu_a.rgb565` | 512 × 128 | Permanent START menu backgrounds |
-| `colors.rgba8888` | 40 bytes | Text, meter and empty screen colors in main RAM |
+| `colors.rgba8888` | 56 bytes | Text, overlays and fallback colors in main RAM |
 
 The [memory map](specs/functions/framebuffer.md#where-circle-lives)
 shows how the three icon sheets and [two shared background pages](specs/theme-design.md#reuse-background-vram-across-tabs)
@@ -344,7 +373,7 @@ the highlighted track after resorting and audio from zero despite an old five-mi
 The separate `--folders` run checks the playback order, skipping, switching
 folders, pause, resume, stop, the 440 Hz tone and malformed files. It also
 checks that Skip and Stop wake a paused worker. Run
-`bash scripts/ppsspp-test.sh --exit` to check that START keeps playing and SELECT exits.
+`bash scripts/ppsspp-test.sh --exit` to check that SELECT is idle and Exit releases audio.
 The [test walkthrough](specs/003-playback-tests.md) explains which
 observations require a human check.
 Screenshots and a log are saved in `tmp/ppsspp-tests/run.*/`.
@@ -362,7 +391,7 @@ when the layout changes. Check audible sound separately.
 Thank you to **RNB_PSP**, author of [PSP Music Center](https://code.google.com/archive/p/pmc/),
 for the PSP port and to **Fabrice Bellard and the [FFmpeg contributors](https://github.com/FFmpeg/FFmpeg)**
 for the library. YAPMP uses the two byte-order header changes from
-RNB_PSP’s 2011 patch. See the [packaged notice](src/codecs/licenses/ffmpeg.txt)
+RNB_PSP’s 2011 patch. See the [packaged notice](src/modules/codecs/licenses/ffmpeg.txt)
 and [individual credits](src/third_party/ffmpeg-0.8.2/CREDITS).
 
 For comparison, read [RNB_PSP’s original ffmpeg.c](src/third_party/psp-music-center/src/decoders/ffmpeg.c#L11)
@@ -370,8 +399,8 @@ and the [walkthrough of the original player](src/third_party/psp-music-center/RE
 These reference files stay outside the build.
 
 The [FFmpeg 0.8.2 source](src/third_party/ffmpeg-0.8.2/) builds offline with
-the SDK. The [build rules](src/codecs/ffmpeg.mk) link just the audio fallback
-into [one on-demand module](src/codecs/ffmpeg.c). Run
+the SDK. The [build rules](src/modules/codecs/ffmpeg.mk) link just the audio fallback
+into [one on-demand module](src/modules/codecs/ffmpeg.c). Run
 `bash scripts/ppsspp-test.sh --ffmpeg` for the [playback and memory checks](specs/ffmpeg-08.md#verification).
 The PSP RAM readings require separate hardware testing.
 
@@ -387,7 +416,7 @@ After the emulator test, open PSPLink on the PSP, connect USB, and select
 that project before starting a new run here.
 
 To check the full title in **Game → TOOLS**, return to the PSP menu.
-Exit the player with SELECT and stop its VS Code session first. If the
+Choose **START → Exit → Exit** and stop its VS Code session first. If the
 PS logo button does nothing at the PSPLink screen, leave USB connected
 and run these commands from the project folder. The first two open this
 checkout's bridge and check for a reply. The last command closes the
@@ -404,7 +433,7 @@ computer side after the PSP leaves PSPLink.
    **Run and Debug → PSPLink: Run with USB input**.
 2. When Browse appears, choose **Terminal → Run Task → PSPLink: Press button**.
    Highlight a folder and pick **cross** to open it. Pick **circle** to return.
-   **select** exits the app.
+   Choose **start**, move **down** to Exit and send **cross** twice.
 3. Check the terminal for a receipt and the LCD for the result. One tap lasts
    one controller sample. If the task times out, check the screen before
    retrying because the reply may have been lost.
@@ -441,7 +470,7 @@ stays open. Use **PSPLink: stop** for manual cleanup.
 For a first hardware breakpoint, open `src/main.c` and click the gutter next
 to `psp_setup_callbacks();`. Select **PSPLink: Debug YAPMP**. The first
 stop can be inside the SDK's startup code. Press F5 to continue to your
-breakpoint. To finish, continue into the app and press SELECT before closing
+breakpoint. To finish, continue into the app and confirm Exit before closing
 the debugger.
 
 PSPLink 3.2.1 can reject GDB detach while execution is paused. If the app

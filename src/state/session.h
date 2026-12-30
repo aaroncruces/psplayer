@@ -1,6 +1,6 @@
 /**
  * @file session.h
- * @brief Reopen the song and queue you heard last, with the speakers silent.
+ * @brief Reopen the selected song and queue with the speakers silent.
  *
  * Only main uses these calls. After the optional demo probe misses, call
  * session_scan(). If it returns one, pass the file worker's next folder
@@ -19,9 +19,9 @@
  * the first run import an older session.bin. If the album still exists,
  * normal exit replaces that old save with the text version.
  *
- * During playback, call session_remember() when sound starts. It keeps a
- * private filename in RAM so browsing elsewhere cannot change the song
- * we remember. Only session_save() at orderly shutdown writes the file.
+ * Call session_remember() when sound starts or after a silent step in
+ * Now Playing. This updates a private filename in RAM. Moving a Browse
+ * highlight leaves it alone. Only session_save() writes it on exit.
  */
 #pragma once
 
@@ -65,10 +65,11 @@ int session_scan(void);
 int session_restore(const MusicFolder *album);
 
 /**
- * @brief Record a confirmed start, shuffle, loop change or natural end in RAM.
+ * @brief Record a confirmed start, silent song selection, queue edit or end in RAM.
  *
  * Call when playback begins and again after the final song clears the
- * queue. Manual Stop keeps the selection. Moving the cursor or
+ * queue. Also call after selecting a different track silently in Now
+ * Playing. Manual Stop keeps the selection. Moving a Browse cursor or
  * unsuccessfully opening another song must leave this name alone.
  */
 void session_remember(void);

@@ -12,10 +12,18 @@ the rows aligned on the 480 × 272 LCD.
 2. From the project root, run `./scripts/prepare-theme-assets.sh`.
    A regular build also prepares the images. If a file is the wrong size,
    correct the named image and run the command again.
-3. Install the eight files from `release/themes/classic/` together with
+3. Install the whole folder from `release/themes/classic/` together with
    the matching player. The PSPLink build uses `tmp/themes/classic/`.
    Restart the player and move the highlight down one song. Only the
    highlighted row uses your new drawing.
+
+## Edit the installed theme
+
+Keep the installed `theme.ini`, PNG folders and eight packed fallback files.
+On the next launch the PSP checks each sheet and rebuilds just the changed
+ones. It writes to `cache/themes/classic/` beside the application. To refresh
+everything during playback, choose [Settings → Force rebuild cache](../../../specs/cache-rebuild.md).
+Use PNG for on-device edits. The desktop build can also convert BMP icons.
 
 ## Change the START menu
 
@@ -67,16 +75,22 @@ no runtime tint. For a dark theme, check each state against its own row.
 
 ## Colors and edges
 
-Edit [theme.ini](theme.ini). Use six hexadecimal digits per color, red
+Edit [theme.ini](theme.ini). Use six hexadecimal digits for ordinary colors, red
 first. `browse_ink` controls regular names, `browse_selected` controls the
 highlighted lettering, and the [selection image](backgrounds/browse_selection.png)
 controls the bar itself. All four tabs share the navigation label colors. The two header PNGs supply selected and inactive halves. Keep each half repeatable.
-`player_empty` fills the area behind “No song selected”.
+[Six extra drawings](../../../specs/theme-design.md#editable-details) define the
+meter fills, dividers, spinner frames and empty screen. Use `player_empty`
+and `progress_light` for recovery when the pictures are unavailable.
+
+Set `menu_dim`, `menu_shadow` and `hold_dim` as RRGGBBAA. For example
+`00000080` means black at roughly half opacity. Set `fade` as RRGGBB.
+The idle timer supplies its changing opacity. Classic fades through black.
 
 Choose `crisp` for Classic's narrow softened edges, `sharp` for on/off
-opacity or `smooth` for all 16 opacity levels. Repack after an edit.
+opacity or `smooth` for all 16 opacity levels. Relaunch after editing the installed INI.
 
 The player owns geometry, alignment, input and playback. Keep the
 `.def` files unchanged when designing a theme. The [packing map](icons.def)
 and [renderer](../../../specs/functions/framebuffer.md#framebuffer_icon)
-use the same coordinates. The current player loads Classic at startup.
+use the same coordinates. Classic is the default. [Dark Mode](../dark_mode/README.md) uses the same map.

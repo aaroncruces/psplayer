@@ -1,4 +1,6 @@
-# START in Now Playing, Playlist and Browse
+# START in Now Playing, Playlist, Browse and Settings
+
+[Exit](controls.md#leaving-yapmp) comes last in each top-level menu. When there is no song or folder to act on, START can still offer Exit. A second press confirms and Back restores the first menu.
 
 Press **R** from Now Playing. Leave an album highlighted and press **START**.
 Choose **Create playlist** with Cross to open the [PSP keyboard](https://github.com/pspdev/pspsdk/blob/master/src/utility/psputility_osk.h).
@@ -385,7 +387,7 @@ Never reset a test session while Sony's keyboard owns the screen.
 
 ## Function review
 
-### [`suggest_name`](../src/screens/playlist_menu.c#L91)
+### [`suggest_name`](../src/screens/playlist_menu.c#L102)
 
 Playlist 03 can sort before Playlist 2. Compare the numbers themselves so the proposed filename is still 04.
 
@@ -414,7 +416,10 @@ static void suggest_name(void) {
 
 </details>
 
-### [`open_keyboard`](../src/screens/playlist_menu.c#L117)
+### [`open_keyboard`](../src/screens/playlist_menu.c#L128)
+
+Opening the keyboard can span several frames. Start its POWER guard
+before making the request. On failure start the last 500 ms immediately.
 
 The keyboard reads its prompt and text field over many frames. The prompt holds Playlist 04 while the editable text starts empty. Release Cross first. Otherwise the same press that opened the keyboard could type its first key.
 
@@ -445,19 +450,24 @@ static void open_keyboard(void) {
         .datacount = 1, .data = &field
     };
     sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_LANGUAGE, &keyboard.base.language);
+    /* Sony prepares its own threads. Leave other startup timers alone. */
+    psp_status_guard(0, GUARD_KEYBOARD);
     /* A failed start has no dialog to poll and must never create a file. */
     if (sceUtilityOskInitStart(&keyboard) < 0) {
+        psp_status_guard(0, GUARD_KEYBOARD_READY);
         page = ERROR_MESSAGE;
         message = ui.list_failed;
         return;
     }
+    /* Successful submission still leaves setup work for later frames. */
+    starting_keyboard = 1;
     page = TYPING;
 }
 ```
 
 </details>
 
-### [`accept_name`](../src/screens/playlist_menu.c#L211)
+### [`accept_name`](../src/screens/playlist_menu.c#L227)
 
 Try Jazz.m3u. The player supplies its own suffix, so the resulting name is Jazz.m3u8. A slash would choose a different directory and is rejected.
 
@@ -515,7 +525,11 @@ static void accept_name(void) {
 
 </details>
 
-### [`playlist_menu_overlay`](../src/screens/playlist_menu.c#L265)
+### [`playlist_menu_overlay`](../src/screens/playlist_menu.c#L281)
+
+The first status past initialization starts the last 500 ms of
+protection. Clearing the pending flag keeps later frames from restarting
+the timer while you type.
 
 The keyboard gets the GPU after the list has finished drawing. Wait for the system to release the field before reading its characters.
 
@@ -527,6 +541,12 @@ void playlist_menu_overlay(void) {
     /* Ordinary screens never call the system dialog service. */
     if (page != TYPING) return;
     int status = sceUtilityOskGetStatus();
+    /* Start grace once when the keyboard is visible. An early close
+     * must also release protection if no visible frame ever arrived. */
+    if (starting_keyboard && status != PSP_UTILITY_DIALOG_INIT) {
+        psp_status_guard(0, GUARD_KEYBOARD_READY);
+        starting_keyboard = 0;
+    }
     /* During initialization and shutdown just keep swapping frames. */
     if (status == PSP_UTILITY_DIALOG_VISIBLE) sceUtilityOskUpdate(1);
     /* The firmware asks us to start closing after acceptance or cancel. */
@@ -538,7 +558,7 @@ void playlist_menu_overlay(void) {
 
 </details>
 
-### [`playlist_menu_active`](../src/screens/playlist_menu.c#L319)
+### [`playlist_menu_active`](../src/screens/playlist_menu.c#L341)
 
 An error message has no choices but still owns the buttons. This check keeps Cross from starting the row underneath.
 
@@ -553,7 +573,7 @@ int playlist_menu_active(void) {
 
 </details>
 
-### [`playlist_menu_update`](../src/screens/playlist_menu.c#L539)
+### [`playlist_menu_update`](../src/screens/playlist_menu.c#L624)
 
 In a saved mix, choice 2 opens the details. After scrolling ten lines, Back must return to choice 2. Restoring the scroll offset as the menu choice would leave no command selected.
 
@@ -631,7 +651,14 @@ int playlist_menu_update(unsigned int actions, int row, int active) {
         export_new = 0;
         /* A shortcut has its own save actions. Keep ordinary creation
          * available even when no destination file exists yet. */
-        page = row < 0 && folder_queue_current() ? QUEUE_OPTIONS : OPTIONS;
+        /* An empty player has no playlist commands. An empty Playlist
+         * tab still permits Create even if its cursor is also -1. */
+        if (row == MENU_NO_ITEM || (app_state.active_screen == AUDIO_PLAYER && !folder_queue_current()))
+            page = EXIT_ONLY;
+        else {
+            /* A queue can be opened from the player or its shortcut. */
+            page = row == -1 && folder_queue_current() ? QUEUE_OPTIONS : OPTIONS;
+        }
         /* Count once so each direction has a stable last choice. */
         if (page == QUEUE_OPTIONS && app_state.active_screen == PLAYLIST)
             destinations = destination_index(-1);
@@ -642,7 +669,11 @@ int playlist_menu_update(unsigned int actions, int row, int active) {
      * a destination picker, with the original action still highlighted. */
     if (actions & (ACTION_BACK | ACTION_CONTEXT)) {
         /* Only a fresh Back should return to an action, never execute it. */
-        if ((actions & ACTION_BACK) && page == PICK) {
+        if ((actions & ACTION_BACK) && page == CONFIRM_EXIT) {
+            page = exit_parent;
+            choice = exit_choice;
+        } else if ((actions & ACTION_BACK) && page == PICK) {
+            /* Go back to Add on the original folder or song. */
             page = root_item >= 0 ? OPTIONS : ITEM_OPTIONS;
             choice = 0;
         } else if ((actions & ACTION_BACK) && page == REPEAT_OPTIONS) {
@@ -660,22 +691,21 @@ int playlist_menu_update(unsigned int actions, int row, int active) {
         }
         return 1;
     }
+    /* Keep just six pointers on this turn's stack. On deeper pages
+     * context_rows returns zero and their own input rules take over. */
+    const char *commands[6];
+    int count = context_rows(commands);
     /* Move within the rows on this page only. A simultaneous Cross
      * cannot also approve the action under the new highlight. */
     if (actions & (ACTION_UP | ACTION_DOWN)) {
         int before = choice;
         int last = 0; /* Single action or message. Choices count from zero. */
-        /* Add and Create precede the saved file's Shuffle and Delete. */
-        if (page == OPTIONS) last = (root_item >= 0) + 2 * (target >= 0);
-        /* Remove is available inside an actual mix or the RAM shortcut. */
-        else if (page == ITEM_OPTIONS) last = (opened_list >= -1) + !picked.folder;
+        /* The first page always ends with Exit. */
+        if (count) last = count - 1;
         /* A queue adds a first choice before the files and Create. */
         else if (page == PICK) last = collections.mixes + queue_row;
         /* This picker lists existing M3U8 files only. */
         else if (page == DESTINATION) last = destinations - 1;
-        /* Only the shortcut adds Save As, optional Replace and Create. */
-        else if (page == QUEUE_OPTIONS) last = app_state.active_screen == AUDIO_PLAYER
-                                                   ? LOOP_ROW : SAVE_ROW + 1 + (destinations > 0);
         /* The three cursor rows use the exact order in RepeatMode. */
         else if (page == REPEAT_OPTIONS) last = REPEAT_ONE;
         /* Every destructive operation offers Cancel and one action. */
@@ -690,13 +720,25 @@ int playlist_menu_update(unsigned int actions, int row, int active) {
     }
     /* Shoulders, transport keys and Right cannot confirm an edit. */
     if (actions != ACTION_CONFIRM) return 0;
+    /* controls_read reports a new press only after release. Holding
+     * Cross on the first Exit cannot also accept this confirmation. */
+    if (page == CONFIRM_EXIT) {
+        psp_request_exit();
+        return 1; /* Main will leave its loop before drawing again. */
+    }
+    /* Handle Exit before any shorter menu interprets this index as
+     * Remove, Delete or another command that happens to be absent. */
+    if (count && choice == count - 1) {
+        playlist_menu_exit();
+        return 1;
+    }
     /* Acknowledge an error without issuing the failed operation again. */
     if (page == ERROR_MESSAGE) {
         page = CLOSED;
         return 1;
     }
     /* Add comes first, then Remove only in editable lists. Information
-     * is always last on a song and never offered for a whole directory. */
+     * precedes Exit on a song and is never offered for a whole directory. */
     if (page == ITEM_OPTIONS && !picked.folder && choice == 1 + (opened_list >= -1)) {
         page = file_worker_inspect(song) ? READING_INFO : ERROR_MESSAGE;
         message = ui.info_error;
@@ -873,7 +915,7 @@ int playlist_menu_update(unsigned int actions, int row, int active) {
 
 </details>
 
-### [`playlist_menu_finish`](../src/screens/playlist_menu.c#L852)
+### [`playlist_menu_finish`](../src/screens/playlist_menu.c#L959)
 
 The worker can reject a duplicate. Only the proposed name is released on that path. The original playlist and highlight survive.
 
@@ -932,7 +974,7 @@ int playlist_menu_finish(int result, int row) {
 
 </details>
 
-### [`playlist_menu_render`](../src/screens/playlist_menu.c#L913)
+### [`playlist_menu_render`](../src/screens/playlist_menu.c#L1020)
 
 Seven detail lines and six action slots share the same panel. The detail branch advances y and skips the action drawing code. Without that skip, the seventh line would read past the six pointers.
 
@@ -962,38 +1004,23 @@ void playlist_menu_render(void) {
     int count = target < 0 ? 1 : 2;
     char caption[44] = ""; /* 43 seven-pixel cells fit inside the 328-pixel panel. */
     const char *note = NULL;
-    /* Actions form a flat menu. A filename belongs only to a destructive
-     * confirmation, where the exact destination matters. */
-    if (page == ITEM_OPTIONS || page == OPTIONS) {
-        count = 0;
-        /* Name the song menu correctly even when browsing with no mixes. */
+    /* Use exactly the choices that the cursor can reach. Even an
+     * empty player can open a one-line menu without a queue. */
+    int commands = context_rows(rows);
+    /* A positive count identifies a first-level menu. */
+    if (commands) {
+        count = commands;
+        /* Use the title of the screen that supplied these commands. */
         if (page == ITEM_OPTIONS && !picked.folder) title = ui.song_options;
-        /* Even an empty library still offers creation on its root. */
-        if (page == ITEM_OPTIONS || root_item >= 0) rows[count++] = ui.add_to_list;
-        /* Membership comes from the open list, never a library search. */
-        if (page == ITEM_OPTIONS && opened_list >= -1) rows[count++] = ui.remove_song;
-        /* Folders offer bulk actions only. Song information reads one file. */
-        if (page == ITEM_OPTIONS && !picked.folder) rows[count++] = ui.song_info;
-        /* Only the root needs a separate empty Create command. */
-        if (page == OPTIONS) rows[count++] = ui.create_list;
-        /* Albums never offer an operation that changes their order. */
-        if (target >= 0) {
-            rows[count++] = ui.shuffle;
-            rows[count++] = ui.delete_list;
-        }
-    } else if (page == QUEUE_OPTIONS) {
-        /* The special shortcut saves its independent order instead of adding itself. */
-        title = ui.now_playing;
-        rows[SHUFFLE_ROW] = ui.shuffle;
-        rows[LOOP_ROW] = ui.repeat;
-        count = SAVE_ROW; /* Two actions on the player itself. */
-        /* Explicit file commands stay on the Playlist shortcut. */
-        if (app_state.active_screen == PLAYLIST) {
-            rows[count++] = ui.save_new;
-            /* Do not offer an empty replacement picker. */
-            if (destinations) rows[count++] = ui.save_existing;
-            rows[count++] = ui.create_list;
-        }
+        /* Both queue shortcuts use the Now Playing title. */
+        else if (page == QUEUE_OPTIONS) title = ui.now_playing;
+        /* Exit alone needs a title that also works in Settings. */
+        else if (page == EXIT_ONLY) title = ui.menu;
+    } else if (page == CONFIRM_EXIT) {
+        /* The footer already shows Back. Only Exit needs a row. */
+        title = ui.exit_question;
+        rows[0] = ui.exit;
+        count = 1;
     } else if (page == REPEAT_OPTIONS) {
         /* Using the mode as the row index keeps the two menus identical.
          * For example, the third line at index 2 always repeats one song. */
@@ -1083,8 +1110,11 @@ void playlist_menu_render(void) {
      */
     int height = 56 + (caption[0] ? 24 : 0) + (note ? 24 : 0) + 24 * count;
     int top = (272 - height) / 2;
-    framebuffer_fill_rect(0, 0, 480, 272, 0x80000000);
-    framebuffer_fill_rect(78, top + 3, 328, height, 0x50000000);
+    /* The whole tab dims first. The smaller shadow starts two pixels
+     * to the right and three below the panel. Each theme supplies both
+     * the color and opacity for these two layers in its palette. */
+    framebuffer_fill_rect(0, 0, 480, 272, theme_colors[COLOR_MENU_DIM]);
+    framebuffer_fill_rect(78, top + 3, 328, height, theme_colors[COLOR_MENU_SHADOW]);
     /* The 328-pixel strips meet edge to edge. Only a missing menu
      * sheet needs a solid panel under the labels and a two-pixel rule. */
     int themed = framebuffer_background(BACKGROUND_MENU_HEADER, 76, top);
@@ -1127,7 +1157,7 @@ void playlist_menu_render(void) {
             if (themed) framebuffer_background(heading ? BACKGROUND_MENU_DETAIL : BACKGROUND_MENU_NORMAL, 76, y);
             /* A wrapped value has its label only on the first line. */
             if (lines[index].label) framebuffer_text(90, y + 8, lines[index].label, heading ? blue : muted);
-            framebuffer_text(209, y + 8, lines[index].value, ink);
+            framebuffer_music(209, y + 8, lines[index].value, INFO_WIDTH, ink, 0);
             y += 24;
             /* Do not index the six choice slots with the seventh line. */
             continue;
@@ -1165,7 +1195,7 @@ void playlist_menu_render(void) {
 
 </details>
 
-### [`collections_path`](../src/files/collections.c#L562)
+### [`collections_path`](../src/files/collections.c#L576)
 
 With two mixes, row 2 maps to album slot 0. The first mix occupies slot 1022. Both groups reuse the same array.
 
@@ -1181,7 +1211,7 @@ const char *collections_path(int row) {
 
 </details>
 
-### [`collections_reserve`](../src/files/collections.c#L577)
+### [`collections_reserve`](../src/files/collections.c#L591)
 
 Set aside the filename before asking for a write. A full catalog therefore cannot create an invisible file.
 
@@ -1207,7 +1237,7 @@ char *collections_reserve(const char *name) {
 
 </details>
 
-### [`collections_commit`](../src/files/collections.c#L603)
+### [`collections_commit`](../src/files/collections.c#L617)
 
 Insert B between A and C. Only A slides left. The artwork worker can still use every original album slot.
 
@@ -1249,7 +1279,7 @@ int collections_commit(char *path, int row) {
 
 </details>
 
-### [`write_playlist`](../src/files/file_worker.c#L349)
+### [`write_playlist`](../src/files/file_worker.c#L389)
 
 A new file gets eight bytes including the newline. A short write closes the file and removes the incomplete creation.
 
@@ -1324,7 +1354,7 @@ static int write_playlist(void) {
 
 </details>
 
-### [`file_worker_edit`](../src/files/file_worker.c#L534)
+### [`file_worker_edit`](../src/files/file_worker.c#L652)
 
 The path stays alive until the worker replies. A second operation cannot take its place while the card is busy.
 
@@ -1347,15 +1377,15 @@ int file_worker_edit(PlaylistRequest request) {
     /* The last song could have ended while the keyboard was open. */
     if ((kind == PLAYLIST_COPY || kind == PLAYLIST_REPLACE) && !request.queue) return 0;
     edit = request;
-    /* Let an expensive JPEG yield to the requested file change. */
-    if (active == FILE_ART || active == FILE_LIBRARY) atomic_store(&cancelled, 1);
+    /* A long checksum or image read can resume after the playlist edit. */
+    if (active == FILE_ART || active == FILE_THEME || active == FILE_LIBRARY || active == FILE_VERIFY) atomic_store(&cancelled, 1);
     return 1;
 }
 ```
 
 </details>
 
-### [`file_browser_edit_done`](../src/screens/file_browser_screen.c#L943)
+### [`file_browser_edit_done`](../src/screens/file_browser_screen.c#L961)
 
 Deleting the last mix may remove both headings. Fit the highlight using the new line numbers before drawing again.
 
@@ -1375,7 +1405,7 @@ void file_browser_edit_done(int result) {
 
 </details>
 
-### [`file_browser_idle_allowed`](../src/screens/file_browser_screen.c#L235)
+### [`file_browser_idle_allowed`](../src/screens/file_browser_screen.c#L240)
 
 Leave an album open in Browse, then switch to the Playlist root. Only the visible tab can say whether the listener is inside a list.
 
@@ -1398,7 +1428,7 @@ int file_browser_idle_allowed(void) {
 
 </details>
 
-### [`playlist_menu_typing`](../src/screens/playlist_menu.c#L332)
+### [`playlist_menu_typing`](../src/screens/playlist_menu.c#L354)
 
 The PSP draws white keys over the frame. Give it a dark surface every turn, even when no keys are pressed. After shutdown the next player reading belongs to the menu.
 
@@ -1413,7 +1443,7 @@ int playlist_menu_typing(void) {
 
 </details>
 
-### [`submit_edit`](../src/screens/playlist_menu.c#L161)
+### [`submit_edit`](../src/screens/playlist_menu.c#L177)
 
 Jazz must have a catalog slot before the worker creates a file. Delete uses an existing slot, so the menu lends its path until the worker replies.
 
@@ -1466,7 +1496,7 @@ static void submit_edit(PlaylistEdit edit, const char *name) {
 
 </details>
 
-### [`next_mix_song`](../src/files/collections.c#L704)
+### [`next_mix_song`](../src/files/collections.c#L718)
 
 Count the same songs that the screen can open. A missing file can take a line in the text but takes no numbered row.
 
@@ -1533,7 +1563,7 @@ static AudioFormat next_mix_song(FILE *file, const char *mix, char *path,
 
 </details>
 
-### [`collections_append`](../src/files/collections.c#L812)
+### [`collections_append`](../src/files/collections.c#L826)
 
 Save Eve/B.mp3 into Mixes/Walk.m3u. One slash in Mixes/Walk.m3u contributes one parent step, so the player writes ../Eve/B.mp3. A second save adds a second line.
 
@@ -1579,7 +1609,7 @@ close_file:
 
 </details>
 
-### [`playlist_menu_song`](../src/screens/playlist_menu.c#L288)
+### [`playlist_menu_song`](../src/screens/playlist_menu.c#L310)
 
 Highlight B.mp3 from a mix while A.mp3 plays. The menu copies B’s full path immediately. Even if A ends while you decide, Cross still saves B.
 
@@ -1615,7 +1645,7 @@ int playlist_menu_song(const MusicFolder *listing, int row, int source) {
 
 </details>
 
-### [`private_order`](../src/audio/folder_queue.c#L405)
+### [`private_order`](../src/audio/folder_queue.c#L440)
 
 Start with a directory and two songs. The first edit copies only the two songs into separate storage. The second edit can use it directly.
 
@@ -1659,7 +1689,7 @@ static int private_order(void) {
 
 </details>
 
-### [`folder_queue_add_local`](../src/audio/folder_queue.c#L448)
+### [`folder_queue_add_local`](../src/audio/folder_queue.c#L483)
 
 Starting at song 2 of 2, append a track from Live. The total becomes 3 but the current song and its elapsed time stay the same.
 
@@ -1691,7 +1721,7 @@ int folder_queue_add_local(const char *path, const MusicEntry *entry) {
 
 </details>
 
-### [`destination_index`](../src/screens/playlist_menu.c#L345)
+### [`destination_index`](../src/screens/playlist_menu.c#L367)
 
 If A.m3u comes first, B.m3u8 is still choice zero for Replace. The returned index points to B.
 
@@ -1717,7 +1747,7 @@ static int destination_index(int wanted) {
 
 </details>
 
-### [`file_browser_sync_queue`](../src/screens/file_browser_screen.c#L981)
+### [`file_browser_sync_queue`](../src/screens/file_browser_screen.c#L999)
 
 Switch from Browse back to the open shortcut. It must use the new private rows even if Browse still shows the original album.
 
@@ -1740,7 +1770,7 @@ void file_browser_sync_queue(void) {
 
 </details>
 
-### [`file_browser_refresh_mix`](../src/screens/file_browser_screen.c#L1001)
+### [`file_browser_refresh_mix`](../src/screens/file_browser_screen.c#L1019)
 
 A confirmed append to Walk refreshes the saved list view. The running queue remains on its protected rows.
 
@@ -1759,7 +1789,7 @@ void file_browser_refresh_mix(const char *path) {
 
 </details>
 
-### [`session_music_path`](../src/state/session.c#L106)
+### [`session_music_path`](../src/state/session.c#L107)
 
 Try MUSIC2 and MUSIC/../other. The root check rejects the first and the component check rejects the second.
 
@@ -1792,7 +1822,7 @@ int session_music_path(const char *path) {
 
 </details>
 
-### [`format_mix_line`](../src/files/collections.c#L772)
+### [`format_mix_line`](../src/files/collections.c#L786)
 
 If a folder starts with #, the added ./ prevents the whole path from being mistaken for a comment.
 
@@ -1831,7 +1861,7 @@ static int format_mix_line(char *line, const char *mix, const char *song, int se
 
 </details>
 
-### [`collections_export`](../src/files/collections.c#L1101)
+### [`collections_export`](../src/files/collections.c#L1115)
 
 A failed write affects the temporary copy. Only the closed file can replace the old playlist. A backup protects the original during the two renames.
 
@@ -1897,7 +1927,7 @@ discard:
 
 </details>
 
-### [`copy_prefix`](../src/files/collections.c#L908)
+### [`copy_prefix`](../src/files/collections.c#L922)
 
 Try a saved mix with 120 rows. A nine-song addition fails at 129. Removing row 2 instead copies everything except its path and any immediately preceding EXTINF line.
 
@@ -1965,7 +1995,7 @@ close_input:
 
 </details>
 
-### [`folder_queue_extend`](../src/audio/folder_queue.c#L479)
+### [`folder_queue_extend`](../src/audio/folder_queue.c#L514)
 
 In a two-song queue, three incoming songs occupy slots 2, 3 and 4. The parent pointers move to the queue so cleaning up the scan cannot erase the album names.
 
@@ -2005,7 +2035,7 @@ int folder_queue_extend(MusicFolder *group) {
 
 </details>
 
-### [`folder_queue_remove`](../src/audio/folder_queue.c#L518)
+### [`folder_queue_remove`](../src/audio/folder_queue.c#L553)
 
 Play B in A, B, A. Remove the first A to keep B playing at position 1. Remove B instead to hear the last A. The caller handles the end if no successor exists.
 
@@ -2046,7 +2076,7 @@ int folder_queue_remove(int row) {
 
 </details>
 
-### [`swap_songs`](../src/audio/folder_queue.c#L557)
+### [`swap_songs`](../src/audio/folder_queue.c#L592)
 
 Suppose Eve and Live both have 01.mp3. Swap the parent pointers together with the names and badges. Otherwise the picture could still identify Eve after the song moved to Live.
 
@@ -2066,7 +2096,7 @@ static void swap_songs(int a, int b) {
 
 </details>
 
-### [`folder_queue_shuffle`](../src/audio/folder_queue.c#L576)
+### [`folder_queue_shuffle`](../src/audio/folder_queue.c#L611)
 
 With B paused in A, B, C, D, exchange rows 0 and 1 first. The next draw picks the last song from A, C and D. B remains at the front with the same decoder and clock. If the copy fails, the original list stays active.
 
@@ -2094,7 +2124,7 @@ int folder_queue_shuffle(unsigned int seed) {
 
 </details>
 
-### [`copy_range`](../src/files/collections.c#L977)
+### [`copy_range`](../src/files/collections.c#L991)
 
 For the range from byte 8 up to 18, copy exactly ten bytes. The next caller can start at 18 without duplicating the last byte of a song name.
 
@@ -2123,7 +2153,7 @@ static int copy_range(FILE *input, int fd, long start, long end) {
 
 </details>
 
-### [`shuffle_mix`](../src/files/collections.c#L1008)
+### [`shuffle_mix`](../src/files/collections.c#L1022)
 
 Try two tracks, one with a title above its path and one without a final newline. The title moves with its song. The separator stays between the two slots. If there is only one playable path, the installation stops before any rename.
 
@@ -2216,7 +2246,7 @@ close_mix:
 
 </details>
 
-### [`checkShuffle`](../tests/ppsspp-navigation.mjs#L1932)
+### [`checkShuffle`](../tests/ppsspp-navigation.mjs#L2088)
 
 A saved list can change while its original songs play independently. The test compares exact bytes after Cancel and after each save. A second launch starts on the shuffled tone, plays the last short clip and checks for the tone again.
 The third launch checks the Spanish menu, cancels an edit, skips to a
@@ -2237,9 +2267,9 @@ async function checkShuffle() {
     await delay(500);
     if (single) {
         assert.match(before, /^loop=one$/m);
-        await capture('repeatOnePlayer', '4944287b05a826107a801086799bf38521c74acc981871538a18766549e91612');
+        await capture('repeatOnePlayer', 'fba5df9c97612f1bc05a3820f2ac654fd304f888030cae08b970367560cd9ea2');
         for (const key of ['start', 'down', 'cross']) await press(key);
-        await capture('repeatSpanish', '7b099ad72f03f7ae97f417b7851256c441ab2f0af9b873511749c86df979cf2d');
+        await capture('repeatSpanish', 'ec183be003eb61b0418a93be7e5ea82f6d8f0469faf46be70fa9b5c5c569f6ef');
         // Preview Off, then cancel back to the parent without applying it.
         for (const key of ['up', 'up', 'circle', 'start', 'cross', 'right']) await press(key);
         // Moving off the tone releases it once. Wait for two more clean
@@ -2277,7 +2307,7 @@ async function checkShuffle() {
     } else {
         // The restored shortcut is first. Its final song lasts at most six seconds.
         await press('rtrigger');
-        await capture('restoredLoop', 'abb5c8eeba6e1cdc7c16a726f1ffe6d4969f600be685ca4b901480c182abaebe');
+        await capture('restoredLoop', 'b26b41a6eaa6d64e61bf4f60872c6e021a5b61cb42b0f2c0e11c7da51a21a177');
         for (const key of ['up', 'cross', 'down', 'down', 'down', 'cross']) await press(key);
         for (let i = 0; i < 150 && !releases(); ++i) await delay(100);
         await delay(350);
@@ -2289,7 +2319,7 @@ async function checkShuffle() {
         await press('cross');
         await capture('repeatOneHeading', null, true);
     }
-    await request('input.buttons.send', {buttons: {select: true}});
+    await exitFromMenu();
     for (let i = 0; i < 100 && !log().includes('sceKernelExitGame('); ++i) await delay(50);
     assert.match(log(), /sceKernelExitGame\(/);
     const after = readFileSync(bookmark, 'utf8');
@@ -2300,6 +2330,71 @@ async function checkShuffle() {
     assert.deepEqual(paths(after).sort(), paths(before).sort());
     if (restored) assert.deepEqual(paths(before), paths(after));
     console.log('PASS', process.argv[3], 'queue order, playback and independent saves');
+}
+```
+
+</details>
+
+### [`context_rows`](../src/screens/playlist_menu.c#L562)
+
+On a song in Browse count Add, Information and Exit. Inside a saved playlist count Remove too. Drawing and navigation ask the same function for these labels so their last row always agrees.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static int context_rows(const char **rows) {
+    int count = 0; /* Next free slot in the caller's temporary array. */
+    if (page == ITEM_OPTIONS || page == OPTIONS) {
+        /* Even an empty library still offers creation on its root. */
+        if (page == ITEM_OPTIONS || root_item >= 0) rows[count++] = ui.add_to_list;
+        /* Membership comes from the open list, never a library search. */
+        if (page == ITEM_OPTIONS && opened_list >= -1) rows[count++] = ui.remove_song;
+        /* Folders offer bulk actions only. Song information reads one file. */
+        if (page == ITEM_OPTIONS && !picked.folder) rows[count++] = ui.song_info;
+        /* Only the root needs a separate empty Create command. */
+        if (page == OPTIONS) rows[count++] = ui.create_list;
+        /* Albums never offer an operation that changes their order. */
+        if (target >= 0) {
+            rows[count++] = ui.shuffle;
+            rows[count++] = ui.delete_list;
+        }
+    } else if (page == QUEUE_OPTIONS) {
+        /* The special shortcut saves its independent order instead of adding itself. */
+        rows[SHUFFLE_ROW] = ui.shuffle;
+        rows[LOOP_ROW] = ui.repeat;
+        count = SAVE_ROW; /* Two actions on the player itself. */
+        /* Explicit file commands stay on the Playlist shortcut. */
+        if (app_state.active_screen == PLAYLIST) {
+            rows[count++] = ui.save_new;
+            /* Do not offer an empty replacement picker. */
+            if (destinations) rows[count++] = ui.save_existing;
+            rows[count++] = ui.create_list;
+        }
+    } else if (page != EXIT_ONLY) {
+        /* A picker or confirmation must never acquire another Exit. */
+        return 0;
+    }
+    rows[count++] = ui.exit;
+    return count; /* The last valid index is one less than this number. */
+}
+```
+
+</details>
+
+### [`playlist_menu_exit`](../src/screens/playlist_menu.c#L605)
+
+Try Back at the second Exit. The saved parent restores the highlighted command. Opening directly from Settings records CLOSED, so Back reveals Settings without losing its cursor.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+void playlist_menu_exit(void) {
+    exit_parent = page;
+    exit_choice = choice;
+    page = CONFIRM_EXIT;
+    choice = 0; /* The only selectable row is Exit. */
 }
 ```
 

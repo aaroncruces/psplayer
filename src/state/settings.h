@@ -7,10 +7,17 @@
  * Call settings_save_display(), settings_save_hold() and settings_save_playback() on exit, even if the listener never
  * opened Settings. An unchanged choice costs no write to the card.
  *
- * The older theme preference stays separate. Ask getActiveThemeName() for the
- * current name. If the settings file was missing or contained a name we
- * cannot use, the getter still supplies a built-in choice. The returned name
- * lives in settings.c and should be left unchanged.
+ * The background worker calls settings_check() during the startup
+ * walk and on Force rebuild cache. It only reports a filename. An
+ * unsaved menu choice stays in effect even if the old file is broken.
+ *
+ * Confirm a Theme row to apply it during playback. On exit save only
+ * a successful change. A missing file leaves the last good design in place.
+ * A manual active=schwarzwalder in [theme] also works on restart.
+ * Classic is the installed default. Older files say active=default.
+ * Both spellings select the same folder without rewriting a listener's
+ * settings. getActiveThemeName() lends you that name until the next
+ * initialization. The background check still reports unknown choices.
  */
 #pragma once
 
@@ -22,9 +29,34 @@
 extern const unsigned int settings_delays[SETTINGS_DELAY_COUNT];
 
 /** Theme directory name used before reading settings and after a reset. */
-#define DEFAULT_ACTIVE_THEME "default"
+#define DEFAULT_ACTIVE_THEME "classic"
 /** Name buffer capacity, allowing 31 bytes plus the final zero. */
 #define SETTINGS_ACTIVE_THEME_MAX 32
+
+/** Keep one KiB of names. The pictures stay on disk until requested. */
+#define SETTINGS_THEME_LIMIT 32
+/** Startup fills these once, with Classic at zero. Main changes the
+ * active index only after all eight files have arrived together. */
+extern char settings_themes[SETTINGS_THEME_LIMIT][SETTINGS_ACTIVE_THEME_MAX];
+extern int settings_theme_count, settings_theme;
+
+/**
+ * @brief List installed theme directories for Settings after startup selection.
+ *
+ * Pass the folder that actually loaded. Even when a requested folder
+ * failed, Classic remains available. Call once before starting workers.
+ * @param current Borrowed installed name, copied before returning.
+ */
+void settings_list_themes(const char *current);
+
+/**
+ * @brief Save the last theme the listener actually saw on normal exit.
+ *
+ * A cancelled preview leaves settings.ini alone. Call after stopping
+ * the file worker so there can be no further change to the chosen row.
+ * @return One for success or no change, zero on a failed write.
+ */
+int settings_save_theme(void);
 
 /**
  * @brief Restore HOLD, startup mode and idle delay, then choose a safe theme name.
@@ -89,3 +121,15 @@ extern const unsigned int settings_power_ms[SETTINGS_POWER_COUNT];
  * @return One when unchanged or saved, zero if the card refused the write.
  */
 int settings_save_hold(void);
+
+/**
+ * @brief Inspect saved options or the active theme without applying edits.
+ *
+ * Pass NULL for saved preferences. Pass DEFAULT_ACTIVE_THEME before loading
+ * settings to check mandatory Classic alone. After settings load, the
+ * same call can check another folder before conversion. The
+ * worker can repeat this read without changing the selected colors.
+ * @param theme Validated directory name for theme.ini, NULL for preferences.
+ * @return Borrowed error path until the next check, otherwise NULL.
+ */
+const char *settings_check(const char *theme);

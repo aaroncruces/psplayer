@@ -5,8 +5,11 @@
  * The mp3_ names date back to the first decoder. The same calls now
  * control WAV and FLAC. These calls are for the main thread, the part of the player that reads
  * buttons and draws the screens. The sound runs separately so the buttons
- * stay responsive. Before sleep call mp3_prepare_sleep() and after
- * wake call mp3_shutdown() to release any waiting MP3 worker. Calling mp3_play() starts a request. The file may still
+ * stay responsive. Only mp3_prepare_sleep() runs in the power callback.
+ * Before shutting down for sleep, main remembers mp3_state() and
+ * mp3_seconds(). Pass both to mp3_wake() after storage returns. A
+ * paused song keeps its place in RAM without holding the decoder.
+ * Calling mp3_play() starts a request. The file may still
  * be opening when that call returns.
  *
  * For example, after Cross, the screen may read Loading. Continue calling
@@ -24,7 +27,7 @@ typedef enum playback_state {
     PLAYBACK_IDLE,      /**< Silent. The selected song can still be replayed. */
     PLAYBACK_LOADING,   /**< Opening a song. The PSP has yet to accept sound. */
     PLAYBACK_PLAYING,   /**< The PSP accepted the first block of sound. */
-    PLAYBACK_PAUSED,    /**< The sound thread waits before sending more samples. */
+    PLAYBACK_PAUSED,    /**< Silent with a live worker or a saved place after sleep. */
     PLAYBACK_FINISHED,  /**< The song reached the end. Main may start the next song. */
     PLAYBACK_ERROR      /**< The player could not open, read or play this file. */
 } PlaybackState;
@@ -37,7 +40,7 @@ typedef enum playback_state {
  * Check mp3_state() on later turns for Playing or Error. A missing or
  * overlong name also cancels the old request.
  *
- * @param second Optional decoder offset in seconds. Queue and wake pass zero.
+ * @param second Decoder offset in seconds. Fresh queue selections pass zero.
  * @param path Full PSP path or filename relative to the directory where main
  *        is running.
  */
@@ -48,7 +51,8 @@ void mp3_play(const char *path, unsigned int second);
  *
  * Call once for each new press. Calling this on every reading of a held
  * button would repeatedly pause and resume. A little sound already sent to
- * the speakers can finish after pressing Pause. The other playback states
+ * the speakers can finish after pressing Pause. After system sleep,
+ * Play reopens a paused song at its saved second. The other playback states
  * ignore this request.
  */
 void mp3_toggle_pause(void);
@@ -73,24 +77,38 @@ void mp3_stop(void);
 void mp3_update(void);
 
 /**
- * @brief Ask the worker to finish output and close its file for sleep.
+ * @brief Signal the current song to close without waiting for the screen.
  *
- * Main calls this once before acknowledging sleep. A native MP3 can
- * keep the decoder until wake. Other formats close normally. A slow
- * worker still owns its signals after the half-second wait. Always call
- * mp3_shutdown() on wake or exit, even for a paused song.
+ * Call only from the power callback for an actual sleep request. This
+ * can interrupt a paused song but leaves its displayed state alone so
+ * main knows to wake silently. If there is no worker yet, main still
+ * catches a late start with mp3_shutdown().
  */
 void mp3_prepare_sleep(void);
 
 /**
- * @brief Let the song close after system sleep or on application exit.
+ * @brief Stop audio and wait up to half a second for the worker to end.
  *
- * A parked MP3 worker receives Stop and can finish cleanup. This call
- * clears the clock and waits up to half a second. After wake, keep calling
- * mp3_update() so a slow worker can finish before its replacement starts.
- * Use mp3_stop() for an ordinary button press so browsing stays responsive.
+ * Main calls this before acknowledging sleep, even if the song looks
+ * stopped. A previous Stop can still be closing a file. On wake call
+ * again to collect a slow worker, then keep polling mp3_update(). For
+ * ordinary button presses use mp3_stop() so browsing stays responsive.
+ * @return One when the worker ended and its services are free, zero to skip manual sleep.
  */
-void mp3_shutdown(void);
+int mp3_shutdown(void);
+
+/**
+ * @brief Restore the song and its elapsed time after system sleep.
+ *
+ * Keep the current selection unchanged between shutdown and this call.
+ * Pass the status and clock read before shutdown. For example, Paused
+ * at 42 will show 00:42 silently until the next Play. Playing at 42
+ * reopens the same file immediately. Idle never starts a song.
+ *
+ * @param before Playback state seen before the first sleep notice was handled.
+ * @param second Whole seconds sent to the PSP before stopping.
+ */
+void mp3_wake(PlaybackState before, unsigned int second);
 
 /**
  * @brief Read the playback status that the screens should use.

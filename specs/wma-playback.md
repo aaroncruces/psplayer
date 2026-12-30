@@ -79,7 +79,7 @@ packet into the other row lets the last block finish undisturbed.
 
 ## Functions in the WMA module
 
-### [`wma_bytes`](../src/codecs/wma.c#L65)
+### [`wma_bytes`](../src/modules/codecs/wma.c#L65)
 
 The file stays open across calls. Asking for 743 bytes and receiving 100 reports 100 to the parser, so a short read never becomes a complete packet by accident.
 
@@ -96,7 +96,7 @@ static int wma_bytes(void *owner, void *data, SceSize bytes) {
 
 </details>
 
-### [`wma_seek`](../src/codecs/wma.c#L83)
+### [`wma_seek`](../src/modules/codecs/wma.c#L83)
 
 The parser gives us byte positions. A negative offset can be valid when counting from the end. A negative result from the driver means the jump failed.
 
@@ -114,7 +114,7 @@ static SceOff wma_seek(void *owner, void *unused, SceOff offset, int origin) {
 
 </details>
 
-### [`wma_close`](../src/codecs/wma.c#L99)
+### [`wma_close`](../src/modules/codecs/wma.c#L99)
 
 Closing the file and returning decoder memory are separate steps. If the firmware refuses a release, the flag remains set for the next stop attempt.
 
@@ -136,7 +136,7 @@ static int wma_close(void) {
 
 </details>
 
-### [`wma_fill`](../src/codecs/wma.c#L120)
+### [`wma_fill`](../src/modules/codecs/wma.c#L120)
 
 Follow a new song through two empty decoder results. The third result can finally put 8,192 bytes into row A. An early parser stop with minutes left is a failure.
 
@@ -185,7 +185,7 @@ static int wma_fill(void) {
 
 </details>
 
-### [`wma_read`](../src/codecs/wma.c#L168)
+### [`wma_read`](../src/modules/codecs/wma.c#L168)
 
 One packet can feed two speaker writes. Pair 1,024 begins at short index 2,048. The second call returns that address in the same row. Only the following packet needs row B.
 
@@ -218,7 +218,7 @@ static int wma_read(int16_t **samples) {
 
 </details>
 
-### [`wma_open`](../src/codecs/wma.c#L201)
+### [`wma_open`](../src/modules/codecs/wma.c#L201)
 
 A resume at second 25 asks the ASF parser for 25,000 milliseconds. Check the reported speed against the selected file before reserving memory. The worker keeps the speaker clock at that speed.
 
@@ -270,7 +270,7 @@ static int wma_open(const WmaLink *song) {
 
 </details>
 
-### [`module_start`](../src/codecs/wma.c#L252)
+### [`module_start`](../src/modules/codecs/wma.c#L252)
 
 The loader copies the startup message. The pointer inside it still names a slot in the player. A rejected header or failed decoder setup leaves that slot empty.
 
@@ -296,7 +296,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`module_stop`](../src/codecs/wma.c#L277)
+### [`module_stop`](../src/modules/codecs/wma.c#L277)
 
 After the output channel drains, a stop returns special decoder memory. Only an accepted stop lets the player unload the module containing both sample rows.
 

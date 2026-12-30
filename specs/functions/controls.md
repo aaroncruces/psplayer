@@ -2,18 +2,31 @@
 
 [Function index](README.md) · [Current bindings](../controls.md#current-player)
 
+## One key in two places
+
+A button needs a unique job only among commands available together.
+Try assigning Cross to Confirm in Navigation and Play in Now Playing.
+A press on a highlighted song sends only Confirm. The browser can now
+start that selection or pause it exactly once. Switch tabs and Cross
+sends Play / Pause directly. The [desktop example](#main) checks each
+reading along with the independent Square shortcut in Browse.
+
 ## Follow a swapped button
 
 Set `confirm=CIRCLE` and `back=CROSS` under `[navigation]`. At launch
 [controls_load](#controls_load) fills missing keys from the defaults,
 then [checks the entire section](#validate_controls). Omitting the second
 line would leave Circle assigned twice and bring back default navigation.
-The 21 active assignments occupy 21 bytes. They stay unchanged until exit.
+The 21 active assignments occupy 21 bytes. [Settings](../controls.md#remapping-buttons)
+can exchange two of them after a single press. One more 21-byte copy
+records the launch state for saving. A third records how the current
+list looked on entry, so the screen can mark changed rows in bold.
 
 ```mermaid
 flowchart LR
     F[controls.ini] --> V[Check both sections once]
     V --> M[Button numbers in RAM]
+    E[Settings swaps two actions] --> M
     M --> K[Find the Circle bit for Confirm]
     M --> D[Find the Circle picture for Confirm]
     K --> A[Open the album once]
@@ -59,7 +72,7 @@ tmp/check-controls
 
 ## `src/input/controls.c`
 
-### [`controls_hold_phase`](../../src/input/controls.c#L281)
+### [`controls_hold_phase`](../../src/input/controls.c#L450)
 
 Suppose HOLD is confirmed at second 20. At second 29 the picture is still dim. At 30 the display goes dark. The subtraction uses the system clock, so pausing a song has no effect on this deadline.
 
@@ -83,7 +96,7 @@ HoldPhase controls_hold_phase(HoldPhase previous, int locked, unsigned int now) 
 
 </details>
 
-### [`controls_read`](../../src/input/controls.c#L310)
+### [`controls_read`](../../src/input/controls.c#L479)
 
 Try Right on the same song in both tabs. Browse gets
 `ACTION_OPEN_FOLDER` so the [row handler](../002-folder-playback.md#file_browser_screen_update)
@@ -117,9 +130,10 @@ while the song is paused and when the dark screen polls less frequently.
 With HOLD released, START on a song opens its actions. Choose Add to
 playlist to see destinations. Saved mixes also offer Shuffle and Delete.
 Now Playing and its shortcut offer Shuffle and Repeat for the active queue.
-Settings and an empty Now Playing ignore START. Press SELECT with Cross and
-the reader returns Exit immediately. This prevents starting a song while
-closing the player. PSPLink receives control only after the app exits.
+Settings and an empty Now Playing offer Exit alone on START. With the
+defaults, SELECT plus Cross has the same effect as Cross. The [Exit
+confirmation](../controls.md#leaving-yapmp) needs a fresh press, so holding
+Cross cannot choose Exit and accept it on the next frame.
 
 Try holding Cross across two turns. On the first turn the old Cross bit is
 zero, so Confirm opens an album. On the second turn the old bit is one, and
@@ -205,20 +219,19 @@ int controls_read(InputSample *sample, int menu) {
     /* Most turns have no new press. Main can still update the indicators. */
     if (!pressed) return 1;
 
+    /* Capture before Exit, tab changes or ordinary commands. Assigning
+     * SELECT must leave the player open and assigning L must keep Settings. */
+    if (controls_listening()) {
+        sample->actions = capture_button(pressed, pad.Buttons);
+        return 1;
+    }
+
     /* A modal always borrows navigation keys, even over Now Playing.
      * Choose the section after detecting edges. Holding Circle across a
      * change of meaning cannot produce a second physical press. */
     int player = app_state.active_screen == AUDIO_PLAYER && !menu;
-    /* Exit takes precedence even if Confirm arrived at the same time.
-     * Main still gives a keyboard or menu its own complete reading. */
-    if (pressed & key_mask(player ? PLAYER_EXIT : NAV_EXIT)) {
-        sample->actions = ACTION_EXIT;
-        return 1;
-    }
-
     /* Consume the context key before a simultaneous press changes rows. */
-    if (app_state.active_screen != SETTINGS &&
-        (pressed & key_mask(player ? PLAYER_CONTEXT : NAV_CONTEXT))) {
+    if (pressed & key_mask(player ? PLAYER_CONTEXT : NAV_CONTEXT)) {
         sample->actions = ACTION_CONTEXT;
         return 1;
     }
@@ -238,7 +251,7 @@ int controls_read(InputSample *sample, int menu) {
     /* Settings uses arrows and face buttons without changing the song.
      * Back wins over Confirm so opposite directions cannot apply a
      * pending choice. Limit each reading to a single menu action. */
-    if (app_state.active_screen == SETTINGS) {
+    if (app_state.active_screen == SETTINGS && !menu) {
         /* Both Parent and Back cancel the current preview. */
         if (pressed & (key_mask(NAV_BACK) | key_mask(NAV_PARENT))) sample->actions = ACTION_BACK;
         /* Open Folder and Confirm both choose the highlighted row here. */
@@ -302,7 +315,7 @@ int controls_read(InputSample *sample, int menu) {
 
 ## `tests/check-controls.c`
 
-### [`sceCtrlReadBufferPositive`](../../tests/check-controls.c#L57)
+### [`sceCtrlReadBufferPositive`](../../tests/check-controls.c#L82)
 
 The desktop test supplies this function under the name of the PSP's
 controller call. Setting the result to zero or to a negative value lets us
@@ -325,7 +338,7 @@ int sceCtrlReadBufferPositive(SceCtrlData *pad, int count) {
 
 </details>
 
-### [`expect_input`](../../tests/check-controls.c#L77)
+### [`expect_input`](../../tests/check-controls.c#L102)
 
 Think of each call as one moment in a recording of the buttons. A zero
 in the first argument releases every button. A zero in the second means
@@ -355,7 +368,7 @@ static void expect_input(unsigned int down, unsigned int actions, int hold) {
 
 </details>
 
-### [`main`](../../tests/check-controls.c#L102)
+### [`main`](../../tests/check-controls.c#L127)
 
 Holding Right while opening a folder should yield Open Folder once, then no action.
 Read two neighboring calls together. Unlock with SELECT held and then
@@ -396,7 +409,7 @@ int main(void) {
     expect_input(PSP_CTRL_UP, ACTION_UP, 0);
     expect_input(PSP_CTRL_DOWN, ACTION_DOWN, 0);
     expect_input(PSP_CTRL_CROSS, ACTION_CONFIRM, 0);
-    expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
+    expect_input(PSP_CTRL_SELECT, 0, 0);
     expect_input(PSP_CTRL_LTRIGGER, ACTION_TAB_LEFT, 0);
     app_state.active_screen = FILE_BROWSER;
     /* START asks Browse for song options. It must never close the player.
@@ -409,7 +422,7 @@ int main(void) {
     assert(controls_read(&menu, 1) && menu.actions == ACTION_DOWN);
     buttons = PSP_CTRL_CROSS;
     assert(controls_read(&menu, 1) && menu.actions == ACTION_CONFIRM);
-    expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
+    expect_input(PSP_CTRL_SELECT, 0, 0);
     expect_input(0, 0, 0);
 
     /* Even before choosing a song, L moves to Playlist.
@@ -501,7 +514,7 @@ int main(void) {
 
     /* Start 30 ms before wrap. At 29,999 after wrap only 59,999 us
      * have passed. Keep SELECT down through wake, then use a fresh
-     * Cross immediately. Only a later new SELECT should request exit. */
+     * Cross immediately. SELECT alone stays idle after release. */
     clock_us = 0u - 30000u;
     expect_input(0, 0, 1);
     clock_us = 29999;
@@ -512,7 +525,7 @@ int main(void) {
     assert(app_state.hold == HOLD_OPEN);
     expect_input(PSP_CTRL_SELECT | PSP_CTRL_CROSS, ACTION_PLAY_PAUSE, 0);
     expect_input(0, 0, 0);
-    expect_input(PSP_CTRL_SELECT, ACTION_EXIT, 0);
+    expect_input(PSP_CTRL_SELECT, 0, 0);
     expect_input(0, 0, 0);
 
     /* Start one second before the 32-bit counter wraps. Release early,
@@ -527,7 +540,7 @@ int main(void) {
     assert(controls_hold_phase(HOLD_DARK, 0, start) == HOLD_OPEN);
 
     /* Now Playing picks only one request. Check each priority as well as
-     * the buttons that do nothing here. SELECT wins on every screen. */
+     * the buttons that do nothing here. SELECT is free by default. */
     expect_input(PSP_CTRL_CROSS, ACTION_PLAY_PAUSE, 0);
     expect_input(PSP_CTRL_TRIANGLE | PSP_CTRL_DOWN, 0, 0);
     expect_input(PSP_CTRL_SQUARE | PSP_CTRL_CROSS, ACTION_STOP, 0);
@@ -535,9 +548,9 @@ int main(void) {
     expect_input(PSP_CTRL_CIRCLE | PSP_CTRL_SQUARE, ACTION_BACK, 0);
     expect_input(PSP_CTRL_RIGHT, ACTION_NEXT, 0);
     expect_input(PSP_CTRL_LTRIGGER, ACTION_TAB_LEFT, 0);
-    /* START requests queue options here. SELECT still wins over Play. */
+    /* START requests queue options here. SELECT leaves Play alone. */
     expect_input(PSP_CTRL_START, ACTION_CONTEXT, 0);
-    expect_input(PSP_CTRL_SELECT | PSP_CTRL_CROSS, ACTION_EXIT, 0);
+    expect_input(PSP_CTRL_SELECT | PSP_CTRL_CROSS, ACTION_PLAY_PAUSE, 0);
     /* Releasing SELECT resets the timer once. The Memory Stick
      * presence bit stays on, so it must not count as another press. */
     InputSample quiet;
@@ -609,8 +622,8 @@ int main(void) {
      * but a menu covering that player should confirm with Circle. */
     FILE *mapping = fopen("store/controls.ini", "w");
     assert(mapping);
-    fputs("[navigation]\r\nconfirm = circle ; accept\r\nback=CROSS\r\n"
-          "[now_playing]\nplay_pause=SQUARE\nstop=CROSS", mapping);
+    fputs("[navigation]\r\nexit=SELECT\r\nconfirm = circle ; accept\r\nback=CROSS\r\n"
+          "[now_playing]\nexit=SELECT\nplay_pause=SQUARE\nstop=CROSS", mapping);
     assert(fclose(mapping) == 0);
     controls_load();
     app_state.active_screen = AUDIO_PLAYER;
@@ -623,6 +636,64 @@ int main(void) {
     assert(controls_button(PLAYER_PLAY_PAUSE) == BUTTON_SQUARE);
     /* Crossing the menu boundary while holding Circle must not go Back. */
     expect_input(PSP_CTRL_CIRCLE, 0, 0);
+    /* The current map has Play on Square and Stop on Cross. Capture
+     * must ignore the opener, a chord, and the release of half a chord. */
+    app_state.active_screen = SETTINGS;
+    controls_listen(PLAYER_PLAY_PAUSE);
+    expect_input(PSP_CTRL_CIRCLE, 0, 0);
+    expect_input(0, 0, 0);
+    expect_input(PSP_CTRL_SELECT | PSP_CTRL_CROSS, 0, 0);
+    expect_input(PSP_CTRL_SELECT, 0, 0);
+    expect_input(0, 0, 0);
+    assert(controls_listening());
+    expect_input(PSP_CTRL_CROSS, ACTION_REMAPPED, 0);
+    assert(!controls_listening());
+    assert(controls_button(PLAYER_STOP) == BUTTON_SQUARE);
+    assert(controls_button(NAV_BACK) == BUTTON_CROSS);
+    /* The same key cancels. An unused Triangle instead moves the action
+     * without displacing Stop or changing Navigation's Triangle. */
+    controls_listen(PLAYER_PLAY_PAUSE);
+    expect_input(0, 0, 0);
+    expect_input(PSP_CTRL_CROSS, ACTION_KEPT, 0);
+    controls_listen(PLAYER_PLAY_PAUSE);
+    expect_input(PSP_CTRL_TRIANGLE, ACTION_REMAPPED, 0);
+    assert(controls_button(PLAYER_STOP) == BUTTON_SQUARE);
+    assert(controls_button(NAV_STOP) == BUTTON_TRIANGLE);
+    /* SELECT and a shoulder both belong to the prompt. No exit or tab
+     * action can leak through to main on these readings. */
+    controls_listen(PLAYER_PLAY_PAUSE);
+    expect_input(PSP_CTRL_SELECT, ACTION_REMAPPED, 0);
+    assert(controls_button(PLAYER_PLAY_PAUSE) == BUTTON_SELECT);
+    controls_listen(PLAYER_PLAY_PAUSE);
+    expect_input(PSP_CTRL_RTRIGGER, ACTION_REMAPPED, 0);
+    assert(controls_button(PLAYER_TAB_RIGHT) == BUTTON_SELECT);
+    /* Losing the second move must still leave the original usable. */
+    fail_move = 2;
+    assert(!controls_save());
+    controls_load();
+    assert(controls_button(PLAYER_PLAY_PAUSE) == BUTTON_SQUARE);
+    controls_listen(PLAYER_PLAY_PAUSE);
+    expect_input(PSP_CTRL_CROSS, ACTION_REMAPPED, 0);
+    assert(controls_save());
+    controls_load();
+    assert(controls_button(PLAYER_PLAY_PAUSE) == BUTTON_CROSS);
+    assert(controls_button(PLAYER_STOP) == BUTTON_SQUARE);
+    assert(controls_button(NAV_CONFIRM) == BUTTON_CIRCLE);
+    /* Make Cross both Confirm and Play. Binding it in Navigation must
+     * leave the player alone. A list press on a song selects the row
+     * and does not also toggle the separate current-song shortcut. */
+    controls_listen(NAV_CONFIRM);
+    expect_input(0, 0, 0);
+    expect_input(PSP_CTRL_CROSS, ACTION_REMAPPED, 0);
+    assert(controls_button(PLAYER_PLAY_PAUSE) == BUTTON_CROSS);
+    assert(controls_button(NAV_CONFIRM) == BUTTON_CROSS);
+    assert(controls_button(NAV_PLAY_PAUSE) == BUTTON_SQUARE);
+    app_state.active_screen = FILE_BROWSER;
+    expect_input(0, 0, 0);
+    expect_input(PSP_CTRL_CROSS, ACTION_CONFIRM, 0);
+    expect_input(PSP_CTRL_SQUARE, ACTION_PLAY_PAUSE, 0);
+    app_state.active_screen = AUDIO_PLAYER;
+    expect_input(PSP_CTRL_CROSS, ACTION_PLAY_PAUSE, 0);
     /* Conflict with an omitted default, bad name, duplicate role and
      * extra value all invalidate navigation while preserving playback. */
     const char *bad[] = {"confirm=CIRCLE", "stop=HOLD", "up=UP\nup=DOWN", "back=CROSS CIRCLE"};
@@ -648,7 +719,7 @@ int main(void) {
 
 </details>
 
-### [`write_controls`](../../src/input/controls.c#L112)
+### [`write_controls`](../../src/input/controls.c#L129)
 
 On the first launch the same table supplies the file and the working buttons. Try a read-only installation. Opening the new file fails, but the player already knows all 21 assignments.
 
@@ -656,11 +727,11 @@ On the first launch the same table supplies the file and the working buttons. Tr
 <summary>Read the full function</summary>
 
 ```c
-static void write_controls(void) {
+static int write_controls(const char *path, const char *mode) {
     mkdir("store", 0777); /* A directory created for other preferences is fine. */
-    FILE *file = fopen(CONTROLS_PATH, "a");
-    /* The controls already work even when the card cannot store a copy. */
-    if (!file) return;
+    FILE *file = fopen(path, mode);
+    /* A read-only card leaves the current assignments working in RAM. */
+    if (!file) return 0;
     fprintf(file, "; Swap both assignments in a section, then restart YAPMP.\n;"
                   " CROSS CIRCLE SQUARE TRIANGLE UP DOWN LEFT RIGHT L R START SELECT\n");
     /* Each role contributes one line. Write a header at each group boundary. */
@@ -669,15 +740,17 @@ static void write_controls(void) {
         if (i == NAV_CONFIRM) fputs("\n[navigation]\n", file);
         /* Repeated names such as stop now belong to the second section. */
         if (i == PLAYER_PLAY_PAUSE) fputs("\n[now_playing]\n", file);
-        fprintf(file, "%s=%s\n", roles[i].name, buttons[roles[i].standard].name);
+        fprintf(file, "%s=%s\n", roles[i].name, buttons[assigned[i]].name);
     }
-    fclose(file); /* Only the next launch needs this copy. */
+    int failed = ferror(file); /* Closing can report a second, later error. */
+    /* Always close the file before allowing a rename. */
+    return fclose(file) == 0 && !failed;
 }
 ```
 
 </details>
 
-### [`validate_controls`](../../src/input/controls.c#L140)
+### [`validate_controls`](../../src/input/controls.c#L264)
 
 Change just confirm to Circle. Back still owns Circle, so the second visit to the same bit resets navigation. Change back to Cross too and now each key has its own bit. The player section is checked separately.
 
@@ -685,117 +758,46 @@ Change just confirm to Circle. Back still owns Circle, so the second visit to th
 <summary>Read the full function</summary>
 
 ```c
-static void validate_controls(int first, int end, int invalid) {
+static int validate_controls(unsigned char *map, int first, int end, int invalid) {
     unsigned int taken = 0; /* One bit for each button already claimed here. */
     /* Stop on the first conflict or when the last assignment has passed. */
     for (int i = first; !invalid && i < end; ++i) {
-        unsigned int bit = buttons[assigned[i]].bit;
+        unsigned int bit = buttons[map[i]].bit;
         invalid = (taken & bit) != 0;
         taken |= bit;
     }
     /* Undo every edit in just this section. Keep the user's file intact. */
     if (invalid) {
         /* Restore every role through the last one, including unedited keys. */
-        for (int i = first; i < end; ++i) assigned[i] = roles[i].standard;
+        for (int i = first; i < end; ++i) map[i] = roles[i].standard;
     }
+    return !invalid; /* Report a conflict even after fixing the trial map. */
 }
 ```
 
 </details>
 
-### [`controls_load`](../../src/input/controls.c#L163)
+### [`controls_load`](../../src/input/controls.c#L407)
 
-Read “back = CROSS” from left to right. Remember where the name ends, step past spaces to find the equals sign, then end the name with a zero. Only the small button number survives reuse of the line buffer.
+[The saved map reader](../integrity.md#read_controls) handles each assignment.
+Main keeps the resolved result as its starting point. Even after a conflict
+has restored defaults in RAM, leaving the controls unchanged preserves the
+original file for repair.
 
 <details>
 <summary>Read the full function</summary>
 
 ```c
 void controls_load(void) {
-    /* Supply every missing setting before attempting any file access. */
-    for (int i = 0; i < CONTROL_ROLE_COUNT; ++i) assigned[i] = roles[i].standard;
-    FILE *file = fopen(CONTROLS_PATH, "r");
-    /* A read error on an existing card must never replace personal edits. */
-    if (!file) {
-        /* Only a missing file needs the initial copy. */
-        if (errno == ENOENT) write_controls();
-        return;
-    }
-    char line[128]; /* A normal assignment fits in 24 bytes. Allow extra spaces. */
-    int section = -1; /* Ignore other sections and text before the first header. */
-    int invalid[2] = {0}; /* Navigation and playback can fail independently. */
-    unsigned int seen = 0; /* One bit for each of the 21 roles across both groups. */
-    /* Read through the last line. Copy button numbers before reusing line. */
-    while (fgets(line, sizeof(line), file)) {
-        /* Discard a long line as a unit. A fragment must never become a key. */
-        if (!strchr(line, '\n') && !feof(file)) {
-            /* Reject only the group that contained the cut line. */
-            if (section >= 0) invalid[section] = 1;
-            /* Consume the rest until its newline or the end of the file. */
-            while (fgets(line, sizeof(line), file) && !strchr(line, '\n')) {}
-            continue;
-        }
-        /* A comment can follow a button. Strip it and the line ending first. */
-        line[strcspn(line, ";#\r\n")] = 0;
-        char *key = line + strspn(line, " \t");
-        /* Empty lines and comments do not affect the current section. */
-        if (!*key) continue;
-        /* A header changes which set of action names we search. */
-        if (*key == '[') {
-            key[strcspn(key, " \t")] = 0;
-            section = !strcasecmp(key, "[navigation]") ? 0 :
-                      !strcasecmp(key, "[now_playing]") ? 1 : -1;
-            continue;
-        }
-        /* Leave an unknown future section alone until another header. */
-        if (section < 0) continue;
-        /* Separate the two words in place. For "back = CROSS" skip the
-         * spaces after back to check for '=' before terminating the key.
-         * Reject a missing separator or extra words like "CROSS CIRCLE". */
-        char *end_name = key + strcspn(key, " \t=");
-        char *equals = end_name + strspn(end_name, " \t");
-        /* Anything but '=' here is a broken assignment. */
-        if (*equals != '=') {
-            invalid[section] = 1;
-            continue;
-        }
-        *end_name = 0;
-        char *value = equals + 1;
-        value += strspn(value, " \t");
-        char *end_value = value + strcspn(value, " \t");
-        /* Trailing whitespace is harmless, another button is ambiguous. */
-        if (end_value[strspn(end_value, " \t")]) {
-            invalid[section] = 1;
-            continue;
-        }
-        *end_value = 0;
-        int role = section ? PLAYER_PLAY_PAUSE : NAV_CONFIRM;
-        int end = section ? CONTROL_ROLE_COUNT : PLAYER_PLAY_PAUSE;
-        /* Stop at the named action or the first slot in the next group. */
-        while (role < end && strcasecmp(key, roles[role].name)) ++role;
-        int button = 0;
-        /* A name absent from the twelve game buttons cannot claim HOLD or POWER. */
-        while (button < CONTROL_BUTTON_COUNT && strcasecmp(value, buttons[button].name)) ++button;
-        /* Only known, unique rows enter the live table. Short circuiting
-         * keeps the shift within the 21 meaningful positions. */
-        if (role == end || button == CONTROL_BUTTON_COUNT || (seen & (1u << role))) {
-            invalid[section] = 1;
-            continue;
-        }
-        seen |= 1u << role;
-        assigned[role] = button;
-    }
-    /* A device error can hide an entire section, so trust neither half. */
-    int failed = ferror(file);
-    fclose(file);
-    validate_controls(NAV_CONFIRM, PLAYER_PLAY_PAUSE, failed || invalid[0]);
-    validate_controls(PLAYER_PLAY_PAUSE, CONTROL_ROLE_COUNT, failed || invalid[1]);
+    read_controls(assigned, 1);
+    /* Compare future edits to the working map, including any fallback. */
+    memcpy(loaded, assigned, sizeof(loaded));
 }
 ```
 
 </details>
 
-### [`controls_button`](../../src/input/controls.c#L252)
+### [`controls_button`](../../src/input/controls.c#L421)
 
 Ask for NAV_CONFIRM from a menu over Now Playing. The prompt comes from navigation even when the playback section assigns a different button to play or pause.
 
@@ -810,7 +812,7 @@ ControlButton controls_button(ControlRole role) {
 
 </details>
 
-### [`key_mask`](../../src/input/controls.c#L264)
+### [`key_mask`](../../src/input/controls.c#L433)
 
 A physical button number is an index into a table. The corresponding PSP bit lets the reader tell a new Circle press from a held key without interpreting the INI again.
 
@@ -825,7 +827,7 @@ static unsigned int key_mask(ControlRole role) {
 
 </details>
 
-### [`sceKernelGetSystemTimeLow`](../../tests/check-controls.c#L41)
+### [`sceKernelGetSystemTimeLow`](../../tests/check-controls.c#L66)
 
 Set the fake time to 29,999 microseconds after the clock wraps. An open reading that started 30,000 microseconds before the wrap is now one tick short of confirmation. Only advancing the test clock can change that result.
 
@@ -844,7 +846,7 @@ unsigned int sceKernelGetSystemTimeLow(void) {
 ## Replay a flickering switch
 
 Build the diagnostic with `./pspdev.sh make all tmp/psplayer-hold.prx`.
-Copy that PRX, `tmp/themes`, `tmp/languages` and `tmp/codecs` to a fresh
+Copy that PRX, `tmp/themes`, `tmp/language` and `tmp/codecs` to a fresh
 writable directory. Use the default controls and an empty store. Run
 the copy in PPSSPP first, then launch a second fresh copy through PSPLink.
 Keep the real switch in the middle. This test supplies its own buttons
@@ -856,7 +858,7 @@ Subtract `dim` from `dark` for the ten-second interval. Subtract `release`
 from `wake` to measure the observed delay, including the next sample.
 The [test record](../003-device-status.md#listening-with-hold) lists both runs.
 
-### [`__wrap_sceCtrlReadBufferPositive`](../../tests/psplink/hold_probe.c#L45)
+### [`__wrap_sceCtrlReadBufferPositive`](../../tests/psplink/hold_probe.c#L46)
 
 During the lock, R arrives together with a momentary open reading every twenty turns. If the app trusted a single open reading, each pulse would restart the countdown and the screen would stay lit. After the final steady release, the first fresh R must reach Playlist. This executable has its own controller wrapper, separate from the USB button test.
 
@@ -923,12 +925,147 @@ int __wrap_sceCtrlReadBufferPositive(SceCtrlData *pad, int count) {
                     app_state.active_screen == PLAYLIST);
             fclose(report);
         }
-        pad->Buttons = PSP_CTRL_SELECT;
+        psp_request_exit();
     }
     /* Only the final deliberate press may leave Now Playing. */
     if (!wake && app_state.active_screen != AUDIO_PLAYER) errors++;
     /* Main receives the edited buttons through its usual one-sample call. */
     return readings;
+}
+```
+
+</details>
+
+## Assign a button and save on exit
+
+### [`controls_save`](../../src/input/controls.c#L157)
+
+Play and Stop can trade buttons twice. When the second swap undoes the first, the comparison succeeds and the player never opens a file. Otherwise the old and new copies have separate names until writing succeeds.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+int controls_save(void) {
+    /* A plain visit must preserve even a hand-edited file's comments. */
+    if (!memcmp(loaded, assigned, sizeof(loaded))) return 1;
+    /* Do not move the good file after a failed or partial write. */
+    if (!write_controls(CONTROLS_NEW, "w")) return 0;
+    /* Keep one recoverable copy during the switch. Read failure other
+     * than a missing original must leave that original in place. */
+    struct stat info;
+    int exists = stat(CONTROLS_PATH, &info) == 0;
+    /* If the original cannot be inspected, do not risk replacing it. */
+    if (!exists && errno != ENOENT) return 0;
+    /* A new installation might have no previous file to preserve. */
+    if (exists) {
+        remove(CONTROLS_OLD);
+        /* Leave the original where it is if the backup cannot be made. */
+        if (!cache_rename(CONTROLS_PATH, CONTROLS_OLD)) return 0;
+    }
+    /* If installation fails the backup remains useful even if restoring fails. */
+    if (!cache_rename(CONTROLS_NEW, CONTROLS_PATH)) {
+        /* A first save has nothing to restore. */
+        if (exists) cache_rename(CONTROLS_OLD, CONTROLS_PATH);
+        return 0;
+    }
+    /* With the new file in place we no longer need the old mapping. */
+    if (exists) remove(CONTROLS_OLD);
+    memcpy(loaded, assigned, sizeof(loaded));
+    /* A second save without another edit now skips all file work. */
+    return 1;
+}
+```
+
+</details>
+
+### [`controls_listen`](../../src/input/controls.c#L194)
+
+Confirm opens the prompt. Remember just the row number. Because that reading has already been consumed, keeping Confirm down cannot answer the prompt.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+void controls_listen(ControlRole role) {
+    listening = role;
+}
+```
+
+</details>
+
+### [`controls_listening`](../../src/input/controls.c#L205)
+
+A fresh frame may arrive because an album was indexed. The prompt remains visible until the reader has accepted a single key.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+int controls_listening(void) {
+    return listening != CONTROL_ROLE_COUNT;
+}
+```
+
+</details>
+
+### [`capture_button`](../../src/input/controls.c#L219)
+
+Try Play on Circle, Stop on Square. On a fresh Square press the loop finds Stop, hands it Circle, then changes Play to Square. The same Square in Navigation remains untouched. A chord leaves the prompt open.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+static unsigned int capture_button(unsigned int pressed, unsigned int down) {
+    int key = -1; /* No game key found yet. Ignore system buttons. */
+    /* Check all twelve keys so a chord cannot choose an arbitrary winner. */
+    for (int i = 0; i < CONTROL_BUTTON_COUNT; ++i) {
+        /* A released key has no claim on this assignment. */
+        if (!(down & buttons[i].bit)) continue;
+        /* Wait for a clean press after a chord or a held opening button. */
+        if (key >= 0 || !(pressed & buttons[i].bit)) return 0;
+        key = i;
+    }
+    /* A volume adjustment, for example, leaves the dialog open. */
+    if (key < 0) return 0;
+    int role = listening;
+    listening = CONTROL_ROLE_COUNT; /* Consume this press even on cancellation. */
+    int old = assigned[role];
+    /* The existing key doubles as Cancel so Back can itself be remapped. */
+    if (old == key) return ACTION_KEPT;
+    int first = role < PLAYER_PLAY_PAUSE ? NAV_CONFIRM : PLAYER_PLAY_PAUSE;
+    int end = first == NAV_CONFIRM ? PLAYER_PLAY_PAUSE : CONTROL_ROLE_COUNT;
+    /* A validated group has at most one previous owner. Never search the
+     * other group, where the same button is allowed to do another job. */
+    for (int i = first; i < end; ++i) {
+        /* Give the old key to the displaced action before leaving the loop. */
+        if (assigned[i] == key) {
+            assigned[i] = old;
+            break;
+        }
+    }
+    assigned[role] = key;
+    /* The next frame and the next controller reading see the same map. */
+    return ACTION_REMAPPED;
+}
+```
+
+</details>
+
+### [`cache_rename`](../../tests/check-controls.c#L51)
+
+Set fail_move to 2. Moving the original succeeds, installing its replacement fails and restoring the original succeeds. The test reads the file again to check the result.
+
+<details>
+<summary>Read the full function</summary>
+
+```c
+int cache_rename(const char *source, const char *target) {
+    /* At zero, later moves including the rollback are allowed again. */
+    if (fail_move && --fail_move == 0) return 0;
+    /* The C library reports success as zero. The player expects one. */
+    return rename(source, target) == 0;
 }
 ```
 

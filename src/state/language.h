@@ -7,11 +7,24 @@
  * field straight to framebuffer_text(). Its address lasts for the run.
  * Its letters change when the listener confirms another language.
  *
+ * Background checks read the same files without updating ui. A missing
+ * label still has its built-in wording and Settings names the affected file.
  * Only main reads or changes the labels. Keep filenames and song tags
  * separate. A change of language never renames a song or restarts it.
  * Call language_save() at normal exit to remember a changed choice.
  */
 #pragma once
+
+/**
+ * @brief Check the on-card dictionary on the file worker.
+ *
+ * Check each language on its own turn. For example, a missing Spanish
+ * key should warn an English listener before they switch languages.
+ * The check never changes ui or the preference.
+ * @param spanish One for Spanish, zero for English.
+ * @return One if the file exactly covers the known, displayable labels.
+ */
+int language_check(int spanish);
 
 /** These three values are also the row numbers in the Language menu.
  * System follows the console again at the next launch. */

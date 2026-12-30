@@ -42,7 +42,7 @@ typedef struct track_info {
     unsigned int rate;           /**< Source Hz for the badge, zero if unspecified. */
     unsigned int mono;           /**< One requests MONO even after leaving the song's folder. */
     unsigned int duration;       /**< Seconds from ID3 TLEN or a sample count, zero if unknown. */
-    const TextureRegion *cover;  /**< Borrowed folder picture. NULL while waiting or if no image loaded. */
+    const TextureRegion *cover;  /**< Borrowed folder or MP3 picture. NULL while waiting or if no image loaded. */
 } TrackInfo;
 
 /**

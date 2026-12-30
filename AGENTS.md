@@ -79,6 +79,10 @@ the limitation and mark that check pending.
 
 ## Personal testing on the user's PSP
 
+For personal PSP tests, use English with Cross (×) to confirm or play
+and Circle (○) to go back unless the user requests a different setup.
+Use private copies for alternative mappings and translation checks.
+
 After every implementation, iteration and fix, give the user a turn with
 the changed build on their own PSP. Automated tests, screenshots and USB
 button presses establish technical results only. Keep the change pending
@@ -102,17 +106,31 @@ shutdown path and verify the resulting file before relaunching. Do not
 ask the user to drive these checks. Keep the listening session separate.
 
 After the user gives their verdict, check the USB device, bridge,
-PSPLink prompt and loaded modules yourself. SELECT can briefly disconnect
+PSPLink prompt and loaded modules yourself. Normal exit can briefly disconnect
 USB. Allow time for reconnection and repeat the checks if needed.
 When a new test is ready, the user authorizes closing the previous
 player yourself, including a PSPLink reset if needed. Do not ask them
-to press SELECT between tests. A reset skips the usual exit bookmark.
+to close the app between tests. Use START → Exit → Exit for a normal save. A reset skips the usual exit bookmark.
 If they say they are still listening or testing, keep the debugger idle.
 
 Record their feedback separately from automated checks. If the PSP is
 unavailable, mark the hands-on check pending. Offer the next build for
 another hands-on check after any fix. Only move on when the user accepts
 the result or explicitly asks to defer the check.
+
+## Protect initialization from POWER
+
+Ignore an ordinary POWER flick during **every initialization**, including
+application launch, decoder and audio output startup, module loads and
+system dialog setup. Apply this to future features too. Discard the flick
+so it cannot suspend the PSP as soon as initialization finishes. Keep
+overlapping operations protected independently. Continue ignoring ordinary
+POWER for **500 ms after each initialization finishes**, on success or
+failure. Do not delay playback, drawing or other controls during this time. Keep a bounded escape for a stalled start.
+Always honor low battery and genuine firmware sleep or wake notices.
+Preserve the song's time and play or pause state in RAM through sleep.
+Exercise immediate POWER at startup as well as normal sleep after startup.
+Document any interval before YAPMP can control the switch.
 
 ## Keep every interface change editable
 
@@ -121,7 +139,11 @@ For every screen, menu, confirmation, warning and status, add the wording to
 the dictionary. Check both translations for missing keys, accents and fit.
 Keep artwork, icons, backgrounds and colors in the theme. Supply separate
 normal and selected drawings for selectable icons. Reuse existing theme
-assets when appropriate. Verify the packaged languages and theme in both
+assets when appropriate. When adding a theme, compare the actual buttons,
+status symbols and both icon states side by side. Let C calculate which
+part to show, such as the current width of a progress bar. Let the theme
+supply the visible drawing and style, including shadows and overlays.
+Verify the packaged languages and theme in both
 the development and standalone builds. Keep these requirements in the
 feature review, including any checks that remain pending.
 
@@ -135,6 +157,10 @@ installed package. A working PSPLink demo alone does not establish that
 a feature is ready for release.
 
 ## Development environment
+
+Use `git mv` when renaming or moving tracked files. Check the staged
+renames with `git diff --cached --name-status -M`. Keep existing content
+edits separate so the owner can review them independently of the moves.
 
 Build and test in PPSSPP first. The user normally connects PSPLink during
 PSP development. Before each hardware session, check the host with

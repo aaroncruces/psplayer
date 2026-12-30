@@ -10,7 +10,7 @@ backwards. Circle on Now Playing jumps directly to Browse.
 L and R sit above their respective sides of the console. Each has 40
 pixels at its end of the header. The remaining 400 pixels give every
 tab 100 pixels. Notifications belong at the bottom. Look for Art beside
-the clock in Browse and Playlist, above the Settings controls and beside SELECT in Now Playing.
+the clock in Browse and Playlist, above the Settings controls and beside the Menu prompt in Now Playing.
 
 ```mermaid
 flowchart LR
@@ -86,7 +86,7 @@ selection and the shortcut. A later normal exit retires the saved path.
 [Repeat playlist](playlist-menu.md#shuffle-and-loop) wraps to song 1
 and saves `loop=1`. Repeat song restarts the current row and saves `loop=one`.
 
-Exit with SELECT at 05:00. [Settings → Playback](functions/settings.md#playback-on-startup)
+Choose Exit twice at 05:00. [Settings → Playback](functions/settings.md#playback-on-startup)
 controls what happens next. Opening without a playlist skips the bookmark.
 Restarting the playlist selects its first playable song. The last-song
 choice looks up the saved filename and, for repeated entries, the saved
@@ -147,7 +147,9 @@ Both old tab letters work. A successful normal exit closes the written
 INI before removing the old file. A failed import write leaves the binary
 in place. A broken INI takes precedence over a stale binary.
 
-Playback and browsing update RAM only. A silent visit without edits
+Playback and browsing update RAM only. A silent Left or Right on
+Now Playing changes the chosen song. Moving the Browse highlight
+leaves it alone. A silent visit without edits
 leaves an existing INI untouched. Exit after confirmed playback writes once,
 even if you played a different song for exactly the same number of seconds.
 A forced shutdown skips the save. A card failure during an ordinary
@@ -230,7 +232,7 @@ from **Playing** because these are separate steps. See the
 Expand each function to read the implementation. The name above each
 excerpt links to the same function in the source file.
 
-### [`session_scan`](../src/state/session.c#L138)
+### [`session_scan`](../src/state/session.c#L139)
 
 Opening without a playlist skips this read. Otherwise [read the text](#read_session_ini) or import the old bookmark if the text file is missing.
 For `ms0:/MUSIC/Album/B.mp3`, temporarily replacing the last slash with
@@ -322,7 +324,7 @@ int session_scan(void) {
 
 </details>
 
-### [`session_restore`](../src/state/session.c#L228)
+### [`session_restore`](../src/state/session.c#L229)
 
 Suppose Added.mp3 now sorts before B.mp3. Restart playlist takes the first song. Last song still selects B by name. Both begin at zero, even with a leftover time in the INI.
 
@@ -394,9 +396,12 @@ int session_restore(const MusicFolder *album) {
 
 </details>
 
-### [`session_remember`](../src/state/session.c#L296)
+### [`session_remember`](../src/state/session.c#L297)
 
-A confirmed start copies the path. After the last song, main calls again
+A confirmed start copies the path. A silent selection also copies it.
+For example, if a paused mix moves to song 3, the path saved on exit
+must identify song 3 for the mix itself to be written.
+After the last song, main calls again
 with an empty queue. Now played is true but remembered is false. That
 distinguishes an album that ended from a silent first launch. A failed
 open never changes this decision.
@@ -426,7 +431,7 @@ void session_remember(void) {
 
 </details>
 
-### [`session_save`](../src/state/session.c#L323)
+### [`session_save`](../src/state/session.c#L324)
 
 Pause at 05:00 and exit from Browse. The saved path identifies the song and `seconds=0` keeps older readers compatible. A quiet launch without an edit leaves the file untouched. A finished queue still clears the bookmark.
 
@@ -498,7 +503,12 @@ void session_save(void) {
 
 </details>
 
-### [`main`](../src/main.c#L394)
+### [`main`](../src/main.c#L517)
+
+Imagine pressing POWER immediately after the restored song appears.
+Main starts with a short system lock while the [guard connects](volume-startup.md#psp_status_init).
+The first usable screen begins the final half second of protection.
+Later redraws never prolong it. The firmware owns the switch before main runs.
 
 Try changing tabs while the Art dots move. The same main loop updates
 the [dots in the footer](#render_art_status) on all four screens. A late picture reply changes only the address
@@ -533,7 +543,7 @@ before drawing its labels. Browse images first transfer when the listener opens 
 
 Main starts the [file worker](005-file-worker.md) and requests the demo.
 On a miss it checks the saved album and requests its track details.
-SELECT can end startup during any of these requests. Once the first screen is known,
+The HOME callback can end startup during any of these requests. Once the first screen is known,
 main samples its controls before drawing. During playback the UI accepts
 file results after input and automatic queue changes, so a newer selection
 can reject obsolete tags before they are displayed.
@@ -556,14 +566,24 @@ int main(void) {
 	 * to quit through a separate function, called a callback. */
 	int is_running = 1;
 
-	/* Listen for system exit requests even while startup is in progress. */
-	psp_setup_callbacks();
-	/* Remember where the game lives before passing work to threads
-	 * without a starting directory. FLAC code stays on disk for now. */
-	pcm_init();
-	/* Resolve the real volume reader once while main still knows the
-	 * application directory. No album or decoder needs to be open. */
+	/* The PSP can deliver a locked press at unlock. Keep the lock
+	 * only while connecting the callback and the guard that can ignore
+	 * that press. A low or unknown battery must stay free to sleep. */
+	int launch_lock = scePowerIsLowBattery() == 0 && scePowerLock(0) == 0;
+	/* Read the small verification table before the first service asks
+	 * for a PRX. Only the worker will write it after the startup scan. */
+	package_begin();
+	/* Connect the guard before starting the thread that reports POWER.
+	 * An early switch message must never reach a half-loaded adapter. */
 	psp_status_init();
+	psp_setup_callbacks();
+	/* Release our own lock even if the module was missing. Never ask
+	 * the PSP to release another service's lock after a failed call. */
+	if (launch_lock) scePowerUnlock(0);
+	/* Remember the app folder before starting the workers. The startup
+	 * guard now covers this, the display, settings and session restore. */
+	pcm_init();
+	int launching = 1; /* Clear once after the first usable frame. */
 	/* Zero uses the PSP's usual controller timing. Screens receive
 	 * actions derived from buttons and the D-pad. Digital mode leaves out
 	 * the stick coordinates that no control uses. */
@@ -573,11 +593,22 @@ int main(void) {
 	 * Only new presses use them. The HOLD latch remains a system bit. */
 	controls_load();
 
+	/* Check mandatory Classic before reading any theme preference.
+	 * The repair screen can therefore never depend on Dark Mode. */
+	char picture[96]; /* Kept alive while the repair screen borrows a name. */
+	const char *problem = installation_problem(picture);
+	/* A broken installation must not create settings or change the bookmark.
+	 * Choose one complete design before uploading the first pixel. */
+	if (!problem) {
+		initSettingsState();
+		theme_cache_select();
+	}
+
 	/* All screens share the same resources. Initialization prepares
-	 * the font and loads Classic once before any screen draws.
+	 * the font and loads one theme before any screen draws.
 	 *
 	 *    Main RAM                         VRAM
-	 *    32 KiB font                      A and B, 272 KiB each
+	 *    128 KiB shared font atlas        A and B, 272 KiB each
 	 *    32 KiB command list              including two margin sheets
 	 *    16 KiB buttons ──── upload ────→ margin A, then free RAM copy
 	 *    16 KiB symbols ──── upload ────→ margin B, then free RAM copy
@@ -585,14 +616,22 @@ int main(void) {
 	 *    Menu 128 KiB ────── upload ────→ after badges, then free RAM copy
 	 *    Browse 152 KiB ──── when shown → shared page A, 256 KiB
 	 *    Player 317 KiB ──── when shown → same A and page B, 64 KiB
-	 *    Keep both sources and 40 bytes of colors until shutdown.
+	 *    Keep both sources and 56 bytes of colors until shutdown.
 	 *
-	 * Missing icons leave short key labels. The player still opens. */
+	 * Short key labels keep Exit readable even without Classic. */
 	framebuffer_init();
-	initSettingsState();
 	/* System follows the PSP unless a previous exit saved an override.
 	 * Load all labels before the first frame, including missing icons. */
 	language_init();
+	/* A partial install must not start the worker or save an empty queue
+	 * over a real bookmark. Only graphics and system services need cleanup. */
+	if (problem) {
+		require_repair(problem);
+		psp_status_shutdown();
+		framebuffer_shutdown();
+		sceKernelExitGame();
+		return 0; /* A test wrapper may return instead of leaving the process. */
+	}
 
 	/* If the background file thread starts, give it one job before choosing
 	 * a screen. Look for the optional demo. Keep preparing at 1 until that
@@ -625,7 +664,7 @@ int main(void) {
 		 *         ↓ missing or stale
 		 *    empty Now Playing, music root prepared for Browse
 		 *
-		 * Keep polling once per turn so SELECT works during a slow scan. */
+		 * Keep polling once per turn so HOME works during a slow scan. */
 		if (preparing) {
 			const FileResult *reply = file_worker_poll();
 			/* No answer yet. Keep waiting without submitting the same work twice. */
@@ -653,15 +692,15 @@ int main(void) {
 			}
 		}
 		/* The & here means "address of". The button handler can set our redraw
-		 * variable directly. Its separate return value tells us whether SELECT
-		 * was pressed. */
+		 * variable directly. Its separate return value tells us whether the listener
+		 * confirmed Exit. */
 		/* Keep the old phase for this turn so the screen goes black once,
 		 * even if the next hour of music changes the clock 3,600 times. */
 		HoldPhase previous = app_state.hold;
 		is_running = update_current_screen(&redraw, preparing);
-		/* SELECT also works while we check for the demo. Break goes to
+		/* HOME also works while we check for the demo. Break goes to
 		 * the cleanup calls after the loop, skipping the rest of this turn. */
-		if (!is_running) break;
+		if (!is_running || psp_exit_requested()) break;
 		/* Send one black picture, then leave the panel under system control.
 		 * The visible clear covers [0,480) × [0,272), leaving both
 		 * hidden icon sheets untouched for the first frame on unlock. */
@@ -672,7 +711,7 @@ int main(void) {
 		}
 		/* While the first file is still being checked, wait for the next
 		 * display refresh. continue goes straight back to the while condition.
-		 * We can check SELECT again without trying to draw a screen too early. */
+		 * We can check HOME again without trying to draw a screen too early. */
 		if (preparing) {
 			/* While dark we need only a short sleep between input reads.
 			 * A pending library scan must not depend on an active LCD. */
@@ -717,9 +756,33 @@ int main(void) {
 		/* Accept a cached list or its replacement before handing the
 		 * worker another job. A hidden tab will draw it on the next visit. */
 		if (file_browser_refresh() && app_state.active_screen == PLAYLIST) redraw = 1;
+		/* No file reply is needed to report a missing dictionary. If the
+		 * warning just appeared or cleared, refresh even a paused menu. */
+		int had_warning = file_worker_problem() != NULL;
 		const FileResult *files = file_worker_poll();
-		/* Only a finished edit can add or release a playlist name. */
-		if (files && files->edit) {
+		/* A hidden Settings tab will already draw on the next visit. */
+		if (app_state.active_screen == SETTINGS && had_warning != (file_worker_problem() != NULL))
+			redraw = 1;
+		/* The last swap finished before this poll. Main can now replace
+		 * a theme page without racing the GPU or changing the song. */
+		if (files && files->design) {
+			/* Nothing draws between these uploads. On failure the worker
+			 * already freed its copies and the old display remains intact. */
+			if (files->design > 0) {
+				/* Visit each sheet once. The installer keeps tab images in
+				 * RAM and frees the icon buffers after copying into VRAM. */
+				for (int i = 0; i < THEME_COUNT; ++i)
+					framebuffer_install_theme(i, files->pages[i]);
+			}
+			psp_status_guard(0, GUARD_ART_READY); /* Include the last upload in the guard. */
+			settings_screen_theme_done(files->design > 0);
+			redraw = 1;
+		} else if (files && files->theme_data) {
+			/* Ordinary cache work can still replace just one edited sheet. */
+			framebuffer_install_theme(files->sheet, files->theme_data);
+			redraw = 1;
+		} else if (files && files->edit) {
+			/* Only a finished edit can add or release a playlist name. */
 			file_browser_edit_done(files->edit);
 			redraw = 1;
 		} else if (files && files->tile_only) {
@@ -766,7 +829,10 @@ int main(void) {
 		/* A directory has no known total until it closes. Move one dot
 		 * every eighth of a second, just as during artwork conversion.
 		 * The remainder gives 0..7. Adding one leaves zero for idle. */
-		unsigned int phase = file_worker_indexing() ?
+		/* A confirmed rebuild includes short gaps between pictures.
+		 * Keep the dots moving across them. The final transition to
+		 * zero redraws the result even on a paused Settings screen. */
+		unsigned int phase = file_worker_indexing() || file_worker_cache_status() == CACHE_BUSY ?
 		    1 + (sceKernelGetSystemTimeLow() / 125000u) % 8 : cover_spinner();
 		/* Skip duplicate samples of the same dot to save a full frame. */
 		if (phase != app_state.art_phase) {
@@ -817,16 +883,25 @@ int main(void) {
 			 * there directly. Clear redraw so a quiet turn can sleep. */
 			framebuffer_begin_frame();
 			render_current_screen();
-			/* Both effects use one GPU rectangle over the 480 × 272
-			 * visible pixels. HOLD takes priority. Moving 112 left by
-			 * 24 bits gives 0x70000000, black at 112/255 opacity.
-			 * The firmware retains control of the physical backlight. */
-			unsigned int alpha = app_state.hold == HOLD_DIM ? 112u : app_state.fade_alpha;
-			/* At full brightness skip the extra drawing operation. */
-			if (alpha) {
-				framebuffer_fill_rect(0, 0, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT, alpha << 24);
+			/* HOLD takes priority and uses the designer's fixed opacity.
+			 * For a tab transition keep only the low 24 color bits. The
+			 * timer supplies the high byte so a fade can reach full cover
+			 * regardless of its color. Neither effect changes the backlight. */
+			unsigned int overlay = app_state.hold == HOLD_DIM ? theme_colors[COLOR_HOLD_DIM] :
+			                       (theme_colors[COLOR_FADE] & 0x00ffffffu) |
+			                       ((unsigned int)app_state.fade_alpha << 24);
+			/* An opacity of zero would leave every pixel untouched. */
+			if (overlay >> 24) {
+				framebuffer_fill_rect(0, 0, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT, overlay);
 			}
 			framebuffer_swap_buffers(playlist_menu_overlay);
+			/* We reached this swap only after the session reply. The
+			 * first usable picture starts 500 ms of extra protection.
+			 * Later frames must never keep extending that interval. */
+			if (launching) {
+				psp_status_guard(0, GUARD_INTERACTIVE);
+				launching = 0;
+			}
 			redraw = 0;
 		} else {
 			/* Let the PSP sleep until the LCD starts its next refresh. Otherwise
@@ -850,6 +925,8 @@ int main(void) {
 	/* The timer file is independent of the song. A write failure
 	 * cannot keep the user from closing the player. */
 	settings_save_display();
+	/* A preview, failed load or switch back to the original writes nothing. */
+	settings_save_theme();
 	/* Opening Playback never writes to the card. Commit its choice
 	 * even if the listener left Now Playing empty for this session. */
 	settings_save_playback();
@@ -857,6 +934,8 @@ int main(void) {
 	settings_save_hold();
 	/* Even without a selected song, keep an explicit language change. */
 	language_save();
+	/* No worker is editing files now. Save all button exchanges together. */
+	controls_save();
 	/* Finish the last drawing commands before returning to the system. */
 	framebuffer_shutdown();
 	sceKernelExitGame();
@@ -867,7 +946,7 @@ int main(void) {
 
 </details>
 
-### [`folder_queue_prepare_demo`](../src/audio/folder_queue.c#L113)
+### [`folder_queue_prepare_demo`](../src/audio/folder_queue.c#L117)
 
 The worker already opened demo/track.mp3 and read its details. Fill row zero
 with that name, then set the listener's position to 1 of 1. Nothing calls
@@ -893,9 +972,18 @@ void folder_queue_prepare_demo(const TrackInfo *info) {
 
 </details>
 
-### [`service_sleep`](../src/main.c#L86)
+### [`service_sleep`](../src/main.c#L101)
 
-At 00:25 main remembers the selected song and whether it should play. The worker closes the MP3 file and waits. After the wake wait, main sends Stop to finish cleanup. Play starts the same row at zero, while a paused selection stays silent. A missing wake notice still has a bounded fallback.
+Pause Kaizin at 00:25 and flick POWER. Main remembers the selected song
+and that it should stay quiet. It closes audio and lets the file reader
+finish its current job. Only a successful cleanup can justify replacing
+a sleep request the guard already declined.
+
+The first notice saves the clock before shutdown hides it. On wake the
+paused track stays quiet at 00:25. If you were listening, the worker
+reopens the same song near 00:25. Without a wake signal, count the full
+2.5 seconds from the end of preparation. Spending 200 ms closing audio
+should never shorten that recovery time to 2.3 seconds.
 
 <details>
 <summary>Read the full function</summary>
@@ -905,7 +993,8 @@ static int service_sleep(int *redraw) {
 	/* Only the main thread uses these values. Zero means there is no
 	 * interrupted session. A duplicate notice must preserve the original intent. */
 	static int waiting;
-	static int play_again;
+	static PlaybackState before; /* Playing resumes, Paused waits for Play. */
+	static unsigned int second; /* A RAM bookmark for this sleep cycle only. */
 	static unsigned int began; /* Start of the current wait, in microseconds. */
 	static unsigned int wake; /* Wake stages seen since the last sleep notice. */
 	unsigned int events = psp_take_power_events();
@@ -915,13 +1004,12 @@ static int service_sleep(int *redraw) {
 	/* Remember whether sound should return before asking the worker
 	 * to stop. A second notice must leave this decision alone. */
 	if (!waiting) {
-		PlaybackState state = mp3_state();
-		play_again = state == PLAYBACK_PLAYING || state == PLAYBACK_LOADING;
-		/* Paused also has an open file. Close it too, but leave the
-		 * queue ready for Play after wake without making sound. */
-		if (play_again || state == PLAYBACK_PAUSED) {
-			mp3_prepare_sleep();
-		}
+		/* Shutdown will change the status and hide the clock. Copy both
+		 * first so a pause at 00:25 survives without writing to the card. */
+		before = mp3_state();
+		second = mp3_seconds();
+		/* Remember this choice just once. A second notification after
+		 * stopping audio would otherwise replace Playing with Idle. */
 		waiting = 1;
 	}
 	/* A switch press and the actual suspend can arrive separately.
@@ -929,8 +1017,18 @@ static int service_sleep(int *redraw) {
 	 * storage is settling cancels any earlier permission to restart. */
 	if (events & PLAYER_SLEEP) {
 		wake = 0;
+		/* The previous frame already finished its GPU commands at swap.
+		 * Main now submits no new drawing or file jobs. Join even when
+		 * Ready is visible because Stop can still be closing the file.
+		 * Wait for file work even if audio is slow. A combined wake
+		 * cancels the explicit request. */
+		int audio_ready = mp3_shutdown();
+		int files_ready = file_worker_prepare_sleep();
+		psp_sleep_prepared(audio_ready && files_ready && events == PLAYER_SLEEP);
+		/* If no wake notice arrives, give storage the full recovery
+		 * interval. Time spent closing audio or inside the suspend
+		 * request cannot count as time waiting for the card to return. */
 		began = sceKernelGetSystemTimeLow();
-		psp_sleep_prepared();
 	}
 	/* Start the storage wait on the first wake signal. If completion
 	 * comes 700 ms later, storage has already had the initial 500 ms.
@@ -959,12 +1057,12 @@ static int service_sleep(int *redraw) {
 	/* Even if firmware skipped the wake notices, the next POWER press
 	 * now belongs to a new song shutdown and may need its own lock. */
 	psp_sleep_finished();
-	/* Release any waiting MP3 worker, including one paused before sleep.
+	/* Retry cleanup if the pre-sleep wait expired during a driver call.
 	 * A slow close retains ownership until mp3_update can collect it. */
 	mp3_shutdown();
 	/* A failed open leaves the selection available for a manual retry.
 	 * Keep a paused song silent and never start audio on the way out. */
-	if (play_again && !psp_exit_requested()) folder_queue_play();
+	if (!psp_exit_requested()) mp3_wake(before, second);
 	/* Time spent asleep does not count as reading a folder. Restart
 	 * the selected delay and remove any shade left from before sleep. */
 	app_state_idle(1, sceKernelGetSystemTimeLow());
@@ -976,7 +1074,7 @@ static int service_sleep(int *redraw) {
 
 </details>
 
-### [`update_current_screen`](../src/main.c#L173)
+### [`update_current_screen`](../src/main.c#L198)
 
 Cross opens an album or selects a song inside it. If we acted on every
 reading of a held button, one long press could do both. We remember which
@@ -1047,10 +1145,10 @@ static int update_current_screen(int *redraw, int preparing) {
 		/* The menu captured its row at START. A quiet turn may now
 		 * release the opening key or deliver the finished text. */
 		if (playlist_menu_update(actions, 0, input.active)) *redraw = 1;
-		return 1;
+		/* A confirmed Exit and the PSP HOME callback share the same
+		 * flag. Leave before drawing another frame in either case. */
+		return !psp_exit_requested();
 	}
-	/* Allow exit even before the first screen is ready. */
-	if (actions & ACTION_EXIT) return 0;
 	/* We still read the controller above so holding Cross through startup
 	 * cannot accidentally start the demo when it appears. */
 	if (preparing) return 1;
@@ -1074,6 +1172,9 @@ static int update_current_screen(int *redraw, int preparing) {
 	 * positions on a four-tab bar is the same as going left once.
 	 * Taking the remainder wraps Settings + R back to Now Playing. */
 	if (actions & (ACTION_TAB_LEFT | ACTION_TAB_RIGHT)) {
+		/* A return visit should show the live controls without the bold
+		 * edits or confirmation from the previous visit. */
+		if (app_state.active_screen == SETTINGS) settings_screen_reset_feedback();
 		unsigned int step = actions == ACTION_TAB_LEFT ? SCREEN_COUNT - 1 : 1;
 		app_state.active_screen = (app_state.active_screen + step) % SCREEN_COUNT;
 		/* Keep an existing cursor. A demo can reach Browse without
@@ -1095,7 +1196,7 @@ static int update_current_screen(int *redraw, int preparing) {
 		 * queue. Pass -1 so START never targets a saved file by accident. */
 		if (actions & ACTION_CONTEXT) {
 			/* An empty player has no order to shuffle or repeat. */
-			if (folder_queue_current() && playlist_menu_update(actions, -1, 1)) *redraw = 1;
+			if (playlist_menu_update(actions, -1, 1)) *redraw = 1;
 		} else if (actions && now_playing_update(actions)) {
 			/* Transport commands reach the player only outside a menu. */
 			*redraw = 1;
@@ -1108,7 +1209,13 @@ static int update_current_screen(int *redraw, int preparing) {
 	 * its own menu. Confirm here must never start a song underneath. */
 	if (app_state.active_screen == SETTINGS) {
 		/* A boundary or disabled category needs no new frame. */
-		if (actions && settings_screen_update(actions)) *redraw = 1;
+		if (actions & ACTION_CONTEXT) {
+			/* Settings has no song under its cursor. Offer Exit alone. */
+			*redraw = playlist_menu_update(actions, MENU_NO_ITEM, 1);
+		} else if (actions && settings_screen_update(actions)) {
+			/* A category change or an Exit confirmation needs a frame. */
+			*redraw = 1;
+		}
 		/* Keep playing while the listener considers a different delay. */
 		return 1;
 	}
@@ -1128,6 +1235,10 @@ static int update_current_screen(int *redraw, int preparing) {
 	/* Now Playing returned above. Only a visible change in Browse, such
 	 * as moving to another row, needs a frame here. */
 	if (file_browser_screen_update(actions)) *redraw = 1;
+	/* An empty directory has no song actions. START still lets the
+	 * listener leave, even on a missing or unreadable Memory Stick. */
+	if ((actions & ACTION_CONTEXT) && !playlist_menu_active())
+		*redraw = playlist_menu_update(actions, MENU_NO_ITEM, 1);
 	/* Navigation and playback both leave the app running. */
 	return 1;
 }
@@ -1135,12 +1246,14 @@ static int update_current_screen(int *redraw, int preparing) {
 
 </details>
 
-### [`now_playing_update`](../src/screens/now_playing.c#L107)
+### [`now_playing_update`](../src/screens/now_playing.c#L112)
 
 Cross means Pause while playing, Resume while paused and Play when
 stopped. After the final song, the empty player ignores Cross. A second Cross while the file is still opening should
 not start the whole job again. Square stops. Left and Right choose
-neighbors. Circle jumps to Browse. The shoulders move one tab.
+neighbors. [A silent skip](002-folder-playback.md#choose-a-song-before-pressing-play)
+leaves the next track Ready. During playback it starts the new track.
+Circle jumps to Browse. The shoulders move one tab.
 
 If Square and Cross arrive together, the [input reader](functions/controls.md#controls_read)
 sends only Stop. The screen never receives a second request to start over.
@@ -1184,15 +1297,16 @@ int now_playing_update(InputAction action) {
         /* Loading already has a pending request. Ignore Cross until it
          * completes. All remaining states can replay the saved selection. */
         else if (state != PLAYBACK_LOADING) folder_queue_play();
-    } else if (action == ACTION_PREVIOUS) {
-        /* Left asks for the preceding track. The queue returns zero at the
-         * beginning so the screen stays put.
-         * A signed step of -1 or +1 lets the queue enforce both boundaries. */
-        return folder_queue_skip(-1);
-    } else if (action == ACTION_NEXT) {
-        /* Right uses the same boundary rule at the far end of the folder.
-         * A rejected skip at the end leaves the display unchanged. */
-        return folder_queue_skip(1);
+    } else if (action == ACTION_PREVIOUS || action == ACTION_NEXT) {
+        /* At song 7, Left subtracts one and Right adds one. */
+        int step = action == ACTION_PREVIOUS ? -1 : 1;
+        /* A blocked tap at either end keeps the old pause and bookmark. */
+        if (!folder_queue_skip(step)) return 0;
+        /* A silent choice has no audio start to confirm it. Remember
+         * the selected path in RAM now so exit saves the same song
+         * number and filename in a mix. A playing skip waits for audio. */
+        if (mp3_state() == PLAYBACK_IDLE) session_remember();
+        return 1; /* Redraw the song number while the tags arrive. */
     }
     /* A command like Pause does not need to repaint here. Main compares
      * the old and new playback states after handling input, so the same
@@ -1203,7 +1317,7 @@ int now_playing_update(InputAction action) {
 
 </details>
 
-### [`folder_queue_play`](../src/audio/folder_queue.c#L211)
+### [`folder_queue_play`](../src/audio/folder_queue.c#L229)
 
 Stop leaves the position unchanged, so Cross can use the same name again.
 Pass `REPLAY_TRACK` to keep the current title and cover. Position zero
@@ -1243,7 +1357,7 @@ let metadata parsing stop early without moving the audio stream.
 | TLEN | Whole seconds converted from milliseconds | Empty progress bar and `--:--` |
 | `cover.jpg`, `cover.jpeg`, then `cover.png` | Square RGB565 thumbnail | YAPMP placeholder |
 
-### [`track_info_defaults`](../src/audio/track_info.c#L481)
+### [`track_info_defaults`](../src/audio/track_info.c#L594)
 
 Erase the previous song's details first. Otherwise a song without an artist
 could appear to be by the previous singer. Looking for the last slash gives
@@ -1262,15 +1376,19 @@ void track_info_defaults(TrackInfo *info, const char *folder, const char *path) 
      * there is no slash, the question mark selects the original path
      * instead. */
     const char *name = strrchr(path, '/');
-    snprintf(info->title, sizeof(info->title), "%s", name ? name + 1 : path);
+    name = name ? name + 1 : path;
+    /* Use display copies only. The firmware still needs the exact bytes
+     * of the original Shift JIS filename when opening the song. */
+    music_filename(info->title, sizeof(info->title), name, strlen(name));
     const char *album = strrchr(folder, '/');
-    snprintf(info->album, sizeof(info->album), "%s", album ? album + 1 : folder);
+    album = album ? album + 1 : folder;
+    music_filename(info->album, sizeof(info->album), album, strlen(album));
 }
 ```
 
 </details>
 
-### [`read_credits`](../src/audio/track_info.c#L257)
+### [`read_credits`](../src/audio/track_info.c#L370)
 
 The same position 3/7 can turn up as TRACKNUMBER in FLAC or IPRT in WAV. Both select the track text. Normal playback stops comparing keys after the first three.
 
@@ -1365,7 +1483,7 @@ static void read_credits(TrackInfo *info, FILE *file, unsigned int left, SongCre
 
 </details>
 
-### [`find_credits`](../src/audio/track_info.c#L440)
+### [`find_credits`](../src/audio/track_info.c#L553)
 
 Jump over complete sections to reach the list of credits. A recording can have none, in which case the filename remains useful.
 
@@ -1405,7 +1523,7 @@ static void find_credits(TrackInfo *info, FILE *file, SongCredits *extra) {
 
 </details>
 
-### [`track_info_load`](../src/audio/track_info.c#L642)
+### [`track_info_load`](../src/audio/track_info.c#L759)
 
 Opening details for B while listening to A passes a private properties record. The reader closes B without calling cover_load. Only a playback request passes NULL and can exchange the picture of A.
 
@@ -1517,8 +1635,8 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
     fclose(file);
     /* A skip during tag parsing cancels this cache read too. A miss
      * still leaves the title usable. The independent startup walk can
-     * supply the picture later without reading these tags again. */
-    if (!extra) info->cover = cover_load(folder, cancelled);
+     * supply a folder picture or the picture belonging to this exact MP3. */
+    if (!extra) info->cover = cover_load(folder, info->format == AUDIO_MP3 ? path : NULL, cancelled);
     /* Opening the track is enough for success even when artwork is missing. */
     return 1;
 }
@@ -1526,7 +1644,7 @@ int track_info_load(TrackInfo *info, const char *folder, const char *path,
 
 </details>
 
-### [`decode_label`](../src/audio/track_info.c#L72)
+### [`decode_label`](../src/audio/track_info.c#L77)
 
 Take the nine bytes `01 FF FE 45 00 76 00 65 00`. The first three
 tell us to read the low byte of each UTF-16 pair first. The remaining
@@ -1534,8 +1652,9 @@ pairs give 69, 118 and 101 in decimal. The letters are E, v and e.
 A single zero inside each pair belongs to the letter. A pair of zeros
 ends the label. A missing order mark leaves the fallback untouched.
 
-The label is for the current screen font. Characters outside printable
-ASCII still appear as question marks. This does not change the source tag.
+A Japanese title such as 勇者 uses six bytes of UTF-8. The
+[music renderer](japanese.md) draws two complete characters from those
+bytes. A missing drawing gets a question mark. The original tag stays intact.
 
 <details>
 <summary>Read the full function</summary>
@@ -1565,36 +1684,42 @@ static void decode_label(char *text, size_t capacity, const unsigned char *data,
     /* Encodings 1 and 2 use two bytes at a time. Start with zero letters. */
     size_t step = encoding == 1 || encoding == 2 ? 2 : 1;
     size_t n = 0;
-    /* Move pos forward by step even when skipping part of a character.
-     * Stop before an incomplete pair or when only the terminator fits. */
-    for (; pos + step <= size && n + 1 < capacity; pos += step) {
+    /* Consume one whole letter each turn. UTF-16 needs pairs and the
+     * UTF-8 reader advances pos by however many bytes it recognized. */
+    while (pos + step <= size && n + 1 < capacity) {
         unsigned int ch = data[pos];
-        /* Multiply the high byte by 256 to move it above the low byte.
-         * Combining them by hand also works at odd addresses on the PSP. */
-        if (step == 2) {
-            ch = little ? ch | (data[pos + 1] << 8) : (ch << 8) | data[pos + 1];
-            /* A second UTF-16 surrogate belongs to the same symbol as
-             * the first. One question mark is enough for the pair. */
+        /* UTF-8 tags can have three bytes for one letter, such as 勇.
+         * A broken sequence consumes a byte and leaves one placeholder. */
+        if (encoding == 3) {
+            int code = music_next((const char *)data, size, &pos);
+            ch = code < 0 ? '?' : (unsigned int)code;
+        } else {
+            /* Latin-1 already supplies a number. UTF-16 needs its high
+             * byte shifted by eight places, even at an odd file address. */
+            if (step == 2) ch = little ? ch | (data[pos + 1] << 8) : (ch << 8) | data[pos + 1];
+            pos += step;
+            /* A second surrogate belongs to the same unsupported symbol.
+             * The first one already produced a question mark. */
             if (ch >= 0xdc00 && ch <= 0xdfff) continue;
-        } else if (encoding == 3 && (ch & 0xc0) == 0x80) {
-            /* UTF-8 continuation bytes start with binary 10. The first
-             * byte already produced a placeholder for this character. */
-            continue;
         }
-        /* Some tags contain multiple names. Display the first one only. */
+        /* A tag may contain several values. Use only the first. */
         if (!ch) break;
-        /* The current font supports printable ASCII. Keep one visible
-         * placeholder for other characters until a wider font is ready. */
-        text[n++] = ch >= 32 && ch <= 126 ? (char)ch : '?';
+        size_t added = music_put(text + n, capacity - n, ch);
+        /* Leave a narrow tail unused instead of splitting a Japanese letter. */
+        if (!added) break;
+        n += added;
     }
     /* All paths that produce text leave room for this final zero. */
     text[n] = 0;
+    /* Even 01.mp3 can have a Japanese title. Only the file worker
+     * decodes these labels, so a first font read cannot block drawing. */
+    music_font_prepare(text);
 }
 ```
 
 </details>
 
-### [`read_tags`](../src/audio/track_info.c#L136)
+### [`read_tags`](../src/audio/track_info.c#L249)
 
 A song can credit a guest with TPE1 and the band with TPE2. Keep the band in the separate album-artist row even when it arrives after the guest. A comment skips its language and description first.
 
@@ -1731,7 +1856,7 @@ static void read_tags(TrackInfo *info, FILE *file, const atomic_uint *cancelled,
 
 </details>
 
-### [`read_size`](../src/audio/track_info.c#L41)
+### [`read_size`](../src/audio/track_info.c#L46)
 
 Some tag versions use seven bits of each byte for a number and others use
 all eight. Take the four bytes 0, 0, 1, 0. With seven bits per step they
@@ -1769,7 +1894,7 @@ the complete JPEG and PNG functions, a worked crop and the texture lifetime.
 
 ## Drawing the screen
 
-### [`render_current_screen`](../src/main.c#L348)
+### [`render_current_screen`](../src/main.c#L379)
 
 Now Playing draws either the selected song or its empty message.
 Browse waits for its rows or an error message. Playlist draws album rows, a mix or a loading message. [Settings](functions/settings.md#settings_screen_render)
@@ -1878,7 +2003,7 @@ int tab_bar_render(void) {
 
 </details>
 
-### [`now_playing_render`](../src/screens/now_playing.c#L326)
+### [`now_playing_render`](../src/screens/now_playing.c#L340)
 
 In 2 of 8, the number starts at x = 416. A 12-pixel repeat icon centered
 at 404 leaves six pixels before the number. Choosing Off skips the draw
@@ -1934,9 +2059,10 @@ and word centered as one group.
 The screen borrows `app_state.track` and reads main's playback sample.
 Its clock and bar use `app_state.elapsed` even if another block of audio
 finishes while the GE is drawing. The
-status line and button label reflect that state. The title is drawn twice one
-pixel apart for weight. The UI shows 35 bytes per line even though the
-metadata record has space for 95 plus the terminating zero.
+status line and button label reflect that state. An ASCII title is drawn twice one
+pixel apart for weight. A Japanese title keeps a single stroke.
+Each line fits 35 seven-pixel steps and the metadata record has space
+for 95 bytes plus the terminating zero.
 The [status row](003-device-status.md#draw_device_status) reads the
 latest cached device snapshot just below the playback controls.
 
@@ -1952,7 +2078,10 @@ void now_playing_render(void) {
         /* The player header ends before y = 31. Fill all 241 remaining
          * rows to hide old list entries. In English, sixteen letters at a seven-pixel
          * advance span 112 pixels, leaving (480 - 112) / 2 = 184 at left. */
-        framebuffer_fill_rect(0, 31, 480, 241, theme_colors[COLOR_PLAYER_EMPTY]);
+        /* Repeat the tile across the whole width. Even without the sheet
+         * a solid fallback must cover the old album before drawing the text. */
+        if (!framebuffer_strip(BACKGROUND_EMPTY_TILE, 0, 31, 0, 480))
+            framebuffer_fill_rect(0, 31, 480, 241, theme_colors[COLOR_PLAYER_EMPTY]);
         framebuffer_text((480 - 7 * (int)strlen(ui.empty_player)) / 2, 147, ui.empty_player, INK);
         return;
     }
@@ -1972,7 +2101,7 @@ void now_playing_render(void) {
      *   215 │  └──────────────────┘                             │
      *   230 │  00:47   [==============              ]    01:34  │
      *   250 ├───────────────────────────────────────────────────┤
-     *   261 │  Browse               Stop                   Exit │
+     *   261 │  Browse               Stop                   Menu │
      *   271 └───────────────────────────────────────────────────┘
      *
      * Paint the three opaque bands first. Later draws overlap them. The
@@ -2030,17 +2159,12 @@ void now_playing_render(void) {
     }
 
     draw_cover(track, themed);
-    snprintf(text, sizeof(text), "%.35s", track->title);
-    /* The PSP font advances seven pixels per byte. Limit each
-     * line to 35 bytes and offset a second title pass by one pixel for weight. */
-    framebuffer_text(208, 72, text, INK);
-    framebuffer_text(209, 72, text, INK);
-    /* A zero in the first byte means an empty artist. Use a display-only fallback
-     * without changing the stored tag. */
-    snprintf(text, sizeof(text), "%.35s", track->artist[0] ? track->artist : ui.unknown_artist);
-    framebuffer_text(208, 95, text, ACCENT);
-    snprintf(text, sizeof(text), "%.35s", track->album);
-    framebuffer_text(208, 114, text, GRAY);
+    /* The 245-pixel column fits 35 small letters or 17 Japanese
+     * characters and a space. Give only a plain title the double stroke.
+     * A missing artist still uses the selected language's fallback. */
+    framebuffer_music(208, 72, track->title, 35, INK, 1);
+    framebuffer_music(208, 95, track->artist[0] ? track->artist : ui.unknown_artist, 35, ACCENT, 0);
+    framebuffer_music(208, 114, track->album, 35, GRAY, 0);
     /* A 10-pixel strip occupies [127,137) above the rule on line 142.
      * Start at 208 with the CPU alert for Opus, Vorbis, FLAC or ATRAC1. For WAV and
      * native codecs move the two labels left by the unused chip and its gap. */
@@ -2104,10 +2228,10 @@ void now_playing_render(void) {
     /* A 20-pixel cell centered at 261 stays inside the 22-pixel footer. */
     framebuffer_button(PLAYER_BACK, 23, 261);
     framebuffer_button(PLAYER_STOP, 218, 261);
-    framebuffer_button(PLAYER_EXIT, 417, 261);
+    framebuffer_binding(PLAYER_CONTEXT, 417, 261, GRAY);
     framebuffer_text(38, 257, ui.browse, GRAY);
     framebuffer_text(233, 257, ui.stop, GRAY);
-    framebuffer_text(439, 257, ui.exit, GRAY);
+    framebuffer_text(439, 257, ui.menu, GRAY);
 }
 ```
 
@@ -2269,7 +2393,7 @@ void song_badges(AudioFormat format, unsigned int rate, int mono, int selected, 
 
 </details>
 
-### [`draw_cover`](../src/screens/now_playing.c#L167)
+### [`draw_cover`](../src/screens/now_playing.c#L173)
 
 The photo starts at LCD position (19, 47). The shadow and border extend past
 that square. The body PNG includes both. Its first row on page A lands at y = 31,
@@ -2323,14 +2447,17 @@ static void draw_cover(const TrackInfo *track, int themed) {
 
 </details>
 
-### [`draw_progress`](../src/screens/now_playing.c#L207)
+### [`draw_progress`](../src/screens/now_playing.c#L213)
 
 The audio thread knows how many seconds it has sent to the PSP. The total
 length is a separate piece of text inside some MP3s. We can always show
 elapsed time. We can only calculate a fraction when the total is known. That
 is why you can see a moving clock beside an empty bar. The 350 × 10
 track includes a one-pixel border. The 348-pixel fill begins at x = 66.
-At halfway, 174 pixels of the interior still show the original PNG.
+At halfway, [framebuffer_strip](theme-design.md#framebuffer_strip) reads the
+first 174 columns of `progress_fill.png`. The next 174 columns still show
+`progress_track.png`. The CPU divides the elapsed time by the duration
+after multiplying by 348, so 47 seconds out of 94 produces 174 instead of zero.
 
 <details>
 <summary>Read the full function</summary>
@@ -2355,24 +2482,27 @@ static void draw_progress(unsigned int duration, unsigned int elapsed) {
      * the bar at 348 if the song outlasts its tag. Multiply before
      * dividing so integer division does not turn 47/94 into zero. */
     int width = duration ? (elapsed >= duration ? 348 : (int)(348 * elapsed / duration)) : 0;
-    /* Inside the border we paint the entire track gray, then cover
-     * the played part with blue. The last fill lightens its top 3 rows.
+    /* At 00:47 of 01:34, reveal the leftmost 174 columns of the
+     * 348 × 8 progress PNG. Its colors and highlights belong to the
+     * designer. The original track remains visible to its right.
      *
-     *    00:47    66                240                414    01:34
-     *             ┌──────────────────┬──────────────────┐
-     *             │ 174 blue pixels  │ 174 gray pixels  │
-     *             └──────────────────┴──────────────────┘
+     *     LCD x     65 66             240             414 415
+     *                | | played image  | empty track   | |
+     *                 border                            border
      *
-     * For an unknown duration, both blue fills have zero width.
-     * The renderer skips them and leaves the whole bar gray. */
+     * Zero seconds or unknown duration reveals no fill. */
     /* Restore the gray track and its one-pixel border if the PNG
      * is absent. The moving fill has the same origin in either case. */
     if (!framebuffer_background(BACKGROUND_PROGRESS_TRACK, 65, 230)) {
         framebuffer_fill_rect(65, 230, 350, 10, 0xffb9aea6);
         framebuffer_fill_rect(66, 231, 348, 8, 0xffe7e4e1);
     }
-    framebuffer_fill_rect(66, 231, width, 8, ACCENT);
-    framebuffer_fill_rect(66, 231, width, 3, theme_colors[COLOR_PROGRESS_LIGHT]);
+    /* Only a failed sheet needs the plain recovery bar. It still shows
+     * how much of the current song has played without any background PNG. */
+    if (!framebuffer_strip(BACKGROUND_PROGRESS_FILL, 66, 231, 0, width)) {
+        framebuffer_fill_rect(66, 231, width, 8, ACCENT);
+        framebuffer_fill_rect(66, 231, width, 3, theme_colors[COLOR_PROGRESS_LIGHT]);
+    }
 }
 ```
 
@@ -2388,17 +2518,18 @@ fallback and transparency. On the [PSP-3000](003-playback-tests.md#psp-3000-list
 the first run stalled at 00:05. The retry reached 01:34 with audible piano,
 stable PNG artwork, working pause and resume, and a clean exit with START.
 
-### [`render_art_status`](../src/main.c#L305)
+### [`render_art_status`](../src/main.c#L344)
 
 Open Browse while **Scan** checks the library or **Art** converts a cover. The current song summary ends
 by column 341 and the first dot starts at 352. The clock begins at 416.
 [Browse](002-folder-playback.md#file_browser_screen_render) only shortens
 its temporary label. The file path stays intact. Settings also leaves a gap above the buttons. Playlist uses the same clock area as Browse.
-On Now Playing the same dots fit in the lowest row. If the worker is idle, the
+Now Playing has its own strip of eight frames to match the lower footer.
+At phase 8, skip the first 7 × 13 = 91 pixels of the PNG and draw the final 13. If the worker is idle, the
 function leaves the newly drawn footer alone.
 
 The Spanish labels **Leer** and **Arte** each use four cells. Starting
-at 370 it ends before column 398, still clear of the SELECT key.
+at 370 it ends before column 398, still clear of the Menu prompt.
 
 <details>
 <summary>Read the full function</summary>
@@ -2412,30 +2543,22 @@ static void render_art_status(void) {
 
 	/* Browse, Playlist and Settings have a row of keys. Scan or Art shares the line above
 	 * them with the clock. On the other screens the gap before
-	 * SELECT leaves room in the bottom row itself.
+	 * START leaves room in the bottom row itself.
 	 *
 	 *             352       365 370     398       x (end excluded)
 	 * Lists  224   [ dots   )    [ Scan )    clock at x = 416
-	 * Others 255   [ dots   )    [ Scan )    SELECT centered at 417
+	 * Others 255   [ dots   )    [ Scan )    START centered at 417
 	 *
-	 * Each dot starts at an offset inside a 13 by 13 pixel square.
-	 * Starting at its top, follow the rim clockwise in eight steps. */
+	 * Each footer has eight 13 × 13 frames in a single horizontal PNG.
+	 * Phase 1 starts at column 0, phase 8 starts at 91 and phase 9
+	 * wraps to zero. Subtract one only after ruling out idle above. */
 	int list = app_state.active_screen != AUDIO_PLAYER;
 	int top = list ? 224 : 255;
-	static const unsigned char dots[8][2] = {
-		{5,0}, {9,1}, {10,5}, {9,9}, {5,10}, {1,9}, {0,5}, {1,1}
-	};
-	unsigned int accent = theme_colors[COLOR_BROWSE_ACCENT];
-	/* Draw a three-pixel square followed by two smaller ones. For
-	 * phase 1 the remainder after dividing by 8 gives 0, 7 and 6.
-	 * Adding 7 keeps the unsigned index positive before division. */
-	for (unsigned int i = 0; i < 3; ++i) {
-		unsigned int index = (phase + 7 - i) % 8;
-		framebuffer_fill_rect(352 + dots[index][0], top + dots[index][1],
-		                      3 - i, 3 - i, accent);
-	}
+	ThemeBackground image = list ? BACKGROUND_LIST_SPINNER : BACKGROUND_PLAYER_SPINNER;
+	int offset = ((phase - 1) % 8) * 13;
+	framebuffer_strip(image, 352, top, offset, 13);
 	/* The library and artwork jobs run in order. Both use the same
-	 * four-cell slot [370,398) before SELECT. No second texture is needed. */
+	 * four-cell slot [370,398) before START. No second texture is needed. */
 	const char *label = file_worker_indexing() ? ui.scan : ui.art;
 	framebuffer_text(370, top + 2, label, theme_colors[COLOR_BROWSE_INK]);
 }
@@ -2506,7 +2629,7 @@ int app_state_idle(int busy, unsigned int now) {
 
 </details>
 
-### [`read_session_ini`](../src/state/session.c#L68)
+### [`read_session_ini`](../src/state/session.c#L69)
 
 Try moving `seconds=118` before the path or deleting the time entirely. The reader needs only the name, so both versions select the same row at zero. A missing path still fails.
 
@@ -2523,7 +2646,7 @@ static int read_session_ini(FILE *file) {
 
 </details>
 
-### [`read_old_session`](../src/state/session.c#L84)
+### [`read_old_session`](../src/state/session.c#L85)
 
 An old bookmark for 05:00 stores the time as four bytes, 44, 1, 0 and 0.
 On the PSP these mean 44 + 256 = 300 seconds. The last byte of the

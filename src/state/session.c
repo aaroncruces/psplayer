@@ -2,12 +2,13 @@
  * @file session.c
  * @brief Return to the last song even if its position in the album changed.
  *
- * Suppose you play B.mp3, move the highlight to C.mp3 and quit. Main
+ * Suppose you play B.mp3, highlight C.mp3 in Browse and quit. Main
  * remembers B when sound starts and saves its path on exit. Next
  * launch, opening without a playlist skips the bookmark entirely.
  * Otherwise we check the path, ask the file worker for that album
  * and look for B by name. Adding A.mp3 moves B down one row. Removing
- * B or finishing the queue leaves Now Playing empty. Browse can still show the music root.
+ * B or finishing the queue leaves Now Playing empty. A silent step to
+ * C in Now Playing deliberately changes the saved selection to C.
  *
  * For example, leave song 19 at 01:58. A new launch can select song 19
  * or the first song at 00:00, or open without a playlist. The old time
@@ -289,8 +290,8 @@ int session_restore(const MusicFolder *album) {
 /**
  * @brief Remember a confirmed start, an explicit queue edit or the end of the list.
  *
- * A failed opening never reaches this call. Keep the previous good name
- * until a new song actually plays. The one-song development demo has
+ * A failed opening never reaches this call. A silent step in Now Playing
+ * counts as an explicit choice. The one-song development demo has
  * its own startup path and should leave real listening history alone.
  */
 void session_remember(void) {

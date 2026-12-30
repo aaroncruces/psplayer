@@ -22,8 +22,8 @@
  * An early read error stops playback and closes the audio channel before
  * the decoder is released. Only the comparison and tone tests keep clips.
  */
-#include "wma_helper.h"
-#include "volume_reader.h"
+#include "modules/system/wma_helper.h"
+#include "modules/system/volume_reader.h"
 #include "lib/psp_status.h"
 #include "lib/graphics/framebuffer.h"
 #include <pspkernel.h>
@@ -377,7 +377,7 @@ static void draw_song(const Track *track, unsigned int seconds, int paused, int 
     framebuffer_text(19, 257, "WMA playback test", gray);
     framebuffer_icon(ICON_SELECT, 417, 261);
     framebuffer_text(439, 257, "Exit", gray);
-    framebuffer_swap_buffers();
+    framebuffer_swap_buffers(NULL); /* The probe has no menu to draw over the song. */
 }
 
 /**

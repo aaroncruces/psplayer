@@ -75,7 +75,7 @@ identify ATRAC3 and ATRAC3plus. Neither lists original ATRAC1.
 
 ## Functions in at1.c
 
-### [`prepare`](../src/codecs/at1.c#L73)
+### [`prepare`](../src/modules/codecs/at1.c#L73)
 
 At scale index 15 the input is unchanged. Move up three entries and it doubles. Preparing 64 gains once saves an exponent calculation for every group.
 
@@ -123,7 +123,7 @@ static void prepare(void) {
 
 </details>
 
-### [`rotate`](../src/codecs/at1.c#L120)
+### [`rotate`](../src/modules/codecs/at1.c#L120)
 
 Set the second point to (1,0). The output now equals the first point. The Fourier loop uses this identity at the beginning of every group.
 
@@ -138,7 +138,7 @@ static inline Point rotate(Point a, Point b) {
 
 </details>
 
-### [`synthesize`](../src/codecs/at1.c#L138)
+### [`synthesize`](../src/modules/codecs/at1.c#L138)
 
 Watch a drum attack. Four blocks of 32 fill the same space as one long block of 128. The last sixteen values in each block are saved for the next overlap, including across packet boundaries.
 
@@ -206,7 +206,7 @@ static void synthesize(float *data, int size, int reverse, float *tail) {
 
 </details>
 
-### [`join_bands`](../src/codecs/at1.c#L208)
+### [`join_bands`](../src/modules/codecs/at1.c#L208)
 
 Two 128-sample inputs become 256 samples. A second pass gives 512. Each pass has a separate history so its start sounds continuous with the previous packet.
 
@@ -240,7 +240,7 @@ static void join_bands(const float *low, const float *high, int count, float *de
 
 </details>
 
-### [`bits`](../src/codecs/at1.c#L243)
+### [`bits`](../src/modules/codecs/at1.c#L243)
 
 Start at bit seven of 01 A0 in hexadecimal and read four bits. One comes from the first byte and 101 from the next. The answer is binary 1101, or 13.
 
@@ -260,7 +260,7 @@ static inline unsigned bits(const unsigned char *unit, int *bit, int width) {
 
 </details>
 
-### [`unpack`](../src/codecs/at1.c#L264)
+### [`unpack`](../src/modules/codecs/at1.c#L264)
 
 Follow the second low-frequency group. With long blocks it starts at position eight. With short blocks it starts 32 places from the beginning. A group that crosses the packet boundary fails before reading any of its values.
 
@@ -328,7 +328,7 @@ static int unpack(const unsigned char *unit, History *history) {
 
 </details>
 
-### [`render`](../src/codecs/at1.c#L331)
+### [`render`](../src/modules/codecs/at1.c#L331)
 
 A full row contains 512 pairs, 1,024 shorts or 2,048 bytes. For mono compare positions zero and one. Both contain the first sample.
 
@@ -367,7 +367,7 @@ static int render(int16_t **samples) {
 
 </details>
 
-### [`at1_decode`](../src/codecs/at1.c#L370)
+### [`at1_decode`](../src/modules/codecs/at1.c#L370)
 
 The worker owns the file. Calling this function borrows the module’s working memory until one packet is complete. Its return restores the player’s register even on an error.
 
@@ -387,7 +387,7 @@ static int at1_decode(int16_t **samples) {
 
 </details>
 
-### [`module_start`](../src/codecs/at1.c#L390)
+### [`module_start`](../src/modules/codecs/at1.c#L390)
 
 Two sound units in a packet give 424 bytes. The player supplies that number and a place to write two addresses. A mismatch returns without writing either.
 
@@ -411,7 +411,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`module_stop`](../src/codecs/at1.c#L413)
+### [`module_stop`](../src/modules/codecs/at1.c#L413)
 
 The player has already given up the last speaker row. No separate allocation survives the unload.
 

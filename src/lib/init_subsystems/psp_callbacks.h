@@ -4,14 +4,17 @@
  *
  * Call psp_setup_callbacks() during startup. Then check psp_exit_requested()
  * even on turns when no buttons were pressed. When it becomes true, leave
- * the loop and follow the same cleanup path as SELECT. The request stays true
+ * the loop and follow the same cleanup path as the Exit menu. The request stays true
  * until the program ends. Check psp_take_power_events() separately on
  * each turn. Sleep and wake are temporary. A song playing at 00:25 can
- * close its file on sleep and restart at 00:00 on wake.
- * After handling PLAYER_SLEEP call psp_sleep_prepared() even when idle.
- * This lets the callback release any temporary power lock. Call
+ * close its file on sleep and reopen at 00:25 on wake.
+ * After handling PLAYER_SLEEP call psp_sleep_prepared() with the cleanup
+ * result, even when idle. It can issue a deferred sleep exactly once. Call
  * psp_sleep_finished() once when leaving the wake wait, including when
  * the PSP sent no wake notice and the fallback timer expired.
+ * Until then a second POWER report cannot start another audio shutdown.
+ * Real suspend and wake notifications still reach main, including when
+ * the PSP combines them with a switch press.
  */
 #pragma once
 
@@ -37,12 +40,14 @@ unsigned int psp_take_power_events(void);
 /**
  * @brief Tell the power callback that main finished its sleep preparation.
  *
- * Call once for each collected sleep bit after the audio stop attempt.
+ * Call on main once for each collected sleep bit. Only a query already
+ * deferred by the guard needs an explicit request from the player.
  * Even if the worker times out, main must let the callback finish. The
  * worker keeps its own resources until it really stops. A second sleep
  * notice during the same wait needs a reply but no second bookmark.
+ * @param ready One if the workers are quiet, zero to abandon the replay.
  */
-void psp_sleep_prepared(void);
+void psp_sleep_prepared(int ready);
 
 /**
  * @brief End the current sleep cycle so the next press can defer sleep.
@@ -67,12 +72,21 @@ void psp_sleep_finished(void);
 int psp_setup_callbacks(void);
 
 /**
- * @brief Check whether the PSP has asked us to quit.
+ * @brief Request the same shutdown as a confirmed HOME dialog.
+ *
+ * Call after the second Exit press. This is safe on the callback thread
+ * too. The main loop owns all saves and does them once, even if both
+ * requests arrive during a single frame.
+ */
+void psp_request_exit(void);
+
+/**
+ * @brief Check whether either exit route has been confirmed.
  *
  * Use in the main loop condition. A nonzero result is the signal to start
  * cleanup. Keep doing normal work between checks so playback and drawing can
  * continue.
  *
- * @return Nonzero after the system exit callback runs, otherwise zero.
+ * @return Nonzero after a menu or system exit request, otherwise zero.
  */
 int psp_exit_requested(void);

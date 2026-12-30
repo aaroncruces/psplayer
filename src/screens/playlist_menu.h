@@ -28,6 +28,18 @@
 
 #include "files/music_folder.h"
 
+/* START without a row offers Exit alone. Keep -1 for the queue. */
+enum { MENU_NO_ITEM = -2 };
+
+/**
+ * @brief Open the single Exit confirmation from Settings or a START menu.
+ *
+ * Call from the main thread after the first Exit choice. Keep dispatching
+ * readings through playlist_menu_update. Back restores the previous page,
+ * while a fresh Confirm asks main to save the session and close the app.
+ */
+void playlist_menu_exit(void);
+
 /**
  * @brief Show actions for a song or a Browse folder without playing it.
  *
@@ -72,7 +84,7 @@ int playlist_menu_typing(void);
  * being discovered, because Shuffle and Repeat need no catalog paths.
  * @param actions Buttons translated by controls_read(), possibly zero.
  * @param active Button activity from the same sample, including release.
- * @param row Ordinary root item, or -1 for the shortcut. Used only on open.
+ * @param row Ordinary root item, -1 for the shortcut or MENU_NO_ITEM for Exit alone.
  * @return One to draw the next menu frame or reveal the underlying list.
  */
 int playlist_menu_update(unsigned int actions, int row, int active);

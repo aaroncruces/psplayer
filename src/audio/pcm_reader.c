@@ -25,6 +25,7 @@
  * back too. Only one worker uses this state. Main may release it after
  * the kernel confirms that the worker is gone.
  */
+#include "lib/package.h"
 #include "pcm_reader.h"
 #include "lib/psp_service.h"
 #include "codec.h"
@@ -163,8 +164,8 @@ static int load_software(AudioFormat format) {
     /* No safe file location or a module still waiting for disposal. */
     if (!module_path[0] || module_id >= 0) return 0;
     strcpy(module_name, name);
-    module_id = sceKernelLoadModule(module_path, 0, NULL);
-    /* A missing file must leave the selection in Error, never Finished. */
+    module_id = package_load(module_path, sceKernelLoadModule);
+    /* A missing or mismatched decoder leaves the selection in Error, never Finished. */
     if (module_id < 0) return 0;
     CodecLink link = { CODEC_VERSION, &entry };
     int status = 0; /* The module reports zero when it agrees to stay. */
@@ -226,15 +227,19 @@ static int prepare_wma(void) {
  * Main calls this after collecting the audio thread. An ordinary song
  * change uses pcm_release instead, keeping the parser and mode request
  * available for another WMA. A wake can then start a fresh session.
+ * @return One when all owned services are released, zero to skip manual sleep.
  */
-void pcm_shutdown(void) {
+int pcm_shutdown(void) {
     pcm_release();
     /* A stuck decoder can still call both services. Leave them intact. */
-    if (module_id >= 0) return;
+    if (module_id >= 0 || av_loaded || atrac_loaded) return 0;
     psp_service_release(&boot_service);
     psp_service_release(&asf_service);
     card_load = NULL; /* Nothing may call the adapter once it stops. */
     psp_service_release(&loader_service);
+    /* A negative ID means the service was unused or has been returned.
+     * A refused unload must keep us from asking for immediate sleep. */
+    return boot_service.id < 0 && asf_service.id < 0 && loader_service.id < 0;
 }
 
 /**
@@ -270,8 +275,8 @@ static int open_wma(const char *path, unsigned int second) {
     if (sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC) < 0) return -1;
     av_loaded = 1;
     strcpy(module_name, "wma.prx"); /* Fits the space reserved by pcm_init. */
-    module_id = sceKernelLoadModule(module_path, 0, NULL);
-    /* Loading can fail if the native ASF reader is absent. The common
+    module_id = package_load(module_path, sceKernelLoadModule);
+    /* A bad WMA module or absent ASF reader can prevent loading. The common
      * cleanup below still releases the base audio library. */
     if (module_id >= 0) {
         WmaLink link = { CODEC_VERSION, &wma_read, path, header.rate, second, header.frames };
@@ -326,8 +331,8 @@ static int open_atrac(const char *path, unsigned int second) {
         atrac_loaded = 1;
         strcpy(module_name, "at3.prx");
     }
-    module_id = sceKernelLoadModule(module_path, 0, NULL);
-    /* A missing module still requires closing the file and any services. */
+    module_id = package_load(module_path, sceKernelLoadModule);
+    /* A rejected module still requires closing the file and any services. */
     if (module_id < 0) goto failed;
     AtracLink link = {CODEC_VERSION, track.bytes, track.pairs, &atrac};
     int status = -1; /* A successful kernel call alone cannot promise sound. */
@@ -395,8 +400,8 @@ static int open_aac(const char *path, AudioFormat format, unsigned int second) {
     if (sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC) < 0) goto failed;
     av_loaded = 1;
     strcpy(module_name, "aac.prx");
-    module_id = sceKernelLoadModule(module_path, 0, NULL);
-    /* Missing decoder files leave the selected song visible in error. */
+    module_id = package_load(module_path, sceKernelLoadModule);
+    /* Missing or damaged AAC code leaves the selected song visible in error. */
     if (module_id < 0) goto failed;
     AacLink link = {AAC_LINK_VERSION, header.rate, &aac, profile};
     int status = -1; /* Require the input, output and decoder addresses. */

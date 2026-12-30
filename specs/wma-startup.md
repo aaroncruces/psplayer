@@ -72,12 +72,11 @@ attempt or application exit. No song filename becomes a module path.
 
 **Listener report from the PSP menu** — WMA sounded clean on the PSP-3000,
 including switching to MP3 and back to WMA without PSPLink. SELECT felt
-too abrupt for a release. It remains a development shortcut until the
-[planned release exit](controls.md#first-release-plan).
+too abrupt for a release. [Exit in the menu](controls.md#leaving-yapmp) now replaces that shortcut.
 
 ## Functions in wml.c
 
-### [`module_start`](../src/codecs/wml.c#L37)
+### [`module_start`](../src/modules/system/wml.c#L37)
 
 Read the two stars from the inside out. The first follows the copied address to the player’s empty slot. The second lets the module put its loader address there. Only that slot survives the return.
 
@@ -101,7 +100,7 @@ int module_start(SceSize args, void *argp) {
 
 </details>
 
-### [`module_stop`](../src/codecs/wml.c#L60)
+### [`module_stop`](../src/modules/system/wml.c#L60)
 
 The adapter owns no music or speaker rows. Once the player stops it, the player must discard the borrowed loader address.
 

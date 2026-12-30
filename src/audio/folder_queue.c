@@ -7,8 +7,12 @@
  * @brief Remember which songs belong together when the listener browses
  *        elsewhere.
  *
- * Start song 2 in Piano and open the Jazz folder. Right should play song 3
- * in Piano. We keep the list that supplied song 2 and let Files reuse a
+ * When Ready or paused on song 2, Right selects song 3 in silence.
+ * Only the file worker reads its labels and cover. Cross can then start
+ * song 3 at zero. At the end of the list even a pause keeps its place.
+ *
+ * Start song 2 in Piano and browse Jazz. Back in Now Playing, Right starts
+ * song 3 in Piano. We keep the list that supplied song 2 and let Files reuse a
  * second list for Jazz. Only choosing a song in Jazz changes which list we
  * protect. Adding to Now Playing takes a private copy of these rows
  * on the first edit. The source folder or saved mix retains its order. After the last song
@@ -47,8 +51,8 @@ static const MusicFolder *order;
  * scans never borrow it. Keep the allocation for reuse until shutdown. */
 static MusicFolder *personal;
 
-/* These three actions all start sound. They differ in what the listener
- * should see while the new song opens. */
+/* These choices control the picture and labels independently of sound.
+ * A silent skip needs the same cover as a playing skip. */
 enum track_change {
     REPLAY_TRACK,   /* Keep the current details without requesting them again. */
     SAME_FOLDER,    /* Keep them until main receives the next complete set. */
@@ -147,6 +151,31 @@ void folder_queue_path(char *path) {
 }
 
 /**
+ * @brief Ask for the selected song's title and cover without starting sound.
+ *
+ * Right from track 7 to 8 needs fresh tags even when the speakers are
+ * silent. Keep the cover if both songs belong to the same folder. In a
+ * mixed playlist the next folder may reuse that picture's memory, so
+ * release the old reference before giving the file worker another turn.
+ * @param path Borrowed full filename. The worker copies it during this call.
+ * @param change SAME_FOLDER to keep the cover or NEW_FOLDER to release it.
+ */
+static void request_details(const char *path, enum track_change change) {
+    /* This call only saves the path. Main will hand it to the worker
+     * later in file_worker_poll(), after we have decided what to show. */
+    int queued = file_worker_track(path);
+    /* Release the picture before a different folder can reuse its pixels.
+     * A rejected request also needs the filename now because no reply can
+     * replace the old title. Otherwise keep the whole record together. */
+    if (change == NEW_FOLDER || !queued) {
+        /* The album is the directory containing the song. A playlist
+         * file may live in another folder entirely. */
+        int row = order->directories + app_state.queue.position - 1;
+        track_info_defaults(&app_state.track, order->parents[row] ? order->parents[row] : order->path, path);
+    }
+}
+
+/**
  * @brief Look up the chosen filename and ask the audio thread to play it.
  *
  * Suppose rows 0 and 1 are folders. Song 1 is row 2 and song 3 is row 4. We
@@ -187,18 +216,7 @@ static void play_track(enum track_change change) {
      * selection can still arrive after Stop and Cross. */
     if (change == REPLAY_TRACK) return;
 
-    /* This call only saves the path. Main will hand it to the worker
-     * later in file_worker_poll(), after we have decided what to show. */
-    int queued = file_worker_track(path);
-    /* Release the picture before a different folder can reuse its pixels.
-     * A rejected request also needs the filename now because no reply can
-     * replace the old title. Otherwise keep the whole record together. */
-    if (change == NEW_FOLDER || !queued) {
-        /* The album is the directory containing the song. A playlist
-         * file may live in another folder entirely. */
-        int row = order->directories + app_state.queue.position - 1;
-        track_info_defaults(&app_state.track, order->parents[row] ? order->parents[row] : order->path, path);
-    }
+    request_details(path, change);
 }
 
 /**
@@ -325,6 +343,9 @@ int folder_queue_start(const MusicFolder *folder, int selected) {
 /**
  * @brief Move to the previous or next song if it exists.
  *
+ * From Ready or Pause, move silently. A valid move leaves the next
+ * song ready at zero. Wait to close a paused song until we know there
+ * is a next row, so a blocked tap still lets Cross resume at its old time.
  * Calculate the proposed song number before changing anything. At 8 of 8,
  * adding one gives 9. A manual Right leaves the selection at 8 of 8.
  * After a natural end, Repeat playlist wraps from 8 to 1. Repeat song
@@ -332,20 +353,21 @@ int folder_queue_start(const MusicFolder *folder, int selected) {
  * selection only when no track follows and repeat is off.
  *
  * @param direction Signed step of -1 for previous or 1 for next.
- * @return 1 for a requested change, 0 when idle, out of bounds or given a
- *         different step.
+ * @return One if the selection or playback changes, zero at a manual
+ *         boundary, without a selection or for an invalid step.
  */
 int folder_queue_skip(int direction) {
-    /* Idle preserves the selection for replay. Only a single signed step
-     * during non-idle playback may move it. */
-    if (mp3_state() == PLAYBACK_IDLE || (direction != -1 && direction != 1)) return 0;
+    /* No current row means there is no previous path or cover to compare.
+     * Accept only single steps from the D-pad or the end of a song. */
+    if (!order || !app_state.queue.position || (direction != -1 && direction != 1)) return 0;
+    PlaybackState state = mp3_state(); /* Keep the intent from before a possible Stop. */
     /* Calculate next locally. Assigning it straight to app_state would
      * let an invalid move put 0 or count + 1 on screen. */
     int previous = app_state.queue.position;
     int next = previous + direction;
     /* Only a clean end can loop. Never turn a decoder failure or a
      * manual skip into another attempt at the same broken song. */
-    if (direction == 1 && mp3_state() == PLAYBACK_FINISHED) {
+    if (direction == 1 && state == PLAYBACK_FINISHED) {
         /* Replaying row 2 of A, B, B keeps the first B selected. Reuse
          * its tags and cover while restarting at 00:00. */
         if (app_state.repeat == REPEAT_ONE && previous > 0) {
@@ -369,7 +391,20 @@ int folder_queue_skip(int direction) {
     int old = order->directories + previous - 1;
     int changed = (order->kind == CUSTOM_LIST || order->kind == RAM_QUEUE) &&
                   strcmp(order->parents[row], order->parents[old]);
-    play_track(changed ? NEW_FOLDER : SAME_FOLDER);
+    enum track_change change = changed ? NEW_FOLDER : SAME_FOLDER;
+    /* Ready has no sound to replace. Pause still owns the old song.
+     * Stop releases it asynchronously and makes Cross start the selected
+     * file at zero instead of resuming the previous recording. */
+    if (state == PLAYBACK_IDLE || state == PLAYBACK_PAUSED) {
+        /* Repeated taps in Ready need no further audio commands. */
+        if (state == PLAYBACK_PAUSED) mp3_stop();
+        char path[MP3_PATH_SIZE]; /* The file request copies this local name. */
+        folder_queue_path(path);
+        request_details(path, change);
+    } else {
+        /* Continue an active play request or advance after a natural end. */
+        play_track(change);
+    }
     /* Main can redraw the new position now, even if its tags are still
      * loading. */
     return 1;

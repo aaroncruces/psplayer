@@ -262,7 +262,7 @@ also serve Browse. [Queue selection](002-folder-playback.md#folder_queue_start)
 and [skip](002-folder-playback.md#folder_queue_skip) compare the actual
 song folders before releasing a cover.
 
-### [`collections_add`](../src/files/collections.c#L97)
+### [`collections_add`](../src/files/collections.c#L101)
 
 The first song adds its parent once. Each list takes a pointer from the far end of the array, so discovering a late mix costs one copy of its own name.
 
@@ -304,13 +304,18 @@ static void collections_add(const char *folder, const char *name) {
         /* Each preceding mix counts toward the total but occupies no album slot. */
         pending.paths[pending.count - pending.mixes] = path;
     }
+    /* Check the caption on cached and newly discovered rows. A Japanese
+     * album name needs drawings even before the listener opens it.
+     * Song names inside unopened albums can wait for a folder request. */
+    const char *slash = strrchr(path, '/');
+    music_font_prepare(slash ? slash + 1 : path);
     ++pending.count;
 }
 ```
 
 </details>
 
-### [`compare_collection`](../src/files/collections.c#L81)
+### [`compare_collection`](../src/files/collections.c#L85)
 
 Live sorts under L even if it sits inside Artist. When two albums are both called Live, their parent paths break the tie.
 
@@ -329,7 +334,7 @@ static int compare_collection(const void *a, const void *b) {
 
 </details>
 
-### [`collections_publish`](../src/files/collections.c#L192)
+### [`collections_publish`](../src/files/collections.c#L201)
 
 After sorting, a mix in slot 1023 puts the first album at display row 1. Remember the old selection by path before freeing the old names. [Translate the visible row](playlist-menu.md#collections_path) so the mix appears first and no album has to move during an edit.
 
@@ -369,7 +374,7 @@ int collections_publish(int row) {
 
 </details>
 
-### [`collections_ready`](../src/files/collections.c#L549)
+### [`collections_ready`](../src/files/collections.c#L563)
 
 Before publication a count of zero can still change. After publication zero means an empty library and the listener can see the empty message.
 
@@ -384,7 +389,7 @@ int collections_ready(void) {
 
 </details>
 
-### [`resolve_song`](../src/files/collections.c#L645)
+### [`resolve_song`](../src/files/collections.c#L659)
 
 Try ../Artist/Live/Test tone.mp3 from Mixes. The first parent removes Mixes. A second parent there would remove MUSIC, so the worker rejects that line.
 
@@ -440,7 +445,7 @@ static int resolve_song(char *path, const char *mix, char *line) {
 
 </details>
 
-### [`collections_read_mix`](../src/files/collections.c#L856)
+### [`collections_read_mix`](../src/files/collections.c#L870)
 
 The first and third lines can point at the same song. Keep two rows so that starting the last one does not accidentally restart the list.
 
@@ -489,7 +494,7 @@ void collections_read_mix(MusicFolder *folder, const atomic_uint *cancelled) {
 
 </details>
 
-### [`make_album_tile`](../src/codecs/artwork.c#L516)
+### [`make_album_tile`](../src/modules/graphics/artwork.c#L520)
 
 The first ten columns become one output column. The next eleven become the second. Splitting at these rounded boundaries uses every source pixel once.
 
@@ -525,7 +530,7 @@ static void make_album_tile(void) {
 
 </details>
 
-### [`cover_tile`](../src/audio/cover.c#L155)
+### [`cover_tile`](../src/audio/cover.c#L182)
 
 Row 8 reuses the space once used by row 0. Until the new image arrives a folder icon avoids showing the previous album there.
 
@@ -545,7 +550,7 @@ int cover_tile(int index, int line, TextureRegion *region) {
 
 </details>
 
-### [`cover_request_tile`](../src/audio/cover.c#L171)
+### [`cover_request_tile`](../src/audio/cover.c#L198)
 
 Main checks eight small numbers. A verified cover for a requested row creates one read job. A missing cover leaves time for other work.
 
@@ -572,7 +577,7 @@ int cover_request_tile(void) {
 
 </details>
 
-### [`cover_read_tile`](../src/audio/cover.c#L194)
+### [`cover_read_tile`](../src/audio/cover.c#L221)
 
 Skip 168 colors in each of the first four rows. Four strips of 64 colors make 256, exactly enough for the little square.
 
@@ -583,18 +588,25 @@ Skip 168 colors in each of the first four rows. Four strips of 64 colors make 25
 void cover_read_tile(void) {
     const char *folder = collections.paths[requested - 1];
     char path[sizeof(ART_DIRECTORY "/00000000.art")];
-    snprintf(path, sizeof(path), ART_DIRECTORY "/%08x.art", cover_hash(folder, strlen(folder)));
+    snprintf(path, sizeof(path), ART_DIRECTORY "/%08x.art", tile_key[requested - 1]);
     success = 0; /* A previous album's reply must never count as this one. */
     int file = sceIoOpen(path, PSP_O_RDONLY, 0);
     /* No handle to close when the cache file has disappeared. */
     if (file < 0) return;
     CoverHeader header;
     unsigned short rows[TILE_ROWS][COVER_TEXTURE_SIZE];
-    /* Only trust the folder bytes after receiving a complete header. */
-    success = sceIoRead(file, &header, sizeof(header)) == sizeof(header) &&
-              header.key.version == ARTWORK_VERSION &&
-              !strncmp(header.key.folder, folder, sizeof(header.key.folder)) &&
-              sceIoRead(file, rows, sizeof(rows)) == sizeof(rows);
+    /* A hash collision must never show another album's picture. Check
+     * the exact directory, including the slash before a song's name. */
+    if (sceIoRead(file, &header, sizeof(header)) == sizeof(header)) {
+        size_t length = strlen(folder);
+        const char *name = header.key.folder;
+        int album = header.key.version == ARTWORK_VERSION && !strncmp(name, folder, sizeof(header.key.folder));
+        int track = header.key.version == SONG_ART_VERSION && !strncmp(name, folder, length) &&
+                    name[length] == '/' && memchr(name + length, 0, sizeof(header.key.folder) - length) &&
+                    !strchr(name + length + 1, '/');
+        /* Read colors only after identifying a picture from this album. */
+        success = (album || track) && sceIoRead(file, rows, sizeof(rows)) == sizeof(rows);
+    }
     sceIoClose(file);
     /* Each successful pass supplies four more rows of the small picture. */
     for (int i = 0; success && i < TILE_ROWS; ++i)
@@ -604,7 +616,7 @@ void cover_read_tile(void) {
 
 </details>
 
-### [`cover_accept_tile`](../src/audio/cover.c#L221)
+### [`cover_accept_tile`](../src/audio/cover.c#L255)
 
 Scroll by eight items while a read is in progress. The slot now wants a different album. The obsolete answer must never replace the new picture.
 
@@ -628,7 +640,7 @@ void cover_accept_tile(void) {
 
 </details>
 
-### [`update_collections`](../src/screens/file_browser_screen.c#L324)
+### [`update_collections`](../src/screens/file_browser_screen.c#L329)
 
 With two lists the second mix and first album are adjacent choices. One Down crosses the Albums heading. A second press is needed to open the folder.
 
@@ -685,7 +697,7 @@ static int update_collections(unsigned int actions) {
 
 </details>
 
-### [`draw_collection`](../src/screens/file_browser_screen.c#L591)
+### [`draw_collection`](../src/screens/file_browser_screen.c#L596)
 
 Both repeat icons use the same 12-pixel space and five-pixel gap. Only
 the Now Playing heading reserves those 17 pixels, and only while a repeat
@@ -717,8 +729,16 @@ static void draw_collection(int line, int y, int active, CollectionLayout map) {
         int loop = map.queue && !line && app_state.repeat != REPEAT_OFF;
         int width = 7 * (int)strlen(text); /* One byte per translated glyph. */
         int x = (480 - width - (loop ? 17 : 0)) / 2;
-        framebuffer_fill_rect(14, y + 10, x - 26, 1, MUTED);
-        framebuffer_fill_rect(492 - x, y + 10, x - 26, 1, MUTED);
+        /* Repeat the designer's line on either side. Subtract the left
+         * margin (14) and the gap (12) from the centered title position.
+         * With a long translation the title can leave no room for lines. */
+        int span = x - 26;
+        /* When the sheet is unavailable, the heading alone still identifies
+         * the group. Both strips have the same owner and the same length. */
+        if (span > 0) {
+            framebuffer_strip(BACKGROUND_DIVIDER, 14, y + 10, 0, span);
+            framebuffer_strip(BACKGROUND_DIVIDER, 492 - x, y + 10, 0, span);
+        }
         framebuffer_text(x, y + 6, text, MUTED);
         /* Icon coordinates name its center, six pixels beyond the gap. */
         if (loop) {
@@ -754,12 +774,12 @@ static void draw_collection(int line, int y, int active, CollectionLayout map) {
     const char *slash = strrchr(path, '/');
     const char *name = slash ? slash + 1 : path;
     TextureRegion tile; /* Only a successful lookup initializes these coordinates. */
-    int limit = 58; /* Keep seven-pixel letters clear of the arrow at x=460. */
+    size_t bytes = strlen(name); /* Exclude the mix extension before translating. */
     /* Hide the extension in the caption. The stored path stays intact. */
     if (mix) {
         const char *dot = strrchr(name, '.');
-        /* A long title still needs the same margin as an album. */
-        if (dot && dot > name && dot - name < limit) limit = dot - name;
+        /* Keep all bytes before the last dot, even for wide characters. */
+        if (dot && dot > name) bytes = dot - name;
         /* Discovery accepts both extensions in any letter case. Read
          * the real suffix before clipping the caption. Walk.M3U and
          * Walk.m3u8 must stay distinguishable even on the blue row. */
@@ -776,16 +796,16 @@ static void draw_collection(int line, int y, int active, CollectionLayout map) {
         /* A missing or pending picture never hides the album name. */
         framebuffer_icon(active ? ICON_FOLDER_SELECTED : ICON_FOLDER, 20, y + 10);
     }
-    char label[59]; /* Up to 58 bytes and the terminating zero. */
-    snprintf(label, sizeof(label), "%.*s", limit, name);
-    framebuffer_text(40, y + 6, label, active ? SELECTED_TEXT : INK);
+    char label[3 * 58 + 1]; /* Even a three-byte symbol per step fits. */
+    music_filename(label, sizeof(label), name, bytes);
+    framebuffer_music(40, y + 6, label, 58, active ? SELECTED_TEXT : INK, 0);
     framebuffer_text(460, y + 6, ui.arrow, active ? SELECTED_TEXT : ACCENT);
 }
 ```
 
 </details>
 
-### [`checkPlaylists`](../tests/ppsspp-navigation.mjs#L1651)
+### [`checkPlaylists`](../tests/ppsspp-navigation.mjs#L1807)
 
 First create Playlist 01 on the temporary emulator card. Check the header, save the next number and try Cancel on the deletion prompt. Remove that new file and compare every pixel with the original two-mix screen. Then play songs with the same filename from two different albums. The cover changes from blue to red to blue. The paused shortcut highlights row 3 despite the matching name in row 1.
 
@@ -799,45 +819,45 @@ async function checkPlaylists() {
     const menuPage = readFileSync(theme + 'menu_a.rgb565');
     const actual = await request('memory.read', {address: 0x040dc000, size: 128 * 1024});
     assert.ok(Buffer.from(actual.base64, 'base64').equals(menuPage));
-    const mixed = await capture('mixed', '2d6faa7701df8cfb9f4e7ea488df77af44b94cc2ca08fccc676da1009959033a');
+    const mixed = await capture('mixed', '390920308e958b60b27301ad316bc24351e2c2ab9060c033826d7ed6fc7b9992');
     await press('cross');
-    await capture('mixSongs', '32474d47d4dc4d43c7ede0b45efeec637efb61589694fc70f2c7808f026d68d8');
+    await capture('mixSongs', '567be8ee357e8e203f2281fa200881a1837fce6bff9615ec75c2bdf42a23342b');
     assert.equal(outputs().length, 0);
     await press('left');
     await capture('mixedAgain', mixed);
     await press('down');
     // Work.m3u now has its own selected badge below Walk.M3U8.
-    await capture('shortExtension', '7da2019d9e736f5bd5b104677fc36078f839ca3d49a4a093f99f59adc9b67e27');
+    await capture('shortExtension', 'c90598952dc9464e8ccec9e7a0585b57a391eae29341398a6163be3b5d133499');
     await press('down');
-    await capture('firstAlbum', '3ef74b31a63e900d5f7f7cdc9945b63faccb76919fe5b3e1009dece5b982b9b7');
+    await capture('firstAlbum', 'c26ade4c58c7afb6cb20b47996c9bce3d48671f93897ee029199ddbd57fb58f1');
     // START offers Add first, then Create. The shoulder press must stay
     // inside the modal. A second creation should propose number 02.
     const music = process.argv[2] + '/.ppsspp/MUSIC/';
     const created = music + 'Playlist 01.m3u8';
-    await request('input.buttons.send', {buttons: {start: false}});
+    await request('input.buttons.send', {buttons: {select: false}});
     await press('start');
     await press('ltrigger');
-    await capture('albumOptions', 'f5ea9d13da003e710a759674c9bab247650a3b024a822a3292790045fa3b1026');
+    await capture('albumOptions', '32236aa41aed8829eb2f708dabb7d4d8f7c5ca0a893c153cdc8b18b17ecd0abd');
     await press('down');
     await press('cross');
     // The debugger sees the plain dark surface under the native
     // keyboard. Finish without typing to choose Playlist 01 directly.
     const keyboard = await capture('keyboard', 'cbb34fe07d029d0168aa50f3bf43f1dda56c236ca55b3587dc9e8c8ecf2fc58f');
     await press('start');
-    const saved = await capture('created', 'b10d62798ebbb8179e3b8d944d7f338cf5f4684f385b2bfa7cccb9aa69ee35c1');
+    const saved = await capture('created', '16614f5598043f659cd552491baadd5ae1e0b28cd260c863451001babb99bbf5');
     assert.equal(readFileSync(created, 'utf8'), '#EXTM3U\n');
     // A new mix has no rows. Opening it should never tell the
     // listener to add music to the card or to restart the player.
     await press('cross');
-    await capture('emptyMix', 'c81c555096fb1f1e1c52414ec169c73cd06d07c9d7077db37a9b5f6e53c9ed64');
+    await capture('emptyMix', 'c3fdd088066cf85e19456084cf0753dd99733be6a937fc15e3d789ee071ee261');
     assert.equal(outputs().length, 0);
     await press('circle');
     // Browse supplies the first entry. Cancelling must leave just the
     // header. Two deliberate confirmations must produce two full lines.
     for (const key of ['rtrigger', 'right', 'start']) await press(key);
-    const actions = await capture('songActions', '0e0e84edba7e7def5d038c5c7c18ad919143681101546418d47bdb1574977655');
+    const actions = await capture('songActions', 'c98cf0de3258179c03a6d1dcbb7151da240af52181fba9b260f003ab9494103e');
     await press('cross');
-    await capture('picker', 'b52caaf123aa75d63b2fa6ba83a4d06e293324daa8d4db919256cab8b4d7ba54');
+    await capture('picker', '28abb97459e13df6674bd926e87fe937a77185d0e53668fb4826a1d042be467c');
     await press('circle');
     await capture('songBack', actions);
     await press('circle');
@@ -852,7 +872,7 @@ async function checkPlaylists() {
     // Reopen the result. The second row must use its real album path
     // even when copying from a playlist back into the same playlist.
     for (const key of ['ltrigger', 'cross', 'down']) await press(key);
-    await capture('repeatRows', 'a569a43f67341edde8724f4513c55714d946bd1ca8efc28d14142fc484babe8c');
+    await capture('repeatRows', 'b67482d38a643241026f79241a4275233ededb33c184d0957496a9a89db5e0ba');
     await press('start');
     await press('cross');
     await press('cross');
@@ -860,7 +880,7 @@ async function checkPlaylists() {
     assert.equal(outputs().length, 0);
     await press('circle');
     await press('start');
-    await capture('options', '9f5c4cabe3c03ee8a8b376e60e28695e3262fe4b6983123bc7bd9b57a637261d');
+    await capture('options', 'a9925baa9c33385f5da6d074a1cad078aa0b003c5a14cf949351409ba0f55053');
     await press('down');
     await press('cross');
     await capture('secondKeyboard', keyboard);
@@ -881,7 +901,7 @@ async function checkPlaylists() {
         await press('down');
         await press('down'); // Pass Shuffle to reach Delete.
         await press('cross');
-        await capture(confirm ? 'confirmAgain' : 'cancel', '4f09d16f4f43c5ed61c833f094b8f83881f57ec08cf7c44976247bc57ebe52f1');
+        await capture(confirm ? 'confirmAgain' : 'cancel', 'efba5a5a705896a682523d73be8f1a523be541d4e229d0db160a04f83b61a03a');
         if (confirm) await press('down');
         await press('cross');
         await capture(confirm ? 'restoredMix' : 'kept', confirm ? mixed : saved);
@@ -894,7 +914,7 @@ async function checkPlaylists() {
     await request('input.buttons.send', {buttons: {start: true}});
     await delay(100);
     await press('circle'); // Dismiss the destination list while START stays down.
-    await capture('playlistTracks', '1ebbec9d17f1ab33d7a595edcc2fea7d3984ea660fe72086f939c5cbc0998410');
+    await capture('playlistTracks', '95d32a02e1cc75c1bb2a2055b90be03cb9a0d9a0414dd87bf9aaa134e9a39563');
     assert.equal(outputs().length, 0);
     await press('circle');
     await press('up');
@@ -903,13 +923,13 @@ async function checkPlaylists() {
     await press('cross');
     await checkTone();
     await press('ltrigger');
-    await capture('liveCover', '0f404acbf8d2a524329ebfb1c06ff8f14903d85cfb94d43c1984f0ced7fc4cfc', 'progress');
+    await capture('liveCover', '27a78f2c63539aecb636d11e185dd585d94727cf027d65e72eab1b7c1ec8dcb2', 'progress');
     await press('right');
     await checkTone();
-    await capture('albumCover', 'fa8d5a69c3b7379dedccc9e4d6803ed60cd544b67b1d48aac1432864736400a2', 'progress');
+    await capture('albumCover', '10847b3b795b304a7446ad5deef4a00882be424729acf438b1988d9645a5d827', 'progress');
     await press('right');
     await checkTone();
-    await capture('repeatCover', '5db549dc64e5a33c472a451b1995782b067744d40ee0ed18f16333e2510c2042', 'progress');
+    await capture('repeatCover', '30e1d229413f56b73f1eef675537ad43dbf78281e5cf5fa05cfef6df68128e34', 'progress');
     // The first and third lines are the same file. Opening the paused
     // shortcut should highlight the third without sending any new samples.
     await press('cross');
@@ -917,9 +937,9 @@ async function checkPlaylists() {
     await press('rtrigger');
     await press('circle');
     await press('up');
-    await capture('pinnedMix', 'f30b32eede06d5c086ff6956d75713ba364d61fd3f7eda688fe911c66f1bef6e', true);
+    await capture('pinnedMix', 'fa8878634f0ec8c8e732db50db1359fc1e3cdc7e0385001e919e63cd78be90bf', true);
     await press('cross');
-    await capture('currentMixSong', 'a233a5909f17a5fa140f0689ed00043e5b206d71d9a4d3bb498a7b60bf1f4c9d', true);
+    await capture('currentMixSong', '87f0f6558027b6fb92792a375978ac4e3bf383b1d4f65e277f72be285f62b97e', true);
     assert.equal(outputs().length, quiet);
     assert.equal(releases(), 2);
     // Work is a one-song mix. After the last note its regular row stays
@@ -932,7 +952,7 @@ async function checkPlaylists() {
     for (let i = 0; i < 100 && releases() < 4; ++i) await delay(50);
     assert.equal(releases(), 4);
     await press('circle');
-    await capture('mixEnded', '7da2019d9e736f5bd5b104677fc36078f839ca3d49a4a093f99f59adc9b67e27');
+    await capture('mixEnded', 'c90598952dc9464e8ccec9e7a0585b57a391eae29341398a6163be3b5d133499');
     await press('ltrigger');
     await capture('emptyAfterMix', emptyPlayer);
     // The same selection in Browse can add to either file type.
@@ -1029,7 +1049,7 @@ async function checkPlaylists() {
 
 </details>
 
-### [`folder_queue_current`](../src/audio/folder_queue.c#L76)
+### [`folder_queue_current`](../src/audio/folder_queue.c#L80)
 
 Stop leaves a valid song number. A new launch without a bookmark has zero instead. Only the first case needs a shortcut.
 
@@ -1046,7 +1066,7 @@ const MusicFolder *folder_queue_current(void) {
 
 </details>
 
-### [`collection_layout`](../src/screens/file_browser_screen.c#L288)
+### [`collection_layout`](../src/screens/file_browser_screen.c#L293)
 
 With one queue, two mixes and one album, the shortcut is on line 1, the mixes start at 3 and the album starts at 6. Removing the mixes moves the album to line 3.
 
@@ -1068,7 +1088,7 @@ static CollectionLayout collection_layout(void) {
 
 </details>
 
-### [`collection_line`](../src/screens/file_browser_screen.c#L308)
+### [`collection_line`](../src/screens/file_browser_screen.c#L313)
 
 Down from the shortcut moves from item −1 to 0. With two mixes the blue bar jumps from line 1 to 3, skipping the Playlists label.
 
@@ -1086,7 +1106,7 @@ static int collection_line(CollectionLayout map, int item) {
 
 </details>
 
-### [`queued_album`](../src/screens/file_browser_screen.c#L561)
+### [`queued_album`](../src/screens/file_browser_screen.c#L566)
 
 A mix points at songs from several folders. Only a folder queue uses this search. The complete path distinguishes two identically named albums.
 
@@ -1113,7 +1133,7 @@ static int queued_album(const char *path) {
 
 </details>
 
-### [`folder_queue_clear`](../src/audio/folder_queue.c#L386)
+### [`folder_queue_clear`](../src/audio/folder_queue.c#L421)
 
 A zero count makes Now Playing use its empty view. Clearing the pointer leaves the album entries intact, so Browse can still highlight a song.
 
@@ -1134,7 +1154,7 @@ void folder_queue_clear(void) {
 
 </details>
 
-### [`file_browser_queue_ended`](../src/screens/file_browser_screen.c#L960)
+### [`file_browser_queue_ended`](../src/screens/file_browser_screen.c#L978)
 
 Try letting a song finish inside the shortcut. Item −1 disappears with the queue. The same song opened through Albums has a real catalog index and can keep its list open.
 
